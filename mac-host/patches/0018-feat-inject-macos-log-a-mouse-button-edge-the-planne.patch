@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Tue, 1 Dec 2026 22:21:04 +0000
+Subject: [PATCH 18/18] feat(inject/macos): log a mouse button edge the planner
+ swallows
+
+The CGEvent planner drops a press for a button it believes held, and a
+release for one it believes free. Nothing logged it, so a lost click
+left no trace.
+
+Each swallowed edge now logs one debug line, "mouse button edge
+swallowed", with the button, the edge and the reason. Only button
+edges reach it, never a move. RUST_LOG=pf_inject=debug shows it.
+
+No behaviour change. A test pins the swallow as it was.
+---
+ .../src/inject/macos/cgevent_plan.rs          | 20 ++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/crates/host/pf-inject/src/inject/macos/cgevent_plan.rs b/crates/host/pf-inject/src/inject/macos/cgevent_plan.rs
+index 29e91c0..af1fe76 100644
+--- a/crates/host/pf-inject/src/inject/macos/cgevent_plan.rs
++++ b/crates/host/pf-inject/src/inject/macos/cgevent_plan.rs
+@@ -420,10 +420,16 @@ impl Planner {
+     /// `None` for a button the wire does not define, a repeated press and a stale release.
+     fn button(&mut self, ev: &InputEvent, now: Instant, desk: &dyn Fn() -> Desk) -> Option<Post> {
+         let &button = BUTTONS.get(ev.code.checked_sub(1)? as usize)?;
++        let down = ev.kind == InputKind::MouseButtonDown;
+         if !self.held.note(ev) {
++            tracing::debug!(
++                button = ev.code,
++                edge = if down { "press" } else { "release" },
++                reason = if down { "already held" } else { "not held" },
++                "mouse button edge swallowed"
++            );
+             return None;
+         }
+-        let down = ev.kind == InputKind::MouseButtonDown;
+         let d = desk();
+         let p = self.pointer(d.cursor);
+         let at = clamp_to(d.holding(p), p);
+@@ -1136,6 +1142,18 @@ mod tests {
+         assert_eq!(at(abs(9), desk), (3200.0, 720.0), "no such screen");
+     }
+ 
++    /// A press of a held button and a release of a free one post nothing: after a lost
++    /// release, the next click's press is swallowed and its release ends the old press.
++    #[test]
++    fn a_repeated_press_and_a_stale_release_are_swallowed() {
++        let (dn, upk) = (InputKind::MouseButtonDown, InputKind::MouseButtonUp);
++        let posts = run(
++            &mut planner(),
++            &[ev(dn, 1), ev(dn, 1), ev(upk, 1), ev(upk, 1)],
++        );
++        assert_eq!(mice(&posts), [(ty::LEFT_DOWN, 0, 1), (ty::LEFT_UP, 0, 1)]);
++    }
++
+     /// A drag is the lowest held button's: left, then right, then the others.
+     #[test]
+     fn a_move_with_a_button_held_is_that_buttons_drag() {
