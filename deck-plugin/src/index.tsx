@@ -289,10 +289,10 @@ function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
         else go();
     };
     const boot = s.unit.enabled
-        ? "Now: the service starts at boot."
+        ? "Now: the cable starts at boot."
         : s.unit.on
-          ? "Now: the cable stops at the next restart."
-          : "Now: nothing starts at boot, because the cable is off.";
+          ? "Now: the cable stays off after a restart."
+          : "Now: nothing starts at boot, because the switch is off.";
     return (
         <PanelSection title="Settings">
             <PanelSectionRow>
@@ -328,7 +328,7 @@ function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
             <PanelSectionRow>
                 <ToggleField
                     label="Start with the Deck"
-                    description={`If the cable is on, it comes back after a restart. ${boot}`}
+                    description={`Starts with the Deck only while the switch above is on. ${boot}`}
                     checked={c.boot}
                     disabled={busy}
                     onChange={(v) => run(() => setBoot(v))()}
@@ -433,7 +433,7 @@ function SetupRows({ s, run }: { s: State; run: Run }) {
             {s.deck_as_controller_installed && (
                 <Row
                     label="Deck as Controller is installed"
-                    text="Keep its “Use as controller” off while the cable is on: only one can hold the USB port."
+                    text="Use one at a time. deckwire doesn't start while Deck as Controller is in use, and never touches it."
                 />
             )}
         </PanelSection>

@@ -210,7 +210,6 @@ def test_deck_as_controller_on_the_port_is_named(env):
 def test_a_gadget_on_another_port_is_no_conflict(env):
     cable, _, p, _ = env
     service.write_file(f"{p.configfs}/usb_gadget/other/UDC", "dummy_udc.1\n")
-    service.write_file(f"{p.configfs}/usb_gadget/deck_as_controller/UDC", "\n")
     assert cable.status()["conflicts"] == []
     service.write_file(f"{p.configfs}/usb_gadget/other/UDC", "fe800000.usb\n")
     assert "(other)" in cable.status()["conflicts"][0]
@@ -224,6 +223,39 @@ def test_a_unit_still_stopping_is_waited_for(env, monkeypatch):
     cable.turn_off()
     with pytest.raises(CableError, match="still running"):
         cable.turn_on()
+
+
+def dac_daemon(p, pid=900, folder="deck-as-controller"):
+    service.write_file(f"{p.proc}/{pid}/cmdline", "/usr/bin/python3\0-m\0sdcd\0--settings-dir\0x\0")
+    service.write_file(f"{p.proc}/{pid}/environ",
+                       f"PYTHONPATH=/home/deck/homebrew/plugins/{folder}/py_modules\0")
+
+
+def test_deck_as_controller_running_blocks_start_and_is_not_ours(env):
+    """Its daemon is also `python3 -m sdcd`: not counted as ours, never cleaned up by us."""
+    cable, fake, p, _ = env
+    dac_daemon(p)
+    s = cable.status()
+    assert s["conflicts"] == ["Deck as Controller (pid 900) is in use. deckwire doesn't start "
+                              "while it is, and leaves its USB port and controller alone."]
+    assert s["leftovers"] == [] and cable.processes() == []
+    with pytest.raises(CableError, match="Deck as Controller"):
+        cable.turn_on()
+    assert cable.turn_off() == [] and fake.downs == 0
+    assert os.path.exists(f"{p.proc}/900/cmdline")
+
+
+def test_deck_as_controller_gadget_even_unbound_blocks_start(env):
+    cable, _, p, _ = env
+    os.makedirs(f"{p.configfs}/usb_gadget/deck_as_controller")
+    with pytest.raises(CableError, match="its USB gadget exists"):
+        cable.turn_on()
+
+
+def test_an_old_deckwire_daemon_is_not_deck_as_controller(env):
+    cable, _, p, _ = env
+    dac_daemon(p, folder="deckwire")
+    assert cable.status()["conflicts"] == []
 
 
 def test_usb_mode_off_refuses_to_start(tmp_path):

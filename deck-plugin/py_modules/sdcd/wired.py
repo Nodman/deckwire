@@ -608,3 +608,35 @@ def _read(path: str) -> str | None:
             return f.read().strip()
     except OSError:
         return None
+
+
+DECK_AS_CONTROLLER_GADGET = "deck_as_controller"
+
+
+def foreign_controller(proc: str = "/proc", configfs: str = gadget_mod.CONFIGFS) -> str | None:
+    """Deck as Controller (the plugin deckwire forks) in use, in words, else None. Its daemon
+    is also `python3 -m sdcd` (same package name), so it is told apart by the folder it runs
+    from. deckwire never runs `-m sdcd` as a daemon any more."""
+    if os.path.isdir(os.path.join(configfs, "usb_gadget", DECK_AS_CONTROLLER_GADGET)):
+        return "Deck as Controller (its USB gadget exists)"
+    try:
+        pids = [p for p in os.listdir(proc) if p.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
+                argv = f.read().split(b"\0")
+        except OSError:
+            continue
+        if not any(a == b"-m" and b == b"sdcd" for a, b in zip(argv, argv[1:])):
+            continue
+        try:
+            with open(os.path.join(proc, pid, "environ"), "rb") as f:
+                env = f.read()
+        except OSError:
+            env = b""
+        if b"/deckwire/" in env and b"deck-as-controller" not in env:
+            continue  # an old deckwire plugin's own daemon
+        return f"Deck as Controller (pid {pid})"
+    return None

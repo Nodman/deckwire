@@ -44,7 +44,7 @@ UNUSED_TIMEOUT = 3.0  # seconds _uninstall waits for the unit to stop (Decky kil
 STOP_WAIT = 25.0  # seconds to wait for a stopping unit before its files change (TimeoutStopSec 20)
 ACTIVE = ("active", "activating", "reloading")
 CLEAN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-DECK_AS_CONTROLLER_GADGET = "deck_as_controller"
+DECK_AS_CONTROLLER_GADGET = wired.DECK_AS_CONTROLLER_GADGET
 
 
 class CableError(RuntimeError):
@@ -401,8 +401,7 @@ class Cable:
         return self._copy_stamp[1]
 
     def processes(self) -> list[dict]:
-        """Every process of ours: `deckwire-gadget` (the unit's or one started by hand) and
-        the daemon `python3 -m sdcd`."""
+        """Every process of ours: `deckwire-gadget`, the unit's or one started by hand."""
         found = []
         try:
             pids = [p for p in os.listdir(self.paths.proc) if p.isdigit()]
@@ -415,9 +414,8 @@ class Cable:
             if not raw:
                 continue
             argv = [a.decode(errors="replace") for a in raw.rstrip(b"\0").split(b"\0")]
-            ours = any(os.path.basename(a) == "deckwire-gadget" for a in argv[:4])
-            ours = ours or any(a == "-m" and b == "sdcd" for a, b in zip(argv, argv[1:]))
-            if ours:
+            # Not `-m sdcd`: Deck as Controller's daemon has the same package name.
+            if any(os.path.basename(a) == "deckwire-gadget" for a in argv[:4]):
                 found.append({"pid": int(pid), "cmd": " ".join(argv)})
         return sorted(found, key=lambda p: p["pid"])
 
@@ -452,14 +450,14 @@ class Cable:
     def conflicts(self) -> list[str]:
         """Others on the USB port, in plain words."""
         out = []
+        other = wired.foreign_controller(self.paths.proc, self.paths.configfs)
+        if other:
+            out.append(f"{other} is in use. deckwire doesn't start while it is, and leaves "
+                       "its USB port and controller alone.")
         port = gadget_mod.udc_name(self.paths.sysfs)
         for g in self.gadgets():
-            if g["name"] == gadget_mod.GADGET_NAME or not port or g["udc"] != port:
-                continue
-            if g["name"] == DECK_AS_CONTROLLER_GADGET:
-                out.append("Deck as Controller holds the USB port. Turn its \"Use as "
-                           "controller\" off, then turn the cable on here.")
-            else:
+            if (g["name"] not in (gadget_mod.GADGET_NAME, DECK_AS_CONTROLLER_GADGET) and port
+                    and g["udc"] == port):
                 out.append(f"Another USB gadget ({g['name']}) holds the USB port. The cable "
                            "can't start until it lets go.")
         return out

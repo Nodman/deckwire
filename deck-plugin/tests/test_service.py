@@ -92,3 +92,28 @@ def test_down_keep_plugin_still_stops_up(cli, monkeypatch):  # noqa: F811
     with OtherOwner(wired.OWNER_FILE, "deckwire-gadget") as up:
         assert cli.main(["down", "--keep-plugin"]) == 0
         assert up.proc.wait(5) is not None
+
+
+def test_down_leaves_the_controller_to_deck_as_controller(cli, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    seen = []
+    monkeypatch.setattr(wired, "restore", lambda **k: seen.append(k["rebind"]))
+    monkeypatch.setattr(wired, "foreign_controller", lambda: "Deck as Controller (pid 9)")
+    assert cli.main(["down"]) == 0
+    assert seen == [None]
+    monkeypatch.setattr(wired, "foreign_controller", lambda: None)
+    assert cli.main(["down"]) == 0
+    assert seen[1] is not None
+
+
+def test_foreign_controller(tmp_path):
+    proc, configfs = tmp_path / "proc", tmp_path / "cfg"
+    os.makedirs(proc / "5")
+    os.makedirs(configfs / "usb_gadget")
+    (proc / "5/cmdline").write_bytes(b"/usr/bin/python3\0-m\0sdcd\0")
+    (proc / "5/environ").write_bytes(b"PYTHONPATH=/home/deck/homebrew/plugins/deck-as-controller/py_modules\0")
+    assert wired.foreign_controller(str(proc), str(configfs)) == "Deck as Controller (pid 5)"
+    (proc / "5/cmdline").write_bytes(b"/usr/bin/python3\0-I\0/x/deckwire-gadget\0up\0")
+    assert wired.foreign_controller(str(proc), str(configfs)) is None
+    os.makedirs(configfs / "usb_gadget/deck_as_controller")
+    assert "gadget" in wired.foreign_controller(str(proc), str(configfs))

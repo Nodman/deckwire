@@ -34,7 +34,7 @@ inside Decky, so it survives a Decky reload and the Desktop/Game Mode switch.
 |---|---|
 | **Cable to the Mac** on | Writes the unit, the config (if missing) and the code copy when they differ, then `systemctl start`. Refused, with the reason, while USB mode is off, another gadget holds the port, or a cable started outside the plugin runs. |
 | **Cable to the Mac** off | `systemctl disable --now`, then checks: no process of ours, no gadget, no lock, no firewall record (zone undone), no NetworkManager file, no status file. The DHCP server lives in the process, so it is gone with it. Remains of a crash are removed with `deckwire-gadget down`. Anything left is listed with a **Clean up** button. |
-| **Start with the Deck** | Saved in `cable.env` (`DECKWIRE_START_WITH_DECK`). The unit is enabled only while the cable is on **and** this is on. Off means off: a switched-off cable stays off after a restart. Default off. |
+| **Start with the Deck** | Saved in `cable.env` (`DECKWIRE_START_WITH_DECK`). The unit is enabled only while the cable is on **and** this is on; the panel says so ("Starts with the Deck only while the switch above is on"). Off means off: a switched-off cable stays off after a restart. Default off. |
 | **Controller** | **Network only (controller over the stream)**, default: `--functions ncm`; the Punktfunk client forwards the pad as a virtual DualSense Edge (host with the HID virtual device entitlement). **USB controller shared with Steam**: `--functions ncm,dualsense --shared`, the fallback for a host without it. Changing it while on restarts the cable (asks first). |
 | **Keep the back buttons for Steam** | Shared mode only: adds `--mask l4,r4,l5,r5`. |
 | Status | Cable plugged in or not, USB speed, Mac address leased, firewall opened, the controller mode the running process really got (`/proc/<pid>/cmdline`), received Mbit/s on the cable and on Wi-Fi. |
@@ -459,10 +459,33 @@ Bind these to the back paddles in Steam Input, and keep the paddles from the Mac
 Phase 3 idea, not built: listen passively for a chord while Steam owns the controller, so a stream
 can be entered and left without the touchscreen.
 
+## Beside Deck as Controller
+
+deckwire is a fork of Deck as Controller; both can be installed. Use one at a time.
+
+- deckwire never asks to remove or disable it and never touches its files or settings.
+- While deckwire's switch is off it holds nothing: no gadget, no USB port, no hidraw, no
+  controller interface unbound, nothing in configfs.
+- deckwire refuses to start, and says why, while Deck as Controller is in use: its USB gadget
+  exists, or its daemon runs.
+- `deckwire-gadget down` (also the unit's stop) leaves the Deck's controller alone while Deck as
+  Controller is in use; otherwise it hands the controller back to usbhid as before.
+
+Shared names, checked:
+
+| Thing | Deck as Controller | deckwire | Clash? |
+|---|---|---|---|
+| Decky plugin name / folder / settings | "Deck as Controller" / `deck-as-controller` | "deckwire" / `deckwire` | no |
+| configfs gadget | `deck_as_controller` | `deckwire` | no |
+| Run files | `/run/sd-controller*`, `/run/sdcd-debug` | `/run/deckwire*`, `/run/deckwire-bt*`, `/run/deckwire-debug` | no |
+| Bluetooth drop-in | its own | `deckwire-bt.conf` (only in the CLI's Bluetooth mode) | no |
+| Python package in `py_modules` | `sdcd` | `sdcd` | **yes, by name.** Each Decky plugin runs in its own process with its own path, so imports don't mix. Where it mattered: a process scan for `python3 -m sdcd` would find its daemon. deckwire now counts only `deckwire-gadget` processes as its own and recognises the other by its folder. |
+| USB mode (BIOS DRD) switch | same UEFI variable | same UEFI variable | Shared setting, not a clash: both see and set the same value. Each keeps its own backup. |
+
 ## Installing on a Deck
 
-Prerequisites: [Decky Loader](https://decky.xyz) installed. If Deck as Controller is installed, keep
-its **Use as controller** off while the cable is on (only one can hold the port; the panel says so).
+Prerequisites: [Decky Loader](https://decky.xyz) installed. Deck as Controller can stay installed
+(see [Beside Deck as Controller](#beside-deck-as-controller)).
 
 **Download (no build needed):** every push to `main` that touches the plugin runs the `deckwire
 gadget` workflow (`.github/workflows/deckwire-gadget.yml`). **Actions** → **deckwire gadget** → the

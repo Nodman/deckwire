@@ -218,8 +218,11 @@ def cmd_down(args) -> int:
             time.sleep(0.1)
     from sdcd import deck
     # whatever a crashed owner left behind, and the controller back to usbhid (unless a new
-    # owner that holds it has started meanwhile)
-    wired.restore(rebind=deck.rebind_all)
+    # owner that holds it has started meanwhile, or Deck as Controller holds it)
+    other = wired.foreign_controller()
+    if other:
+        log.info("%s is in use; leaving the Deck's controller alone", other)
+    wired.restore(rebind=None if other else deck.rebind_all)
     return 0
 
 
