@@ -30,6 +30,10 @@ root-owned copy of `bin/` and `py_modules/` in `/var/lib/deckwire/app`; the argu
 only starts, stops, enables and reads it (`py_modules/sdcd/service.py`). The cable never runs
 inside Decky, so it survives a Decky reload and the Desktop/Game Mode switch.
 
+The unit stops with `down --keep-plugin --only-pid $MAINPID`. systemd runs that also after `up`
+has exited on its own (for example, refused because a console `up` owns the cable); with
+`--only-pid` it then stops nobody else's cable and only cleans up what is free.
+
 | Panel | What it does to the system |
 |---|---|
 | **Cable to the Mac** on | Writes the unit, the config (if missing) and the code copy when they differ, then `systemctl start`. Refused, with the reason, while USB mode is off, another gadget holds the port, or a cable started outside the plugin runs. |
@@ -52,15 +56,16 @@ until a click; the first start or restart from the panel writes the plugin's uni
 
 | Event | Decky calls | The plugin |
 |---|---|---|
-| Load, Decky start | `_main` | Restores the cable after an update (below); updates a **stopped** unit's files; starts nothing. |
+| Load, Decky start | `_main` | Restores the cable after an update (below); updates the files of a unit that is stopped **and** not enabled (at boot Decky can load before systemd starts an enabled unit); starts nothing else. |
 | Decky reload or restart, plugin disabled | `_unload` | Leaves the cable alone. |
 | Update (store, or a zip named `deckwire.zip`) | `_unload`, `_uninstall`, deletes the folder, installs, `_main` | `_uninstall` stops and disables the cable, notes its state in `/run/deckwire/handover.json` and removes the unit, the copy and `/etc/deckwire`. The new version's `_main` reads the note (if under 2 minutes old) and starts the cable again with the same mode and boot setting. **The link drops once per update.** |
 | Uninstall | `_unload`, `_uninstall`, deletes the folder | As above; nothing is started again. Only the note in `/run` stays, gone at the next boot. |
 
 Limits Decky sets:
 
-- `_unload` and `_uninstall` together get 5 s, then SIGKILL. If the unit takes longer than 3 s to
-  stop, it is already disabled and keeps stopping; its files stay in place.
+- `_unload` and `_uninstall` together get 5 s, then SIGKILL. `_uninstall` keeps to 4 s. If the
+  unit has not stopped by then, it is already disabled and keeps stopping; its files stay in
+  place (on a real uninstall they stay, inert: disabled, and the start condition fails).
 - Decky can't tell an update from an uninstall; hence the note in `/run`.
   So an uninstall followed by a new install within 2 minutes counts as an update: the cable comes
   back as it was.

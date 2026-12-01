@@ -92,6 +92,9 @@ def parse_args(argv):
     up.add_argument("--profile", choices=[x["id"] for x in profile_list() if x["usb"]],
                     default=DEFAULT_OPTIONS["profile"], help="DualSense type (default: %(default)s)")
     dn = sub.add_parser("down", help="stop `up` and remove the gadget and its network setup")
+    dn.add_argument("--only-pid", nargs="?", const="", metavar="PID",
+                    help="stop the cable's owner only if it is this process; empty: stop no "
+                         "owner, only clean up (the unit's ExecStop passes $MAINPID)")
     dn.add_argument("--keep-plugin", action="store_true",
                     help="leave the cable alone while the Decky plugin owns it (for the service)")
     st = sub.add_parser("status", help="show the gadget and link state")
@@ -201,6 +204,13 @@ def cmd_down(args) -> int:
     if getattr(args, "keep_plugin", False) and owner and owner.get("who") == wired.PLUGIN_WHO:
         log.info("the Decky plugin owns the cable; leaving it alone")
         return 0
+    only = getattr(args, "only_pid", None)
+    if only is not None and owner and str(owner.get("pid")) != only:
+        # systemd runs ExecStop also after `up` exited on its own (e.g. refused because a
+        # console `up` owns the cable): never stop someone else's cable then.
+        log.info("the cable belongs to %s (pid %s), not to pid %s; leaving it alone",
+                 owner.get("who"), owner.get("pid"), only or "(none)")
+        owner = None
     if owner:
         pid, start = owner.get("pid"), owner.get("start")
         if pid:

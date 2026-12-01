@@ -168,10 +168,10 @@ def test_takes_over_the_script_install_without_touching_it(env):
     assert fake.units[UNIT_NAME]["enabled"]
 
 
-def test_takes_over_a_stopped_script_install_and_updates_its_files(env):
+def test_takes_over_a_stopped_disabled_install_and_updates_its_files(env):
     cable, fake, p, _ = env
     write_script_install(cable, fake)
-    fake.systemctl(["stop", UNIT_NAME])
+    fake.systemctl(["disable", "--now", UNIT_NAME])
     assert cable.on_load() == "updated the stopped service's files"
     assert cable.status()["code"]["copy"] == cable.source_stamp
     assert ("start", UNIT_NAME) not in fake.verbs() and ("enable", UNIT_NAME) not in fake.verbs()
@@ -320,7 +320,7 @@ def test_uninstall_leaves_nothing_running_or_enabled(env):
 
 def test_uninstall_when_the_unit_does_not_stop_in_time(env, monkeypatch):
     cable, fake, p, _ = env
-    monkeypatch.setattr(service, "UNUSED_TIMEOUT", 0.3)
+    monkeypatch.setattr(service, "UNINSTALL_BUDGET", 1.0)
     cable.turn_on()
     fake.stop_hangs = True
     left = cable.on_uninstall()
@@ -357,3 +357,68 @@ def test_run_command_never_raises():
     assert service.run_command(["/nonexistent/tool"])[0] == 127
     code, out = service.run_command(["sh", "-c", "echo $LD_LIBRARY_PATH; exit 3"])
     assert code == 3 and out.strip() == ""
+
+
+@pytest.mark.parametrize("active,sub,state", [
+    ("activating", "auto-restart", "retrying"), ("activating", "auto-restart-queued", "retrying"),
+    ("failed", "failed-before-auto-restart", "retrying"),
+    ("inactive", "dead-before-auto-restart", "retrying"),
+    ("activating", "start", "starting"), ("failed", "failed", "failed"),
+    ("inactive", "dead", "off")])
+def test_states_from_systemd(env, active, sub, state):
+    cable, fake, _, _ = env
+    fake.loaded = True
+    fake.units[UNIT_NAME].update(active=active, sub=sub)
+    s = cable.status()
+    assert s["state"] == state and s["unit"]["on"] is (state in ("retrying", "starting"))
+
+
+def test_off_after_a_failure_is_plain_off(env):
+    cable, fake, _, _ = env
+    cable.turn_on()
+    fake.fail_on_stop = True
+    assert cable.turn_off() == []
+    assert cable.status()["state"] == "off" and ("reset-failed", UNIT_NAME) in fake.verbs()
+
+
+def test_start_with_the_deck_off_disables_a_unit_stopped_elsewhere(env):
+    """Stopped by `systemctl stop` or a console `down`: still enabled at boot until changed."""
+    cable, fake, _, _ = env
+    cable.set_boot(True)
+    cable.turn_on()
+    fake.systemctl(["stop", UNIT_NAME])
+    assert fake.units[UNIT_NAME]["enabled"]
+    cable.set_boot(False)
+    assert not fake.units[UNIT_NAME]["enabled"]
+
+
+def test_load_never_changes_an_enabled_unit(env):
+    """At boot Decky can load before systemd starts the unit."""
+    cable, fake, p, _ = env
+    write_script_install(cable, fake)
+    fake.systemctl(["stop", UNIT_NAME])  # stopped, still enabled: as just before boot start
+    before = cable.copy_stamp()
+    assert cable.on_load() == "nothing to do"
+    assert cable.copy_stamp() == before
+
+
+def test_a_failed_restore_after_an_update_is_tried_again(env):
+    cable, fake, p, now = env
+    cable.turn_on()
+    cable.on_uninstall()
+    fake.units[OLD_UNIT].update(active="active", sub="running", pid=77)
+    with pytest.raises(CableError):
+        cable.on_load()
+    assert os.path.exists(p.handover_file)
+    fake.units[OLD_UNIT].update(active="inactive", sub="dead", pid=None)
+    assert cable.on_load() == "restored after an update: on"
+
+
+def test_turn_off_stops_a_unit_whose_file_is_gone(env):
+    cable, fake, p, _ = env
+    cable.turn_on()
+    fake.loaded = False  # file removed and systemd reloaded; the unit still runs
+    fake.units[UNIT_NAME]["active"] = "active"
+    fake.calls.clear()
+    cable.turn_off()
+    assert ("stop", UNIT_NAME) in fake.verbs()

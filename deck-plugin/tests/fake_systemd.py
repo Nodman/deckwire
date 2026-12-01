@@ -55,6 +55,7 @@ class FakeSystemd:
         self.crash_on_stop = False
         self.fail_start = None  # text: the start fails and the unit keeps retrying
         self.stop_hangs = False
+        self.fail_on_stop = False  # the main process exits non-zero on SIGTERM: "failed"
         self.journal = ""
         self.downs = 0
 
@@ -91,6 +92,15 @@ class FakeSystemd:
             self.loaded = os.path.exists(self.p.unit_file)
             return 0, ""
         name = rest[0] if rest else ""
+        if cmd == "reset-failed":
+            u = self.units[name]
+            if u["active"] == "failed":
+                u.update(active="inactive", sub="dead", result="success")
+            return 0, ""
+        u0 = self.units.get(name)
+        if cmd == "stop" and u0 and u0["active"] != "inactive" and name == UNIT_NAME and not self.loaded:
+            self._stop(name)  # a loaded unit whose file is gone can still be stopped
+            return 0, ""
         if name == UNIT_NAME and not self.loaded:
             return 5, f"Failed to {cmd} {name}: Unit {name} not found."
         u = self.units[name]
@@ -137,7 +147,10 @@ class FakeSystemd:
         if self.stop_hangs:
             u.update(active="deactivating", sub="stop-sigterm")
             return
-        u.update(active="inactive", sub="dead", pid=None)
+        if self.fail_on_stop:
+            u.update(active="failed", sub="failed", pid=None, result="exit-code")
+        else:
+            u.update(active="inactive", sub="dead", pid=None)
         shutil.rmtree(f"{self.p.proc}/{self.PID}", ignore_errors=True)
         if not self.crash_on_stop:
             self._remove_effects()

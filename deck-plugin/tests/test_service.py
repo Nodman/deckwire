@@ -28,7 +28,7 @@ def test_unit_text(svc):
     lines = unit.splitlines()
     cli_cmd = "/usr/bin/python3 -I -B /var/lib/deckwire/app/bin/deckwire-gadget"
     assert f"ExecStart={cli_cmd} up $DECKWIRE_UP_ARGS" in lines  # unbraced: split into words
-    assert f"ExecStop={cli_cmd} down --keep-plugin" in lines
+    assert f"ExecStop={cli_cmd} down --keep-plugin --only-pid $MAINPID" in lines
     assert "EnvironmentFile=/etc/deckwire/cable.env" in lines
     assert "Restart=on-failure" in lines and "WantedBy=multi-user.target" in lines
     assert "After=firewalld.service NetworkManager.service" in lines
@@ -117,3 +117,15 @@ def test_foreign_controller(tmp_path):
     assert wired.foreign_controller(str(proc), str(configfs)) is None
     os.makedirs(configfs / "usb_gadget/deck_as_controller")
     assert "gadget" in wired.foreign_controller(str(proc), str(configfs))
+
+
+def test_execstop_never_stops_a_console_cable(cli, monkeypatch):  # noqa: F811
+    """systemd runs ExecStop also after `up` exited by itself ($MAINPID then empty)."""
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(wired, "restore", lambda **k: None)
+    with OtherOwner(wired.OWNER_FILE, "deckwire-gadget") as up:
+        assert cli.main(["down", "--keep-plugin", "--only-pid"]) == 0
+        assert cli.main(["down", "--keep-plugin", "--only-pid", "1"]) == 0
+        assert up.proc.poll() is None
+        assert cli.main(["down", "--keep-plugin", "--only-pid", str(up.pid)]) == 0
+        assert up.proc.wait(5) is not None

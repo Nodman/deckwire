@@ -40,8 +40,8 @@ MODES = {
 DEFAULT_MODE = "network"
 DEFAULT_ARGS = " ".join(MODES[DEFAULT_MODE])
 HANDOVER_MAX_AGE = 120.0  # seconds: an update's _uninstall to the new version's _main
-UNUSED_TIMEOUT = 3.0  # seconds _uninstall waits for the unit to stop (Decky kills at 5)
-STOP_WAIT = 25.0  # seconds to wait for a stopping unit before its files change (TimeoutStopSec 20)
+UNINSTALL_BUDGET = 4.0  # seconds for all of _uninstall (Decky kills at 5)
+STOP_WAIT = 45.0  # seconds to wait for a stopping unit: ExecStop and the main process each get 20
 ACTIVE = ("active", "activating", "reloading")
 CLEAN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DECK_AS_CONTROLLER_GADGET = wired.DECK_AS_CONTROLLER_GADGET
@@ -115,7 +115,7 @@ After=firewalld.service NetworkManager.service
 Type=simple
 EnvironmentFile={config_file}
 ExecStart={cli} up ${ARGS_KEY}
-ExecStop={cli} down --keep-plugin
+ExecStop={cli} down --keep-plugin --only-pid $MAINPID
 # A refused start (USB mode off, another owner of the cable) is retried.
 Restart=on-failure
 RestartSec=10
@@ -340,8 +340,8 @@ class Cable:
     def systemctl(self, *args: str, timeout: float = 30.0) -> tuple[int, str]:
         return self.run(["systemctl", *args], timeout)
 
-    def unit(self, name: str = UNIT_NAME) -> dict:
-        _, out = self.systemctl("show", name, "-p", ",".join(UNIT_PROPS), timeout=10)
+    def unit(self, name: str = UNIT_NAME, timeout: float = 10) -> dict:
+        _, out = self.systemctl("show", name, "-p", ",".join(UNIT_PROPS), timeout=timeout)
         p = parse_show(out)
         try:
             pid = int(p.get("MainPID", "0")) or None
@@ -351,9 +351,11 @@ class Cable:
             restarts = int(p.get("NRestarts", "0"))
         except ValueError:
             restarts = 0
-        active = p.get("ActiveState", "unknown")
+        active, sub = p.get("ActiveState", "unknown"), p.get("SubState", "")
+        # auto-restart, auto-restart-queued; failed/dead-before-auto-restart (systemd 254+)
+        retrying = sub.startswith("auto-restart") or sub.endswith("before-auto-restart")
         return {"installed": p.get("LoadState") == "loaded", "active": active,
-                "sub": p.get("SubState", ""), "on": active in ACTIVE,
+                "sub": sub, "on": active in ACTIVE or retrying, "retrying": retrying,
                 "enabled": p.get("UnitFileState") in ("enabled", "enabled-runtime"),
                 "unit_file_state": p.get("UnitFileState", ""), "pid": pid,
                 "result": p.get("Result", ""), "restarts": restarts}
@@ -554,6 +556,9 @@ class Cable:
         unit = self.unit()
         if unit["installed"]:
             self._check(self.systemctl("disable", "--now", UNIT_NAME), "stopping the cable")
+        elif unit["on"] or unit["active"] == "deactivating":  # its file was removed meanwhile
+            self._check(self.systemctl("stop", UNIT_NAME), "stopping the cable")
+        self.systemctl("reset-failed", UNIT_NAME)  # a deliberate off is not a failure
         unit = self.unit()
         left = self.leftovers(unit)
         if left and not self.outside(unit) and not unit["on"]:
@@ -574,7 +579,7 @@ class Cable:
         unit = self.unit()
         if self.unit(OLD_UNIT)["on"]:
             self.systemctl("stop", OLD_UNIT)
-        if self.owner_info() and self.owner_info().get("pid") != unit.get("pid"):
+        if any(o["kind"] == "owner" for o in self.outside(unit)):  # a known pid, not ours
             self._check(self.clean_up(), "stopping the other cable")
         return [o["who"] for o in self.outside(self.unit())]
 
@@ -582,9 +587,11 @@ class Cable:
         cfg = self.config()
         write_file(self.paths.config_file, config_text(" ".join(cfg["args"]), bool(on)))
         unit = self.unit()
-        if unit["on"]:  # off means off: a stopped cable stays disabled
+        if unit["on"]:
             self._check(self.systemctl("enable" if on else "disable", UNIT_NAME),
                         "setting the start with the Deck")
+        elif unit["installed"] and unit["enabled"]:  # off means off, whoever stopped it
+            self._check(self.systemctl("disable", UNIT_NAME), "setting the start with the Deck")
         return self.unit()
 
     def set_mode(self, mode: str, keep_back: bool = False) -> dict:
@@ -630,11 +637,17 @@ class Cable:
                 write_file(self.paths.config_file,
                            config_text(" ".join(handover["args"]), handover.get("boot")))
             if handover.get("on"):
-                self.turn_on()
+                try:
+                    self.turn_on()
+                except CableError:
+                    write_file(self.paths.handover_file, json.dumps(handover))  # next load
+                    raise
                 return "restored after an update: on"
             return "restored after an update: off"
         unit = self.unit()
-        if unit["installed"] and not unit["on"] and self.copy_stamp() is not None:
+        # Not an enabled unit: at boot Decky can load before systemd starts it.
+        if (unit["installed"] and not unit["on"] and not unit["enabled"]
+                and unit["active"] != "deactivating" and self.copy_stamp() is not None):
             self._install_files(unit)
             return "updated the stopped service's files"
         return "nothing to do"
@@ -660,28 +673,38 @@ class Cable:
     def on_uninstall(self) -> list[str]:
         """Decky's _uninstall: on a real uninstall AND before every update (Decky can't tell
         them apart). Stops and disables the cable, notes the state for a new version, and
-        removes the unit, the copy and the config once the unit has stopped. Must fit in
-        Decky's 5 s."""
+        removes the unit, the copy and the config once the unit has stopped. All within
+        UNINSTALL_BUDGET: Decky kills the plugin 5 s after asking it to stop."""
+        deadline = time.monotonic() + UNINSTALL_BUDGET
+        left = lambda: max(0.2, deadline - time.monotonic())  # noqa: E731
         p = self.paths
-        unit = self.unit()
+        unit = self.unit(timeout=left())
         if not unit["installed"]:
             return []
         cfg = self.config()
         handover = {"on": unit["on"], "boot": self.boot_wanted(unit), "args": cfg["args"],
                     "time": self.clock()}
         write_file(p.handover_file, json.dumps(handover))
-        self.systemctl("disable", UNIT_NAME, timeout=2)
-        self.systemctl("stop", "--no-block", UNIT_NAME, timeout=2)
-        if self._wait_stopped(UNUSED_TIMEOUT)["active"] not in ("inactive", "failed"):
-            return [f"{UNIT_NAME} is still stopping; its files are left in place"]
-        for path in (p.unit_file,):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-        self.systemctl("daemon-reload", timeout=2)
+        self.systemctl("disable", "--no-reload", UNIT_NAME, timeout=left())
+        self.systemctl("stop", "--no-block", UNIT_NAME, timeout=left())
+        while True:
+            unit = self.unit(timeout=left())
+            if unit["active"] in ("inactive", "failed") and not unit["retrying"]:
+                break
+            if time.monotonic() >= deadline - 0.5:
+                # ExecStop still needs the copy and the config; the unit is disabled and its
+                # start condition fails once Decky removes the plugin folder.
+                self.systemctl("daemon-reload", timeout=left())
+                return [f"{UNIT_NAME} is still stopping; its files are left in place"]
+            time.sleep(0.2)
+        try:
+            os.remove(p.unit_file)
+        except OSError:
+            pass
         shutil.rmtree(p.var_dir, ignore_errors=True)
         shutil.rmtree(p.config_dir, ignore_errors=True)
+        self.systemctl("daemon-reload", timeout=left())
+        self.systemctl("reset-failed", UNIT_NAME, timeout=left())
         return []
 
     # ---- the panel's view ------------------------------------------------------------
@@ -693,7 +716,7 @@ class Cable:
         copy = self.copy_stamp()
         if not unit["on"]:
             state = "failed" if unit["active"] == "failed" else "off"
-        elif unit["active"] == "activating" and unit["sub"] == "auto-restart":
+        elif unit["retrying"]:
             state = "retrying"
         elif unit["active"] == "activating":
             state = "starting"

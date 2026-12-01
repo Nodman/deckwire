@@ -13,6 +13,7 @@ update the copy. Change the `up` arguments in CONFIG_FILE, then
 """
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 
@@ -59,6 +60,7 @@ def install(args_override: str | None) -> int:
     if problem:
         print(f"deckwire-service: {problem}", file=sys.stderr)
         return 2
+    _systemctl("stop", UNIT_NAME, check=False)  # never change the code under a running unit
     copy_app()
     if args_override is not None or not os.path.exists(CONFIG_FILE):
         _write(CONFIG_FILE, config_text(" ".join(args), True))
@@ -66,7 +68,7 @@ def install(args_override: str | None) -> int:
     _systemctl("stop", OLD_UNIT, check=False)  # the manual systemd-run line, if it still runs
     _systemctl("daemon-reload")
     _systemctl("enable", UNIT_NAME)
-    _systemctl("restart", UNIT_NAME)  # restart: picks up a new copy on a re-install
+    _systemctl("start", UNIT_NAME)
     print(f"installed: {UNIT_NAME} runs `deckwire-gadget up {' '.join(args)}` at every boot")
     print(f"  code {APP_DIR}, settings {CONFIG_FILE}")
     print(f"  log: journalctl -u {UNIT_NAME} -f")

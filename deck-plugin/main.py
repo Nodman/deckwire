@@ -112,7 +112,19 @@ class Plugin:
         # Real uninstall AND every update: Decky calls this before both. A new version
         # restores the cable from the note this leaves in /run/deckwire.
         cable = self.cable or Cable(decky.DECKY_PLUGIN_DIR)
-        for line in await asyncio.to_thread(cable.on_uninstall):
+        locked = False
+        if self.lock:
+            try:  # let a running action finish first, but stay inside Decky's 5 s
+                await asyncio.wait_for(self.lock.acquire(), 0.5)
+                locked = True
+            except asyncio.TimeoutError:
+                decky.logger.warning("uninstall: an action is still running")
+        try:
+            lines = await asyncio.to_thread(cable.on_uninstall)
+        finally:
+            if locked:
+                self.lock.release()
+        for line in lines:
             decky.logger.warning("uninstall: %s", line)
 
     # ---- frontend API -----------------------------------------------------

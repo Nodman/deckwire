@@ -23,7 +23,7 @@ def systemctl(*args) -> str:
 @pytest.fixture
 def cable(monkeypatch):
     # Decky gives _uninstall 5 s; a slow VM needs longer to stop the unit.
-    monkeypatch.setattr(service, "UNUSED_TIMEOUT", 20.0)
+    monkeypatch.setattr(service, "UNINSTALL_BUDGET", 20.0)
     c = service.Cable(kit.PLUGIN, plugin_file=os.path.join(kit.PLUGIN, "plugin.json"))
     yield c
     c.turn_off()
