@@ -411,7 +411,7 @@ own **Use as controller** turned off (or the plugin disabled) so the two don't f
 
 **Download (no build needed):** every push that touches the plugin runs the `deckwire gadget` workflow
 (`.github/workflows/deckwire-gadget.yml`). Open the repository's **Actions** tab → **deckwire gadget**
-→ the latest successful run on branch `claude/festive-brown-b3qf7x` → **Artifacts** →
+→ the latest successful run on branch `main` → **Artifacts** →
 **deckwire-plugin** (kept 90 days; downloading needs a GitHub login). The download is a zip that
 contains `deckwire.zip`: unzip it once and copy `deckwire.zip` to the Deck (USB stick, KDE Connect,
 `scp`, or download it on the Deck in Desktop Mode).
@@ -538,7 +538,7 @@ UDCs, and, unless allowed, with no real USB device attached.
 
 For the owner, on the real Deck and Mac. Nothing below has been observed on them yet; the items
 dummy_hcd already answered on Linux are left out (see above). **Enumeration, link speed and
-throughput are Phase 0 test 3:** run them from the run book, `deckwire/phase0/README.md` ("Test 3"),
+throughput are Phase 0 test 3:** run them from the run book, `../phase0/README.md` ("Test 3"),
 which uses this CLI, `deck_snapshot.sh` and `nettest.py`; they are not repeated here.
 
 **macOS and the gadget** (after Phase 0 test 3)

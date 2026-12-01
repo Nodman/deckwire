@@ -11,8 +11,8 @@ set -euo pipefail
 images="$(cd "${1:?usage: run-vm.sh IMAGE_DIR RESULTS_DIR [pytest args...]}" && pwd)"
 results="${2:?usage: run-vm.sh IMAGE_DIR RESULTS_DIR [pytest args...]}"
 shift 2
-repo="$(cd "$(dirname "$0")/../../../../.." && pwd)"
-[ -d "$repo/deckwire/deck-plugin" ] || { echo "run-vm.sh: can't find the repository" >&2; exit 1; }
+repo="$(cd "$(dirname "$0")/../../../.." && pwd)"
+[ -d "$repo/deck-plugin" ] || { echo "run-vm.sh: can't find the repository" >&2; exit 1; }
 mkdir -p "$results"
 results="$(cd "$results" && pwd)"
 rm -rf "${results:?}/"*

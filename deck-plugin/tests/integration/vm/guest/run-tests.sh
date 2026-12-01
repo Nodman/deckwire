@@ -27,7 +27,7 @@ ls /sys/class/udc
 
 # The plugin is copied, as onto a Deck; tests write their artefacts to /out/artifacts.
 rm -rf /opt/deckwire && mkdir -p /opt/deckwire
-cp -a /src/deckwire/deck-plugin /src/deckwire/phase0 /opt/deckwire/
+cp -a /src/deck-plugin /src/phase0 /opt/deckwire/
 mkdir -p "$out/artifacts"
 args=()
 if [ -s "$out/pytest-args" ]; then mapfile -t args < "$out/pytest-args"; fi

@@ -54,19 +54,17 @@ the "Checked so far" column; what still needs the real Mac is listed at the end.
   (the Metal shaders are compiled at run time, so no `metal` toolchain is involved). Full Xcode also
   works.
 - Punktfunk host (as you use it today), World of Warcraft.
-- This repository. `deckwire/` exists only on the project branch, so clone that branch, then fetch
-  the pinned upstreams (test 4 compiles `.upstream/pyrowave/metal` from there):
+- This repository, then the pinned upstreams (test 4 compiles `.upstream/pyrowave/metal` from there):
   ```sh
-  git clone -b claude/festive-brown-b3qf7x https://github.com/Nodman/macos-on-ios-public
-  cd macos-on-ios-public/deckwire
+  git clone https://github.com/Nodman/deckwire
+  cd deckwire
   scripts/fetch-upstream.sh
   ```
 
 **Software on the Deck** (Desktop Mode, Konsole)
 
 - A sudo password: `passwd` if you have never set one.
-- This repository, the same branch (git is on SteamOS), or copy the `deckwire` folder:
-  `git clone -b claude/festive-brown-b3qf7x https://github.com/Nodman/macos-on-ios-public`
+- This repository (git is on SteamOS): `git clone https://github.com/Nodman/deckwire ~/deckwire`
 - Punktfunk client, as today. Its stats overlay cycles **Off, Compact, Normal, Detailed** with a
   three-finger tap on the touchscreen or **Select (View) + X**. Use **Detailed**.
 - For test 4 only: distrobox (part of SteamOS 3.5 and later).
@@ -75,9 +73,8 @@ the "Checked so far" column; what still needs the real Mac is listed at the end.
 Copy both machines' folders somewhere together at the end. Fill in the results template at the
 bottom of this file and `STATUS.md`.
 
-**Working directory:** every command in this file is run from the repository's `deckwire` folder
-(`macos-on-ios-public/deckwire`), on both machines, unless it says otherwise; paths are relative to
-it.
+**Working directory:** every command in this file is run from the repository's root (`deckwire`),
+on both machines, unless it says otherwise; paths are relative to it.
 
 **Order:** test 1, test 2, test 3, test 4. Test 4's Mac half can be done at any time. Allow
 about an hour for tests 1 and 2, an hour for test 3, and an hour for test 4 (the Deck build takes
@@ -425,7 +422,7 @@ At 90 fps: 100 Mbit/s = 138,888 B; 150 = 208,332 B; 200 = 277,776 B; 300 = 416,6
    distrobox create --name pwbuild --image docker.io/library/ubuntu:24.04
    distrobox enter pwbuild
    sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build git python3 mesa-vulkan-drivers libvulkan1 vulkan-tools
-   cd <where you cloned it>/macos-on-ios-public/deckwire     # your home folder is shared with the distrobox
+   cd <where you cloned it>/deckwire     # your home folder is shared with the distrobox
    phase0/test4-pyrowave/deck/build_pyrowave.sh ~/deckwire-phase0/pyrowave-build
    ```
    15 to 30 minutes. Run the decode steps below inside the same distrobox (it sees the Deck's GPU
@@ -440,7 +437,7 @@ At 90 fps: 100 Mbit/s = 138,888 B; 150 = 208,332 B; 200 = 277,776 B; 300 = 416,6
    (`<mac-ip>`: the Mac's Wi-Fi address, or 10.77.90.2 while the test 3 gadget is up).
 4. Compare:
    ```sh
-   cd <where you cloned it>/macos-on-ios-public/deckwire
+   cd <where you cloned it>/deckwire
    python3 phase0/test4-pyrowave/pwv1_tool.py compare --source ~/deckwire-phase0/test4/clip.y4m \
        --metal ~/deckwire-phase0/test4/metal-idle --bin ~/deckwire-phase0/pyrowave-build/build \
        --out ~/deckwire-phase0/test4/compare-idle
@@ -511,7 +508,7 @@ Keep the evidence folders: `~/deckwire-phase0/test1..4` from both machines.
 
 ## Verified on a hosted macOS 26 VM (GitHub Actions, 28 Nov 2026)
 
-Workflow `.github/workflows/deckwire-mac-tools.yml`, runs on every change to `deckwire/phase0/`.
+Workflow `.github/workflows/deckwire-mac-tools.yml`, runs on every change to `phase0/`.
 Runner: macOS 26.7.2, "Apple M1 (Virtual)", 3 cores, Xcode 26.6, Swift 6.3.3, Apple clang 21,
 `/bin/bash` 3.2.57, `/usr/bin/python3` 3.9.6 (the scripts run with that Python first on `PATH`),
 SIP disabled, Screen Recording pre-granted to the runner agent, Metal "Apple Paravirtual device"

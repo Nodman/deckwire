@@ -5,7 +5,7 @@
 Usage: patch_metal.py SRC_METAL_DIR DST_DIR [--unpatched] [--ci-relax-gpu-family]
 
 The clamp is the one the Mac host ships: mac-host series patch 2 (file
-deckwire/mac-host/patches/0002-*), which carries it as pyrowave-metal-sys local patch 0001, the
+mac-host/patches/0002-*), which carries it as pyrowave-metal-sys local patch 0001, the
 Metal twin of Punktfunk's Vulkan-side pyrowave-sys patch 0002. In the generated MSL of
 analyze_rate_control, inside shaders/pyrowave_msl.h (the only shader copy the library
 compiles), it inserts the same three comment lines and
@@ -15,7 +15,7 @@ right after
 The result is byte-identical to mac-host patch 2 applied to the same file.
 
 It is a GUARD, not a fix: at the pinned commit (a32b05e) the saving never exceeds 65535, so the
-clamp never changes a value (deckwire/mac-host/README.md, "Patch 2 is a guard, not a fix"). It
+clamp never changes a value (mac-host/README.md, "Patch 2 is a guard, not a fix"). It
 keeps the Metal and Vulkan rate control identical should upstream change. --unpatched builds
 stock upstream for comparison; both builds should produce frames within budget.
 
@@ -35,7 +35,7 @@ import sys
 ANCHOR = ("uint saving = shared_rate_cost[gl_SubgroupInvocationID - 1u] - "
           "shared_rate_cost[gl_SubgroupInvocationID];")
 CLAMP = "saving = min(saving, 65535u);"
-# Exactly the lines mac-host series patch 2 inserts (deckwire/mac-host/patches/0002-*).
+# Exactly the lines mac-host series patch 2 inserts (mac-host/patches/0002-*).
 COMMENT = [
     "// DECKWIRE PATCH 0001: RDOperation packs saving into 16 bits; clamp the bucket",
     "// accounting to match, as pyrowave-sys patch 0002 does. A guard: at this commit",
@@ -87,7 +87,7 @@ def main():
     hits = [i for i, line in enumerate(lines) if line.strip() == ANCHOR]
     if len(hits) != 1:
         sys.exit("error: expected the anchor line exactly once in %s, found it %d times. "
-                 "Upstream changed: re-check deckwire/mac-host/patches/0002 before building." % (msl, len(hits)))
+                 "Upstream changed: re-check mac-host/patches/0002 before building." % (msl, len(hits)))
     if any(line.strip() == CLAMP for line in lines):
         sys.exit("error: %s already contains the clamp; is the source tree already patched?" % msl)
     i = hits[0]

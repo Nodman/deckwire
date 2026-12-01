@@ -4,7 +4,7 @@
 #
 # Copies upstream PyroWave metal/ (MIT, Copyright (c) 2026 Hans-Kristian Arntzen) from the
 # pinned read-only checkout into build/, applies the RDO-saving clamp guard that the Mac host
-# ships (mac-host series patch 2, deckwire/mac-host/patches/0002-*; at the pinned commit it never
+# ships (mac-host series patch 2, mac-host/patches/0002-*; at the pinned commit it never
 # changes a value) with patch_metal.py, and compiles from that copy with
 # upstream's bench hook (-DPYROWAVE_METAL_BENCH_HOOKS) for per-frame GPU time.
 #
@@ -30,7 +30,7 @@ if ! xcrun --find clang++ >/dev/null 2>&1; then
 fi
 if [[ ! -f "$src/pyrowave_metal.h" ]]; then
 	echo "error: $src/pyrowave_metal.h not found." >&2
-	echo "Run deckwire/scripts/fetch-upstream.sh first, or set PYROWAVE_DIR." >&2
+	echo "Run scripts/fetch-upstream.sh first, or set PYROWAVE_DIR." >&2
 	exit 1
 fi
 if [[ -d "$PYROWAVE_DIR/.git" ]]; then

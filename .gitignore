@@ -2,5 +2,18 @@
 __pycache__/
 *.pyc
 node_modules/
+dist/
 target/
 .pytest_cache/
+.DS_Store
+# signing material and build outputs never go in git
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.cer
+*.app/
+*.ipa
+DerivedData/
+dd/
+build/
+*.xcodeproj/

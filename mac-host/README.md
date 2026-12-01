@@ -6,7 +6,7 @@ PyroWave encoder to the macOS host, using the Metal port that ships in upstream 
 a stream from the Mac and decodes it with the PyroWave decoder it already has.
 
 **State: builds, links, encodes and streams on a hosted macOS 26 VM; not run on a real Mac or
-with a Deck.** CI ([`deckwire-mac-host.yml`](../../.github/workflows/deckwire-mac-host.yml))
+with a Deck.** CI ([`deckwire-mac-host.yml`](../.github/workflows/deckwire-mac-host.yml))
 applies the series, compiles and links the Objective-C++ natively with no source change,
 encodes 1280×800 frames through the Rust backend and decodes them again with upstream's own
 Metal decoder (PSNR checked), runs the tests, clippy and Punktfunk's gates, builds an ad-hoc
@@ -52,9 +52,9 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 
 **Download the CI build (recommended).** Every push that changes the series, its scripts or
 the workflow builds the app on a hosted macOS 26 runner
-([workflow](../../.github/workflows/deckwire-mac-host.yml)). Open the repository's **Actions**
-tab, workflow **deckwire mac-host**, the newest green run on branch
-`claude/festive-brown-b3qf7x` (at the time of writing: [run 4](https://github.com/Nodman/macos-on-ios-public/actions/runs/46173271862),
+([workflow](../.github/workflows/deckwire-mac-host.yml)). Open the repository's **Actions**
+tab, workflow **deckwire mac-host**, the newest green run on branch `main` (the first green run,
+in the old repository: [run 4](https://github.com/Nodman/macos-on-ios-public/actions/runs/46173271862),
 artifact `punktfunk-host-deckwire-d958863ac975c6ccb499c3414547bd098508a091`, kept until
 2027-02-26), and at
 the bottom of its summary page download the artifact
@@ -340,7 +340,7 @@ Nothing below can be settled there:
 
 ### On a hosted macOS 26 runner (CI)
 
-Workflow [`deckwire-mac-host.yml`](../../.github/workflows/deckwire-mac-host.yml), runner
+Workflow [`deckwire-mac-host.yml`](../.github/workflows/deckwire-mac-host.yml), runner
 `macos-26`: macOS 26.7.2, "Apple M1 (Virtual)", 3 cores, Xcode 26.6 (Apple clang 21), Rust
 1.96.0 from the pin's `rust-toolchain.toml`. Its GPU is an "Apple Paravirtual device": Metal
 family Mac2 but not Apple7, compute `threadExecutionWidth` 32. Every row below passed in

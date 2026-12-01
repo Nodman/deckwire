@@ -3,9 +3,6 @@
 A Steam Deck as a plug-and-play wired display and controller for an Apple Silicon Mac, over one USB-C cable.
 The Mac renders; the Deck shows the picture (PyroWave codec) and sends its controls back as real USB devices.
 
-The work happens in the `deckwire/` folder of another repository (`macos-on-ios-public`, a different
-project it shares nothing with). `github.com/Nodman/deckwire` is a mirror of that folder alone.
-
 `STATUS.md` records what has been verified and how. `docs/plan.md` has the phases and the ranked risks.
 `HANDOFF.md` is the summary for picking the work up in a new session.
 
@@ -30,13 +27,14 @@ Expect first-run fixes: write down what fails and where.
 
 ### A. Prepare both machines
 
-1. **Mac.** Install the Command Line Tools (`xcode-select --install`), clone this branch, fetch the pinned
-   upstreams and build the test tools: `phase0/README.md`, "Before you start".
+1. **Mac.** Install the Command Line Tools (`xcode-select --install`), clone this repository, fetch the
+   pinned upstreams and build the test tools: `phase0/README.md`, "Before you start".
    ```sh
-   git clone -b claude/festive-brown-b3qf7x https://github.com/Nodman/macos-on-ios-public
-   cd macos-on-ios-public/deckwire && scripts/fetch-upstream.sh
+   git clone https://github.com/Nodman/deckwire
+   cd deckwire && scripts/fetch-upstream.sh
    ```
-2. **Deck, Desktop Mode.** Set a sudo password (`passwd`) if there is none and clone the same branch.
+2. **Deck, Desktop Mode.** Set a sudo password (`passwd`) if there is none and clone the repository to
+   `~/deckwire` (`git clone https://github.com/Nodman/deckwire ~/deckwire`).
    Check that Decky Loader is installed and the USB-C port is in device mode, as set up for Deck as
    Controller. Turn Deck as Controller's own **Use as controller** off so it does not hold the port.
 3. **Record and hold the versions.** Note the stock Punktfunk host's version on the Mac. On the Deck,

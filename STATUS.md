@@ -1,5 +1,9 @@
 # Verification ledger
 
+Entries before 2 December 2026 were made in the old repository (`Nodman/macos-on-ios-public`): their
+paths are relative to its `deckwire/` folder (now this repository's root) and their CI run numbers are
+that repository's.
+
 Levels, weakest first:
 
 - **written**: code exists.
@@ -187,6 +191,9 @@ Add to this list as soon as a workaround is typed into a console.
 | 16 | 2026-12-01, shared controller | With "Forward controllers" off (needed for the shared controller mode) the client's own pad shortcuts are gone: no statistics overlay, no leave chord. | The product needs its own way to reach the client's overlay and to leave the stream (Steam Input key bindings, or the plugin). | open |
 
 ## Where the CI evidence lives
+
+Runs from 2 December 2026 on: this repository's Actions tab, branch `main`. The runs below are in the
+old repository.
 
 | Workflow | What it checks | First fully green run |
 |---|---|---|

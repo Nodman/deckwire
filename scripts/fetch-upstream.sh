@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clone every pinned upstream from upstream.lock into deckwire/.upstream/<name> at the pinned commit.
+# Clone every pinned upstream from upstream.lock into .upstream/<name> at the pinned commit.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 dest="$here/.upstream"

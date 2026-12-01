@@ -24,20 +24,18 @@ plug-and-play, "install something on the Deck, install software on the Mac, conn
 
 | Thing | Where |
 |---|---|
-| Repository and branch | `Nodman/macos-on-ios-public`, branch `claude/festive-brown-b3qf7x`. All work is under `deckwire/` plus `.github/workflows/deckwire-*.yml`. The other top-level folders are an unrelated project. |
-| Owner's local clone on the Mac | `~/repos/deckwire-src` (sparse: only `deckwire/` is checked out). Commands run from `~/repos/deckwire-src/deckwire`. |
+| Repository and branch | `Nodman/deckwire` (public), branch `main`. CI workflows in `.github/workflows/deckwire-*.yml`. Until 2 December 2026 the project was the `deckwire/` folder of another repository; history came along. |
+| Owner's local clone on the Mac | `~/repos/deckwire`. Commands run from there. |
 | Test results on the Mac | `~/deckwire-phase0/` (outside the clone). `mac-first-run.txt` there summarises the first session. |
 | Mac app, built by CI | Actions → **deckwire mac-host** → newest green run → artifact `punktfunk-host-deckwire-<commit>` (first: run 46173271862). |
 | Deck plugin zip, built by CI | Actions → **deckwire gadget** → newest green run → artifact `deckwire-plugin` (run 46176594321). |
 
-The owner asked about a separate repository because they dislike the current name, then chose to stay
-local for now. Revisit once the idea is proven on the cable. A cloud session cannot create
-repositories on their account; they would create an empty one and the session moves `deckwire/` into it.
+The project moved to its own repository on 2 December 2026, at the owner's request.
 
 ## Rules that must carry over
 
-- Push only to `claude/festive-brown-b3qf7x`. No pull request unless the owner asks. Never force-push
-  or rebase the shared branch; on a rejected push, fetch and merge.
+- Push to `main`. No pull request unless the owner asks. Never force-push or rebase; on a rejected
+  push, fetch and merge.
 - The repository is public. Keep the owner's personal details out of it and out of any request to an
   outside service.
 - `AGENTS.md` at the repository root applies: no game files, saves, certificates or build outputs in
@@ -54,7 +52,8 @@ repositories on their account; they would create an empty one and the session mo
   wrong. CI runs on macOS 26, so macOS 27 behaviour is known only from the owner's own runs.
 - **Deck:** Steam Deck OLED, BIOS `F7G0114`, panel not overclocked (90 Hz maximum). USB device mode
   (DRD) was off and was switched on with `sdcd --drd on` on 30 November; the `AmdSetup` backup is in
-  `~/deckwire-backup` on the Deck. The branch is cloned on the Deck at `~/deckwire-src`.
+  `~/deckwire-backup` on the Deck. The repository is cloned on the Deck at `~/deckwire` (until 2 December: the old repository at
+  `~/deckwire-src`).
 - **Cables:** of the owner's four USB-C cables only one carries USB 3 (10 Gbit/s, checked with an
   SSD). Check a cable with an SSD and `system_profiler SPUSBHostDataType` before trusting it.
 - The owner already runs the stock Punktfunk host on the Mac and the stock client on the Deck.
@@ -138,7 +137,7 @@ All of this ran on the real Deck over the cable, in Game Mode. Details and log l
 ## Next steps, in order
 
 1. **Owner runs the boot service installer** (unit-tested, never run on a Deck):
-   `sudo python3 ~/deckwire-src/deckwire/deck-plugin/scripts/deckwire-service.py install`.
+   `sudo python3 ~/deckwire/deck-plugin/scripts/deckwire-service.py install`.
    Then check: starts at boot, charging, dock, sleep and wake.
 2. **Pin the saved host to the cable** (product item 15). The owner does **not** want a one-click
    Steam shortcut; they like Punktfunk's own host list and settings. So: host card menu → "Keep this
@@ -188,8 +187,7 @@ once on 1 December).
 - **The Mac's cable interface shows address `02:00:00:00:00:00`** in `ifconfig`. No effect seen.
 - **Virtual gamepads in a self-built host** need Apple's `com.apple.developer.hid.virtual.device`
   entitlement. The owner asked why; whether the stock app's signed part can be reused is not checked.
-- **Pushing from the Mac:** the HTTPS remote has no credentials. Push with
-  `git push git@github.com:Nodman/macos-on-ios-public.git claude/festive-brown-b3qf7x`.
+- **Pushing from the Mac:** the clone's remote is `git@github.com:Nodman/deckwire.git` (SSH).
 - **Commit trailers differ.** Sub-agents used their own co-author line; it was left as pushed.
 
 ## Not built yet
@@ -204,10 +202,9 @@ once on 1 December).
 
 Paste this as the first message:
 
-> Read `deckwire/HANDOFF.md`, then `deckwire/README.md` and `deckwire/STATUS.md`, on branch
-> `claude/festive-brown-b3qf7x`. I'm at my Mac with the Steam Deck and the USB 3 cable. Continue from
+> Read `HANDOFF.md`, then `README.md` and `STATUS.md`, in `Nodman/deckwire` (branch `main`). I'm at my Mac with the Steam Deck and the USB 3 cable. Continue from
 > "Next steps" in the handoff, starting with the Deck half of test 4. Tell me exactly what to do on
 > each device, one step at a time, and record results in `STATUS.md` as we go.
 
-In a session running on the Mac itself (Claude Code started in `~/repos/deckwire-src`), the session can
+In a session running on the Mac itself (Claude Code started in `~/repos/deckwire`), the session can
 run the Mac-side commands directly. A cloud session can only read pasted output.

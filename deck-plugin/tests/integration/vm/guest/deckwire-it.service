@@ -6,7 +6,7 @@ Wants=NetworkManager.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash /src/deckwire/deck-plugin/tests/integration/vm/guest/run-tests.sh
+ExecStart=/bin/bash /src/deck-plugin/tests/integration/vm/guest/run-tests.sh
 StandardOutput=journal+console
 StandardError=journal+console
 TimeoutStartSec=infinity
