@@ -181,7 +181,12 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   probe (`phase0/test5-elite`, output in `~/deckwire-phase0/elite-probe.txt`). Six variants; only
   045E:0B05 v0408 with the 39-byte report gave `paddleButton1…4` present and 4 of 4 reacting. The
   host's current Elite (0B22, 16 bytes) and the 20-byte forms gave 0 of 4. The gapped button layout
-  is right in all. Patch 17 builds on that variant; not written yet.
+  is right in all.
+- **Patch 17 (macOS Xbox Elite with paddles): built, installed, checked on the Mac; not on the Deck.**
+  Signed probe with the host's own descriptor (variant 8): paddle slots present, 4 of 4 react, View
+  arrives as AC Back, rumble reaches the pad (35 output reports). Default Xbox pad 0B13 (variant 7):
+  10 of 10 buttons, Options ok. Mapping R4, R5, L4, L5 to `paddleButton1…4`. Still to show: the Deck's
+  real back buttons through a stream with the client set to "Xbox Elite".
 - **Boot service installed and running: device-verified as "installs and starts"** (135e98c).
   `deckwire-cable` enabled and active, code root-owned in `/var/lib/deckwire/app`, flags in
   `/etc/deckwire/cable.env`, the manual unit stopped, link and lease back with no replug. **Not yet

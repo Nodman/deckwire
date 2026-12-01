@@ -46,7 +46,7 @@ Do not touch any controller while it runs. Other connected pads are ignored.
   haptics (the host's rumble path is output report 0x03).
 - `--only N` runs one variant; `--hold 0.6` sets the press time in seconds.
 
-## Result (2 December 2026, macOS 27.2, variants 1 to 6)
+## Result (2 December 2026, macOS 27.2)
 
 | # | Profile | Paddle slots | Gapped buttons | Packed buttons | Paddles |
 |---|---|---|---|---|---|
@@ -54,14 +54,27 @@ Do not touch any controller while it runs. Other connected pads are ignored.
 | 2, 3 | GCXboxGamepad | none | 9/10 | 2/10 | 0/4 |
 | 4, 5 | GCXboxGamepad | Paddle 1…4 | 9/10 | 2/10 | 0/4 |
 | 6 | GCXboxGamepad | Paddle 1…4 | 9/10 | 2/10 | **4/4** |
+| 7 | GCXboxGamepad | none | **10/10** | 2/10 | — |
+| 8 | GCXboxGamepad | Paddle 1…4 | 9/10 | 2/10 | **4/4** |
+
+Variants 7 and 8, View and rumble:
+
+| # | View as bit 10 | View as AC Back (byte 16) | Rumble (output reports in 0.9 s) |
+|---|---|---|---|
+| 7 | `Button Options` | — | 7, last `03 0f 00 00 00 00 0a 00 00` |
+| 8 | nothing | `Button Options` | 35, last `03 0f 00 00 00 00 0a 00 00` |
 
 - Only 0B05 gets paddle slots; only the 39-byte firmware 4.8 report presses them. 0B22 and the
   20-byte forms never do, whatever the descriptor says. GameController reads the Elite by
   identity and report size, as SDL does.
 - Bit 0x01 → `Paddle 1`, 0x02 → `Paddle 2`, 0x04 → `Paddle 3`, 0x08 → `Paddle 4`.
 - The gapped button layout (the host's) is right; packed is shifted.
-- View as button 11 (bit 10) reached GameController in no variant. Not run yet: variant 7
-  checks bit 10 on the host's default 0B13 pad; variants 6 and 8 check View as AC Back in byte 16.
+- View: GameController reads bit 10 on 0B13 (variant 7), not on 0B22 or 0B05. The Elite of
+  patch 17 (variant 8) sends View in both places; byte 16 gives `Button Options`.
+- The host's default pad (0B13) has all ten buttons and rumble: nothing to fix there.
+- Patch 17's Elite: four paddles, View, and rumble (GameController writes output report 0x03,
+  all four motors enabled) all reach the virtual pad.
+- Button lists: 0B13 has 26 (with `Button Share`); the Elite 29 (no Share, plus `Paddle 1…4`).
 
 Sources for the layouts: SDL `SDL_hidapi_xboxone.c` (report sizes 20 and 39, paddle and profile
 bytes), the Elite firmware 5 Bluetooth descriptor as published by xpadneo (facts only), Deck as

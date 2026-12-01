@@ -213,16 +213,19 @@ HDR (patch 11) is on by default once the client asks for it:
   buffer `format=BGRA`. With `PUNKTFUNK_PERF=1`: `pyrowave-metal 4:4:4 conversion per frame (no CPU wait)`
   with `cpu_us` and `gpu_us`.
 
-Gamepad (patches 15 to 17): the client's **Controller type** picks the pad.
+Gamepad (patches 15 to 17): the client's **Controller type** picks the pad. On macOS:
 
-- Automatic on a Deck sends `steamdeck`: the host builds a DualSense Edge. L4/R4 → Edge back
-  left/right, L5/R5 → Edge Fn left/right.
-- DualSense, and every type macOS cannot build, also get the Edge. DualShock 4, Xbox One,
-  Xbox Elite, Switch Pro and DualSense Edge are built as chosen. Xbox 360 gets the Xbox
-  Wireless pad, which has no back buttons.
-- Xbox Elite (A/B/X/Y glyphs): R4 → paddle 1, R5 → paddle 2, L4 → paddle 3, L5 → paddle 4.
-  It has no touchpad, motion, lights, adaptive triggers or speaker; rumble works. The Deck's
-  `…` button has no slot on it.
+| Client choice | Pad on the Mac | Deck back buttons L4/R4/L5/R5 |
+|---|---|---|
+| Automatic (a Deck sends `steamdeck`), DualSense, DualSense Edge, and every type macOS cannot build | DualSense Edge | Kept, as raw HID: L4/R4 → Edge back left/right, L5/R5 → Edge Fn left/right. Games that read the pad themselves (SDL, WoW) see them; Apple's GameController lists no paddles for the Edge |
+| Xbox Elite | Xbox Elite Series 2 (`0B05`) | Kept, in GameController too: `paddleButton1…4` = R4, R5, L4, L5. SDL reads the same |
+| Xbox One, Xbox 360 | Xbox One S / Xbox Wireless | Dropped |
+| DualShock 4 | DualShock 4 | Dropped |
+| Switch Pro, Joy-Con pair, Switch 2 pads | Switch Pro | Dropped |
+
+- Xbox Elite against the Edge: A/B/X/Y glyphs and GameController paddles. It loses touchpad,
+  touchpad click, motion, lights, adaptive triggers, speaker and microphone. Rumble works,
+  trigger motors included. The Deck's `…` button has no slot on it.
 - `PUNKTFUNK_GAMEPAD=dualsense` in `host.env`: a plain DualSense instead of the host's Edge. A
   client that chooses DualSense Edge still gets it. The web console does not show this row on
   macOS; `host.env` sets it.
