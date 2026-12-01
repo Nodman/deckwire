@@ -165,6 +165,11 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   only, client "Forward controllers" on. The client asked for `steamdeck`; the host fell back to a
   plain DualSense, so the four back buttons have no place to go (the host offers the Edge only on
   Linux and Windows, `native/gamepad.rs`). The owner's verdict on play: not yet given.
+- **Patch 15 (Steam Deck pad gets a virtual DualSense Edge) works: device-verified.** Log:
+  `gamepad="dualsenseedge"`, "virtual DualSense created (IOHIDUserDevice) index=0 edge=true", uplink
+  `lost=0`. **The four back buttons work in WoW** (owner bound them in the game: "working perfectly").
+  Apple's GameController lists the virtual Edge with the plain DualSense's 34 buttons and no paddles
+  (`gc_list`), so WoW must read them another way; games that use only GameController will not see them.
 - **Boot service installed and running: device-verified as "installs and starts"** (135e98c).
   `deckwire-cable` enabled and active, code root-owned in `/var/lib/deckwire/app`, flags in
   `/etc/deckwire/cable.env`, the manual unit stopped, link and lease back with no replug. **Not yet
