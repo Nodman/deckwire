@@ -119,7 +119,7 @@ owner asked that every console workaround found in testing is added there at onc
 All of this ran on the real Deck over the cable, in Game Mode. Log lines and numbers: `STATUS.md`,
 "Quality override in Game Mode".
 
-- **Video:** 15 host patches. 4:4:4 SDR at 599 Mbit/s (10, 12, 14), HDR 10-bit 4:2:0 at 424 (11),
+- **Video:** 18 host patches (10 to 14 are the video ones). 4:4:4 SDR at 599 Mbit/s (10, 12, 14), HDR 10-bit 4:2:0 at 424 (11),
   90 new fps (13). Loss 0.00%. Overlay: end-to-end 26.5 ms, Deck decode 1.5 ms. In busy scenes at
   4:4:4 the encoder queues behind the game on the Mac's GPU and `new_fps` falls to 71 to 79; the
   owner did not notice it. No public Metal API gives priority; the lever is GPU headroom in the game.
@@ -129,7 +129,7 @@ All of this ran on the real Deck over the cable, in Game Mode. Log lines and num
   on the App ID, then regenerate the profile). Patch 15 gives the Deck a virtual DualSense Edge; all
   four back buttons work in WoW. Client "Forward controllers" on. The production entitlement request
   is submitted and pending.
-- **Host on the Mac:** `~/Applications/deckwire-dev` (in use, patches 1 to 15). Rebuilds keep their
+- **Host on the Mac:** `~/Applications/deckwire-dev` (in use, patches 1 to 18). Rebuilds keep their
   permission grants. To rebuild: put the new `punktfunk-host` into a copy, sign the dylib, `bun` and
   the app with the Apple Development identity and upstream's `packaging/macos/host.entitlements`
   (application and team id set), `embedded.provisionprofile` inside. Profile and team id are not in
@@ -144,17 +144,37 @@ All of this ran on the real Deck over the cable, in Game Mode. Log lines and num
 
 ## Next steps, in order
 
-1. **Xbox-type pad:** the owner prefers A/B/X/Y glyphs. Research is with the host agent: a virtual
-   Xbox Elite on macOS with the four paddles (GameController has `paddleButton1…4` for it).
-2. **Pin the saved host to the cable** (product item 15): host card menu → "Keep this address".
-   A hand-written "Cable" preset is in the client's `client-presets.json`; not yet shown to load.
-3. **Decky plugin as control panel:** branch `plugin-panel`, worktree `~/repos/deckwire-plugin`
-   (owner's wish: nothing runs until switched on). Unit-tested there; needs review, push, a Deck run.
-4. **Boot service checks on the Deck:** start at boot, charging, dock, sleep and wake.
-5. **Old places to retire, only with the owner's yes:** branch `claude/festive-brown-b3qf7x` in
+Written in the night of 2 December while the owner slept. Everything below marked "ready" is built
+and waiting for a hardware test; nothing from the improvement list is applied.
+
+1. **Test the pad patches (ready, in `~/Applications/deckwire-dev`, patches 1 to 18):**
+   - 16: client set to "DualSense" still gives back buttons in WoW (it becomes an Edge).
+   - 17: client set to "Xbox Elite": back buttons arrive as paddles 1 to 4 (R4, R5, L4, L5), rumble
+     works. Checked on the Mac with a signed probe (`phase0/test5-elite`), not through a stream.
+   - 18: only a log line. `pf_inject=debug` is on in `host.env` (old file:
+     `host.env.before-inject-debug`). If a click is missed again, grep the host log for
+     "mouse button edge swallowed". Likely cause of the one miss so far: after an overlay or the
+     Steam menu, the first click only gives the pointer back to the stream.
+2. **Install and test the Decky plugin (ready):** branch `plugin-panel`, CI green there (run
+   46752855090, with the real-systemd VM test). Zip: `~/deckwire-phase0/plugin/deckwire.zip` on the
+   Mac; copy it to the Deck's `~/Downloads` (keep the name). Install steps and the 19-line test list:
+   `deck-plugin/README.md` on that branch. Merge to `main` only after it ran on the Deck. The owner
+   keeps the original "Deck as Controller" plugin installed; ours must never disturb it.
+3. **Improvements, one at a time, each with its test** (`docs/research-notes/improvements.md`):
+   a. Client frame hold off: `flatpak override --user --env=PUNKTFUNK_VRR_PACE=0 io.unom.punktfunk`
+      on the Deck (undo: `--unset-env`). Compare overlay end-to-end and judder.
+   b. Jumbo packets on the cable: first read-only, with the cable up: Mac
+      `networksetup -listValidMTURange <cable interface>`, Deck `ip -d link show usb0`. Stop if the
+      Mac's maximum is 1500. Else a small plugin change (MTU on `usb0`) and `PUNKTFUNK_DELIVERY=burst`.
+   c. macOS Game Mode off, or WoW windowed, in a busy 4:4:4 scene: watch `wait_us` and `new_fps`.
+   d. WoW's own latency options; SteamOS "Allow Tearing"; the rest of the list.
+4. **Pin the saved host to the cable** (item 15): host card menu → "Keep this address". The "Cable"
+   preset exists and is pinned to the Mac entry by the owner.
+5. **Boot service checks:** start at boot, charging, dock, sleep and wake. The unit on the Deck is
+   the script's older one (its stop step can kill a hand-started cable); the plugin replaces it.
+6. **Old places to retire, only with the owner's yes:** branch `claude/festive-brown-b3qf7x` in
    `macos-on-ios-public`, folder `~/repos/deckwire-src`, the Deck's `~/deckwire-src`.
-6. Latency: host pacing and the client's display pace (8.3 ms) are the next places to look.
-7. The Decky plugin in Game Mode; its panel should drive the boot service.
+7. Production entitlement request: submitted, pending at Apple. Needed only to give the app to others.
 
 If the Mac shows no device after the gadget starts, replug the cable (product item 3).
 
