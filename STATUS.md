@@ -176,6 +176,12 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
 - **CI is green in this repository for patches 1 to 15** (d662d73): `deckwire mac-host` run
   46744614126 (jobs native, host, gates), `deckwire mac tools` and `deckwire gadget` (unit, package,
   VM integration). First hosted macOS run since patch 9; the repository move did not break the workflows.
+- **Patch 16 (pad choice on macOS): unit-tested, built, installed in `deckwire-dev`; not yet run.**
+- **A virtual Xbox Elite can carry four paddles in GameController: measured on the Mac** with a signed
+  probe (`phase0/test5-elite`, output in `~/deckwire-phase0/elite-probe.txt`). Six variants; only
+  045E:0B05 v0408 with the 39-byte report gave `paddleButton1…4` present and 4 of 4 reacting. The
+  host's current Elite (0B22, 16 bytes) and the 20-byte forms gave 0 of 4. The gapped button layout
+  is right in all. Patch 17 builds on that variant; not written yet.
 - **Boot service installed and running: device-verified as "installs and starts"** (135e98c).
   `deckwire-cable` enabled and active, code root-owned in `/var/lib/deckwire/app`, flags in
   `/etc/deckwire/cable.env`, the manual unit stopped, link and lease back with no replug. **Not yet
