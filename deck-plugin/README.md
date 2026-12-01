@@ -12,14 +12,74 @@ an Apple Silicon Mac: the Deck's port becomes one composite USB device with
 - the **DualSense** controller that Deck as Controller already presents;
 - a **mouse and keyboard** on one HID interface, with the **trackpads usable as a mouse**.
 
-**First run on the owner's Deck and Mac: 30 November 2026** (console mode, `bin/deckwire-gadget`). The link trained at 5 and 10 Gbit/s, the Mac got its address and the DualSense worked; see `../STATUS.md`, test 3. The firewall handling, the enumeration recovery, the warnings and the `usb-mode` command were written after that run and have **not** run on a Deck. The plugin has not been loaded in Decky. The gadget, its HID functions, the network
-link with real DHCP clients, NetworkManager and the controller grab have run against a **real Linux
-kernel** (7.2, USB loopback through `dummy_hcd`, see
-[Verified against a real kernel](#verified-against-a-real-kernel-dummy_hcd)), which is not a Deck and
-not a Mac. See [Device test checklist](#device-test-checklist) for what only the hardware can answer.
+**Since 0.2.0 the plugin is the control panel of the cable service.** The cable runs as the
+system unit `deckwire-cable.service`; the panel turns it on and off, sets the mode and shows its
+real state. Nothing runs while the cable is off. See [The panel and the cable service](#the-panel-and-the-cable-service).
+Levels: the unit and the gadget are device-verified (run by hand, `scripts/deckwire-service.py`);
+the plugin is unit-tested and type-checked, the real-kernel test for the unit is written, and the
+plugin has **not** been loaded in Decky on a Deck yet. Test list: [Panel test list](#panel-test-list).
 
-Quick links: [Install](#installing-on-a-deck) · [Which mode for which step](#which-mode-for-which-step)
+Quick links: [Panel](#the-panel-and-the-cable-service) · [Install](#installing-on-a-deck) · [Which mode for which step](#which-mode-for-which-step)
 · [Starting and leaving a stream](#starting-and-leaving-a-stream) · [CLI](#cli-bindeckwire-gadget)
+
+## The panel and the cable service
+
+One engine: `deckwire-cable.service` runs `deckwire-gadget up $DECKWIRE_UP_ARGS` from a
+root-owned copy of `bin/` and `py_modules/` in `/var/lib/deckwire/app`; the arguments are in
+`/etc/deckwire/cable.env`. The plugin's backend (`main.py`, root through Decky's `root` flag)
+only starts, stops, enables and reads it (`py_modules/sdcd/service.py`). The cable never runs
+inside Decky, so it survives a Decky reload and the Desktop/Game Mode switch.
+
+| Panel | What it does to the system |
+|---|---|
+| **Cable to the Mac** on | Writes the unit, the config (if missing) and the code copy when they differ, then `systemctl start`. Refused, with the reason, while USB mode is off, another gadget holds the port, or a cable started outside the plugin runs. |
+| **Cable to the Mac** off | `systemctl disable --now`, then checks: no process of ours, no gadget, no lock, no firewall record (zone undone), no NetworkManager file, no status file. The DHCP server lives in the process, so it is gone with it. Remains of a crash are removed with `deckwire-gadget down`. Anything left is listed with a **Clean up** button. |
+| **Start with the Deck** | Saved in `cable.env` (`DECKWIRE_START_WITH_DECK`). The unit is enabled only while the cable is on **and** this is on. Off means off: a switched-off cable stays off after a restart. Default off. |
+| **Controller** | **Network only (controller over the stream)**, default: `--functions ncm`; the Punktfunk client forwards the pad as a virtual DualSense Edge (host with the HID virtual device entitlement). **USB controller shared with Steam**: `--functions ncm,dualsense --shared`, the fallback for a host without it. Changing it while on restarts the cable (asks first). |
+| **Keep the back buttons for Steam** | Shared mode only: adds `--mask l4,r4,l5,r5`. |
+| Status | Cable plugged in or not, USB speed, Mac address leased, firewall opened, the controller mode the running process really got (`/proc/<pid>/cmdline`), received Mbit/s on the cable and on Wi-Fi. |
+| Warnings | The daemon's hints from `/run/deckwire/link.json` ("Allow accessory", "replug", USB 2 cable, no DHCP request), why a start fails (last journal line), Deck as Controller or another gadget on the port, a cable started by hand or by the old `deckwire-gadget.service` (with a **Stop it** button), and "Wi-Fi busy, cable idle" while a cable is up (STATUS item 15). New warnings also come as toasts while the panel is closed. |
+| **Update waiting** | The running cable uses older code than the plugin. **Restart the cable** brings the copy up to date. A running unit's files are never changed. |
+
+Everything shown is read from `systemctl show`, `/proc`, sysfs and `/run/deckwire`, never from
+what the panel last asked for. The panel polls once a second only while it is open.
+
+**Taking over an install by `scripts/deckwire-service.py`:** the panel shows it as it is (on,
+started at boot, its mode, "update waiting" if its copy is older). Nothing is stopped or rewritten
+until a click; the first start or restart from the panel writes the plugin's unit.
+
+**Decky hooks** (checked in decky-loader `main` at a1bb3f7, `backend/decky_loader/`):
+
+| Event | Decky calls | The plugin |
+|---|---|---|
+| Load, Decky start | `_main` | Restores the cable after an update (below); updates a **stopped** unit's files; starts nothing. |
+| Decky reload or restart, plugin disabled | `_unload` | Leaves the cable alone. |
+| Update (store, or a zip named `deckwire.zip`) | `_unload`, `_uninstall`, deletes the folder, installs, `_main` | `_uninstall` stops and disables the cable, notes its state in `/run/deckwire/handover.json` and removes the unit, the copy and `/etc/deckwire`. The new version's `_main` reads the note (if under 2 minutes old) and starts the cable again with the same mode and boot setting. **The link drops once per update.** |
+| Uninstall | `_unload`, `_uninstall`, deletes the folder | As above; nothing is started again. Only the note in `/run` stays, gone at the next boot. |
+
+Limits Decky sets:
+
+- `_unload` and `_uninstall` together get 5 s, then SIGKILL. If the unit takes longer than 3 s to
+  stop, it is already disabled and keeps stopping; its files stay in place.
+- Decky can't tell an update from an uninstall; hence the note in `/run`.
+- Decky sends the uninstall flag and SIGTERM close together; if the flag comes late, `_uninstall`
+  is skipped. Guard: the unit has `ConditionPathExists=<plugin folder>/plugin.json`, so after an
+  uninstall it never starts again, even if it is still enabled. A cable running at that moment
+  runs until it is turned off or the Deck restarts.
+- A zip with another file name is unpacked over the old folder with `_unload` only. The plugin
+  then shows **Update waiting** while the cable runs.
+
+**Removed from the panel** (the code stays where the CLI, the service or the hardware test kit
+use it):
+
+| Removed | Why |
+|---|---|
+| Bluetooth connection, pairing, device list, controller type | The product is a cable. |
+| Taking the whole controller ("grab"), **Use as controller**, hold ⋯ to release | The pad goes over the stream; the fallback shares it with Steam. Still in the CLI (`up --grab`). |
+| Trackpad mouse, its options, "Type on the computer" | macOS ignores the mouse beside the controller identity (STATUS item 9); the Punktfunk client sends the trackpad as a mouse. |
+| USB speed, identity, "Give the computer an address" | Fixed: fastest speed, Sony identity, DHCP always on. CLI only. |
+| Screen off, the blanker, Keep the Deck awake | The Deck is the display, and Steam sees the Deck's input in both modes. |
+| The old daemon supervision, `--restore` at load (restarted bluetoothd) | The plugin runs no cable of its own. |
 
 ## What differs from upstream
 
@@ -34,7 +94,7 @@ Quick links: [Install](#installing-on-a-deck) · [Which mode for which step](#wh
 | Default connection | Bluetooth | USB cable (Bluetooth mode still works as upstream) |
 | Deck screen while connected | Blanked by default (`screen_off` on: the Deck is only a controller) | Left on by default (`screen_off` off: the Deck is the display). The option and the short-⋯ toggle remain |
 | Taking the controller | As soon as a host connects | Option `controller_grab`: "When the computer connects" (default, as upstream) or "Manually" (the cable carries network, mouse and keyboard until **Use as controller** is switched on in the panel). Over the cable, holding ⋯ 2 s gives the controller back to Steam **and keeps the cable up**; the panel switch takes it again. Option `controller_access` "shared": Steam keeps the controller and the plugin reads sticks and buttons beside it ([details](#sharing-the-controller-with-steam)) |
-| Panel | | New "Cable" and "Trackpads" sections; "About" shows the version only (upstream's update check asks jmedina21's releases, so it is left out) |
+| Panel | Bluetooth controller settings | The cable service's control panel ([details](#the-panel-and-the-cable-service)); "About" shows the version only (upstream's update check asks jmedina21's releases, so it is left out) |
 | Removed from the copy | | `.github/` (upstream's release workflow and issue templates), `docs/` (demo video), build output |
 
 Unchanged on purpose: the USB-mode (DRD) switch and all its checks and UEFI-variable backup
@@ -46,8 +106,9 @@ encoding, rumble, haptics and every Bluetooth path. No new UEFI offsets were add
 
 | Path | What |
 |---|---|
-| `main.py` | Decky backend: supervises the daemon, persists options |
-| `py_modules/sdcd/daemon.py` | The daemon (system Python, root). Wired mode wiring is in `_start_usb`, `_usb_loop`, `_read_deck` |
+| `main.py` | Decky backend: the panel's calls, toasts for new warnings |
+| `py_modules/sdcd/service.py` | The cable unit: install, start, stop, boot, mode, off check, update and uninstall |
+| `py_modules/sdcd/daemon.py` | The controller daemon (system Python, root), run by `up --shared` or `--grab`. Wired mode wiring is in `_start_usb`, `_usb_loop`, `_read_deck` |
 | `py_modules/sdcd/gadget.py` | Composite gadget builder (configfs), UDC helpers, MAC derivation. All paths injectable |
 | `py_modules/sdcd/mousekbd.py` | Mouse/keyboard report descriptor, report encoders, writer, LED reader, US-layout typing |
 | `py_modules/sdcd/pointer.py` | Trackpad-as-mouse logic, mode router and toggle chord. Pure, no I/O |
@@ -57,6 +118,7 @@ encoding, rumble, haptics and every Bluetooth path. No new UEFI offsets were add
 | `py_modules/sdcd/options.py` | Options, defaults and which ones apply live / at restart / at next start |
 | `bin/deckwire-gadget` | Standalone CLI |
 | `src/` | Panel (TypeScript/React) |
+| `scripts/deckwire-service.py` | The boot service without the plugin |
 | `tests/` | pytest suite (fake configfs, HID descriptor parser) |
 
 ## The USB gadget
@@ -225,7 +287,7 @@ scrolling, keys mapped to controller buttons.
 
 ## Status
 
-The daemon's state event carries `wired`:
+The cable's status (`WiredStack.status()`):
 
 ```json
 {"gadget": {"functions": ["ncm", "dualsense", "mousekbd"], "speed": "super-speed-plus",
@@ -247,10 +309,9 @@ The daemon's state event carries `wired`:
 - `net.firewall.firewalld` is `running`, `not running` or `not installed`; `opened` is true when
   deckwire moved the interface (false when it already was trusted).
 
-plus `mouse_available`, `keyboard_leds` and `controller_wanted` (whether the controller is taken
-when a computer is attached; the panel's **Use as controller**). The same status (with the owner's pid) is written to
-`/run/deckwire/link.json` by the process that owns the cable (`/run/deckwire/owner.json`), so another component can find the
-Mac's address (`net.mac_ip` once `net.leased`) to launch the stream client against.
+The process that owns the cable (`/run/deckwire/owner.json`) writes the same status, with its
+pid, to `/run/deckwire/link.json`. The panel and `deckwire-gadget status` read it from there
+(`wired.link_status()`).
 
 ## CLI: `bin/deckwire-gadget`
 
@@ -295,16 +356,13 @@ sudo bin/deckwire-gadget usb-mode [status|on|off] [--backup-dir DIR]
   the same place the plugin uses; `/var/lib/deckwire` where there is no `/home/deck`). It used to go
   to `/tmp/deckwire`, which the needed restart deletes. `up` without USB mode names this command.
 
-**As a boot service** (no console after a restart):
-`sudo python3 scripts/deckwire-service.py install` copies `bin/` and `py_modules/` to
-`/var/lib/deckwire/app` (root-owned), writes `/etc/systemd/system/deckwire-cable.service` and
-`/etc/deckwire/cable.env` (`DECKWIRE_UP_ARGS=--functions ncm,dualsense --shared --mask
-l4,r4,l5,r5`), enables and starts it. Run it again after a `git pull` to update the copy.
-Change the arguments in `cable.env`, then `sudo systemctl restart deckwire-cable`. Remove with
-`sudo python3 scripts/deckwire-service.py uninstall [--purge]`. The unit stops with
-`down --keep-plugin`, which never stops the Decky plugin's daemon. While the plugin owns the
-cable the service's `up` is refused and retried every 10 s, so it takes the cable once the
-plugin lets go. Use one of the two.
+**As a boot service without the plugin:** `sudo python3 scripts/deckwire-service.py install`
+writes the same unit the plugin writes (without the plugin start condition), copies `bin/` and
+`py_modules/` to `/var/lib/deckwire/app` (root-owned), writes `/etc/deckwire/cable.env`
+(`DECKWIRE_UP_ARGS=--functions ncm`, `DECKWIRE_START_WITH_DECK=1`), enables and starts it. Run it
+again after a `git pull` to update the copy. Remove with `sudo python3
+scripts/deckwire-service.py uninstall [--purge]`. With the plugin installed, use the panel
+instead: it takes such an install over as it is.
 
 Ownership: one process owns the cable at a time. It holds an exclusive `flock` on
 `/run/deckwire/owner.json.lock` for its lifetime (the kernel drops it when the process dies, however
@@ -317,25 +375,22 @@ plugin's `--restore`) takes the same lock, so it never removes a new owner's fil
 |---|---|
 | Phase 0 test 3, the CLI (`deckwire-gadget up/status/down`), `deck_snapshot.sh`, `nettest.py` | **Desktop Mode**, Konsole, with sudo |
 | Simplest first stream over the cable | **Desktop Mode**: `sudo bin/deckwire-gadget up --functions ncm`, then the desktop Punktfunk app on the Deck, connecting to the Mac at its cable address (`status` shows it once leased: 10.77.90.2) |
-| Installing and using the plugin | **Gaming Mode**, from the Quick Access Menu (⋯ → Decky → deckwire) |
+| Installing and using the plugin | **Gaming Mode**, from the Quick Access Menu (⋯ → Decky → deckwire). The cable keeps running in Desktop Mode. |
 
 ## Starting and leaving a stream
 
-With the plugin in Gaming Mode:
+Network only (default):
 
-1. **Start:** in deckwire turn on **Cable to the computer**, plug in the Mac, then start the stream in
-   the Punktfunk client. With "Take the controller: When the computer connects" (default) the Deck's
-   controls go to the Mac as soon as it enumerates the device; with "Manually" they stay with Steam
-   (so you can navigate the client with buttons) until you switch on **Use as controller** in the panel.
-2. **While streaming** the plugin owns the controls: ⋯ and STEAM don't reach SteamOS, so neither a
-   Decky panel nor the Punktfunk client's menu can be opened with buttons, and the client's own leave
-   chord (L1+R1+Start+Select) can't work because the client sees no controller.
-3. **Leave:** hold **⋯ for 2 s**. The controls go back to Steam and the cable (network, mouse,
-   keyboard) stays up, so the stream keeps running; now use the client's Stop. **Use as controller**
-   in the panel takes the controls again without unplugging.
-4. The **touchscreen keeps working throughout**. In Gaming Mode a swipe in from the right edge opens
-   the Quick Access Menu and from the left edge the Steam menu (long-standing SteamOS behaviour as far
-   as we know; **to confirm on the Deck**).
+1. In deckwire turn on **Cable to the Mac** and plug in the Mac. Click Allow on the Mac if it
+   asks. The panel shows "Connected" and "10.77.90.2 given to the Mac".
+2. Start the stream from the Punktfunk client, to the host at 10.77.90.2, with **Forward
+   controllers** on. The panel's **Received** line shows the stream's Mbit/s on the cable.
+3. Leave with the client's own leave chord or menu. The cable stays up until you turn it off.
+
+USB controller shared with Steam: see [Sharing the controller with
+Steam](#sharing-the-controller-with-steam) for the client settings it needs.
+
+The rest of this section is about the CLI's `up --grab`, which the panel no longer offers.
 
 Double input: while the plugin has the controller the Punktfunk client gets no buttons (no doubled
 pad input), but **touches on the Deck's screen still reach the Mac through the Punktfunk client**. To
@@ -346,8 +401,7 @@ pinned Punktfunk source, `crates/host/punktfunk-host/src/ctl.rs`, not yet run on
 
 ## Sharing the controller with Steam
 
-Option `controller_access` (panel: **Controller sharing**; CLI: `up --shared`). Default `grab`
-is the behaviour above. `shared`:
+Panel: **Controller → USB controller shared with Steam**; CLI: `up --shared`. `shared`:
 
 | Control | Goes to |
 |---|---|
@@ -358,7 +412,7 @@ is the behaviour above. `shared`:
 How: the daemon opens the controller's `hidraw` node (gamepad interface `1.2` of `28de:1205`)
 beside Steam and reads the same reports Steam gets. It unbinds nothing and sends no settings
 (lizard mode, IMU, watchdog stay Steam's). It writes only rumble, as a hidraw feature report.
-No ⋯ chord, tap or hold, no trackpad haptics from the plugin. Leave with `down` or the panel.
+No ⋯ chord, tap or hold, no trackpad haptics from the plugin. Stop it with the panel's switch or `down`.
 
 Needed on the Deck, once (otherwise the Punktfunk client also sends the Deck's pad over the
 stream):
@@ -398,39 +452,50 @@ key never reaches the Mac (`pf-presenter/src/run/shortcuts.rs:111`).
 
 The letter must go down after the three modifiers (a modifier never completes a chord).
 Bind these to the back paddles in Steam Input, and keep the paddles from the Mac with
-`up --shared --mask l4,r4,l5,r5` (option `controller_mask`).
+`up --shared --mask l4,r4,l5,r5` (panel: **Keep the back buttons for Steam**).
 
 Phase 3 idea, not built: listen passively for a chord while Steam owns the controller, so a stream
 can be entered and left without the touchscreen.
 
 ## Installing on a Deck
 
-Prerequisites: [Decky Loader](https://decky.xyz) installed; if Deck as Controller is installed, its
-own **Use as controller** turned off (or the plugin disabled) so the two don't fight over the port
-(deckwire refuses to bind while another gadget holds it); for the CLI only, a sudo password.
+Prerequisites: [Decky Loader](https://decky.xyz) installed. If Deck as Controller is installed, keep
+its **Use as controller** off while the cable is on (only one can hold the port; the panel says so).
 
-**Download (no build needed):** every push that touches the plugin runs the `deckwire gadget` workflow
-(`.github/workflows/deckwire-gadget.yml`). Open the repository's **Actions** tab → **deckwire gadget**
-→ the latest successful run on branch `main` → **Artifacts** →
-**deckwire-plugin** (kept 90 days; downloading needs a GitHub login). The download is a zip that
-contains `deckwire.zip`: unzip it once and copy `deckwire.zip` to the Deck (USB stick, KDE Connect,
-`scp`, or download it on the Deck in Desktop Mode).
+**Download (no build needed):** every push to `main` that touches the plugin runs the `deckwire
+gadget` workflow (`.github/workflows/deckwire-gadget.yml`). **Actions** → **deckwire gadget** → the
+latest successful run → **Artifacts** → **deckwire-plugin** (kept 90 days; needs a GitHub login).
+The download is a zip that contains `deckwire.zip`: unzip it once and copy `deckwire.zip` to the
+Deck, e.g. to `~/Downloads`. **Keep the file name `deckwire.zip`** (see below).
 
-Then on the Deck, in Gaming Mode (menu names from Decky Loader 3.x; **not verified on a Deck here**):
+On the Deck, Gaming Mode. Menu names from the decky-loader source (`main`, a1bb3f7), not yet
+followed on this Deck:
 
-1. **⋯ → Decky (plug icon) → ⚙ Settings → General → Developer mode** on.
-2. **⚙ Settings → Developer → Install Plugin from ZIP File → Browse**, pick `deckwire.zip`, confirm.
-3. Turn on USB mode from the plugin (same switch as upstream: Deck OLED BIOS F7G0114 only; other BIOS
-   versions show the manual BIOS steps). The Deck restarts. From a console instead:
-   `sudo python3 ~/homebrew/plugins/deckwire/bin/deckwire-gadget usb-mode on`, then restart.
-4. Open deckwire, check the "Cable" options, turn on **Cable to the computer**, plug in the Mac.
+1. **⋯ → Decky (plug icon) → ⚙ → General → Other → Developer mode**: on.
+2. **⚙ → Developer → Third-Party Plugins → Install Plugin from ZIP File → Browse**, pick
+   `deckwire.zip`, confirm the install prompt.
+3. Open **⋯ → deckwire**. The switch is off after a fresh install, and nothing runs. If the boot
+   service from `scripts/deckwire-service.py` is installed, the panel shows it running: that is
+   the take-over, nothing to do.
+4. If the panel says USB mode is off, turn it on there (Deck OLED BIOS F7G0114; the Deck restarts).
+5. Turn on **Cable to the Mac** and plug in the Mac.
+
+Updating: install the new `deckwire.zip` the same way. Decky then removes the old version first
+(`_uninstall`); the cable drops once and comes back as it was. A zip with any other name is
+unpacked over the old folder instead (Decky checks the file name, not `plugin.json`): stale files
+can stay, and a running cable keeps its old code until **Restart the cable**.
+
+Uninstalling: Decky → ⚙ → Plugins → deckwire → Uninstall. The cable stops, is disabled, and the
+unit, `/var/lib/deckwire` and `/etc/deckwire` are removed. Decky keeps
+`~/homebrew/settings/deckwire` (the USB mode backup is there).
 
 **Build it yourself instead:** on any machine with Node 22 and pnpm 11.0.8 (`package.json`'s
 `packageManager`; `corepack enable` provides it), plus `rsync` and `zip`:
 `pnpm install --frozen-lockfile && scripts/package.sh` → `out/deckwire.zip`. Or, for testing in
 Desktop Mode only, copy this folder to the Deck and run `sudo python3 bin/deckwire-gadget …`.
 
-To debug, `sudo touch /run/deckwire-debug` before starting; logs are in Decky's plugin log.
+Logs: the panel's actions in Decky's plugin log (`~/homebrew/logs/deckwire/`); the cable in
+`journalctl -u deckwire-cable`. For more, `sudo touch /run/deckwire-debug`, then restart the cable.
 
 ## Verified against a real kernel (dummy_hcd)
 
@@ -534,6 +599,57 @@ outside that VM: they reconfigure USB and networking, so they run only as root w
 inside the VM (or with `DECKWIRE_IT_ALLOW_HOST=1`), with dummy_hcd's two controllers as the only
 UDCs, and, unless allowed, with no real USB device attached.
 
+## Panel test list
+
+For the owner, on the Deck, in this order. Write pass or fail after each line. Commands are
+read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
+`systemctl show deckwire-cable -p ActiveState,UnitFileState,MainPID`.
+
+**Take-over and install**
+
+1. Before installing: `S` shows active, enabled (the script's install). ___
+2. Install `deckwire.zip`. The panel opens. Switch **on**, "Start with the Deck" **on**, mode
+   "Network only", "Update waiting" shown. `S` unchanged (same MainPID). ___
+3. **Restart the cable** → confirm. Link back within about 10 s; "Update waiting" gone;
+   `grep Condition /etc/systemd/system/deckwire-cable.service` names the plugin's plugin.json. ___
+
+**Off means off**
+
+4. Switch off. Headline "Off", no "Left over" rows. Then all of these print nothing or "no":
+   `S` → inactive, disabled · `pgrep -af deckwire-gadget` · `ls /sys/kernel/config/usb_gadget` ·
+   `ls /run/deckwire` (only `owner.json.lock` may stay) ·
+   `firewall-cmd --get-zone-of-interface=usb0` → "no zone" · `ss -uln sport = :67`. ___
+5. Restart the Deck. The cable stays off; `S` inactive, disabled. ___
+
+**On, status, warnings**
+
+6. Switch on, plug in the Mac. Status: Cable "Plugged in, set up by the Mac", USB speed
+   "USB 3 (10 Gbit/s)", Mac address "10.77.90.2 given to the Mac", Firewall "Opened for the
+   cable", Controller "Network only". ___
+7. Stream from Punktfunk to 10.77.90.2: **Received** shows hundreds of Mbit/s on the cable. ___
+8. Connect Punktfunk to the Mac's Wi-Fi address instead: the "Stream path" warning appears. ___
+9. Replug with a USB 2 cable: the USB 2 warning shows in the panel and as a toast. ___
+10. If the Mac asks "Allow accessory to connect?": the panel and a toast say to click Allow. ___
+
+**Mode and boot**
+
+11. Mode → "USB controller shared with Steam", confirm. Link back; Controller shows the new mode;
+    `cat /etc/deckwire/cable.env` matches. Back buttons toggle: same with `--mask l4,r4,l5,r5`. ___
+12. "Start with the Deck" on, restart the Deck: cable on after boot without opening the panel. ___
+13. "Start with the Deck" off (cable on): `S` disabled, still active. ___
+
+**Survive**
+
+14. Desktop Mode and back to Game Mode during a stream: the link stays (MainPID unchanged). ___
+15. Sleep and wake with the cable on: note what the Mac and the panel show after wake. ___
+16. Restart Decky (`sudo systemctl restart plugin_loader`): MainPID unchanged. ___
+17. Install the same `deckwire.zip` again (an update): link drops once and comes back; mode and
+    "Start with the Deck" kept. ___
+18. Start `sudo python3 bin/deckwire-gadget up --functions ncm` in Konsole with the switch off:
+    the panel shows "Started outside the plugin"; the switch refuses with a message; **Stop it** ends it. ___
+19. Uninstall: `S` → not-found or inactive/disabled; `ls /etc/deckwire /var/lib/deckwire` → missing;
+    `pgrep -af deckwire-gadget` → nothing. ___
+
 ## Device test checklist
 
 For the owner, on the real Deck and Mac. Nothing below has been observed on them yet; the items
@@ -577,7 +693,7 @@ which uses this CLI, `deck_snapshot.sh` and `nettest.py`; they are not repeated 
 - [ ] Unplug and replug: the Mac gets the same address again; `status` shows link down then up.
 - [ ] The MAC addresses (and the Mac's network service) stay the same after a Deck reboot.
 
-**Trackpads and keyboard** (plugin, or `up --grab --pad-mode mouse`)
+**Trackpads and keyboard** (CLI only: `up --grab --pad-mode mouse`)
 
 - [ ] Mouse mode: pointer moves smoothly, no drift with a resting finger, no jump when landing.
 - [ ] Right click on the left pad, drag with the right pad click held, right-drag (WoW camera).

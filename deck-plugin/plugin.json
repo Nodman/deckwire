@@ -11,7 +11,7 @@
       "usb",
       "root"
     ],
-    "description": "Use your Steam Deck as a wired controller, mouse and network link for a Mac over one USB-C cable.",
+    "description": "Control panel for the deckwire cable: a USB-C network link (and optional USB controller) between the Steam Deck and a Mac.",
     "image": ""
   }
 }
