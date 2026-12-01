@@ -21,7 +21,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 
 | Path | What |
 |---|---|
-| `patches/0001…0016-*.patch` | The series, from `git format-patch --zero-commit --no-signature`, in order |
+| `patches/0001…0017-*.patch` | The series, from `git format-patch --zero-commit --no-signature`, in order |
 | `apply.sh` | Applies the series onto a clean checkout of the pin, as commits on a branch. POSIX `sh`; on failure it puts the checkout back as it found it |
 | `ci/decode_check.mm`, `ci/build-decode-check.sh` | Decodes PyroWave AUs with upstream's Metal decoder and compares them with the input (PSNR per plane, and against swapped chroma). `--p010` checks the HDR smoke test's 10-bit dump, `--yuv444` the 4:4:4 one. CI and owner tool, not part of the series |
 | `ci/relax-gpu-family.sh` | **CI only:** lets a Mac2-family (paravirtual) GPU past upstream's Apple7 gate. Never in a build for a real Mac |
@@ -47,6 +47,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 | 14 | `perf(host/encode): take the CPU wait out of the 4:4:4 conversion` | The 4:4:4 pass waited on the CPU for the GPU before each encode: 3.5–4.6 ms a frame under a game. Local patch 0003 adds `pyrowave_encoder_encode_gpu_after`: the encode's command buffer first waits on the GPU for a caller's `MTLEvent`. The pass now signals a shared event and returns. A failed pass signals from the CPU (no hang) and the next retire drops the frame. 4:2:0 still calls `encode_gpu`. All smoke-test AUs (4:2:0 SDR, HDR, 4:4:4) are byte-identical to patch 13 |
 | 15 | `feat(host): give a Steam Deck pad a DualSense Edge on macOS` | A client's `steamdeck` pad folded to a plain DualSense on macOS, which drops L4/R4/L5/R5. It now folds to the existing macOS DualSense Edge backend: R4/L4 → Edge back right/left, R5/L5 → Edge Fn right/left (`edge_paddle_bits`). `dualsenseedge` (client, or `PUNKTFUNK_GAMEPAD` under Automatic) already worked; plain `dualsense` is unchanged. GameController's public API names paddles only for Xbox pads, so whether a game that reads GameController sees the Edge's back buttons is a hardware check: `phase0/test3-gadget/gc_list --watch 20` |
 | 16 | `feat(host): give a DualSense Edge to every macOS pad the client did not name` | On macOS a client's `dualsense`, and every kind macOS cannot build except the Nintendo pads, folded to a plain DualSense and lost L4/R4/L5/R5. They now get the Edge, as `steamdeck` did since patch 15. Kept as asked: `dualshock4`, `xboxone`, `xboxelite`, `switchpro`, `dualsenseedge`. Unchanged: Nintendo pads → Switch Pro; Auto and `xbox360` → Xbox Wireless (no back buttons). The way back: `PUNKTFUNK_GAMEPAD=dualsense` in `host.env` gives a plain DualSense wherever the host would pick the Edge, for the session and each declared pad; a client that names the Edge still gets it. Linux and Windows unchanged |
+| 17 | `feat(host): give the macOS Xbox Elite its four paddles` | The macOS `xboxelite` was `045E:0B22` with a 16-byte report and no paddle field. It is now `045E:0B05` v`0x0408` (Elite Series 2, Bluetooth Classic, firmware 4.8) with the 39-byte report: byte 16 View as AC Back, 17 paddles, 19 profile (always 0). R4/R5/L4/L5 → GameController `paddleButton1…4`. A signed test made six Elites (`phase0/test5-elite`): only this form pressed GameController's paddles; SDL reads the same bytes by report size. Rumble (output 0x03), the Xbox Wireless and One S pads, and the Windows and Linux Elites are unchanged |
 
 ## On the Mac: get the app, run it, stream
 
@@ -212,13 +213,16 @@ HDR (patch 11) is on by default once the client asks for it:
   buffer `format=BGRA`. With `PUNKTFUNK_PERF=1`: `pyrowave-metal 4:4:4 conversion per frame (no CPU wait)`
   with `cpu_us` and `gpu_us`.
 
-Gamepad (patches 15, 16): the client's **Controller type** picks the pad.
+Gamepad (patches 15 to 17): the client's **Controller type** picks the pad.
 
 - Automatic on a Deck sends `steamdeck`: the host builds a DualSense Edge. L4/R4 → Edge back
   left/right, L5/R5 → Edge Fn left/right.
 - DualSense, and every type macOS cannot build, also get the Edge. DualShock 4, Xbox One,
   Xbox Elite, Switch Pro and DualSense Edge are built as chosen. Xbox 360 gets the Xbox
   Wireless pad, which has no back buttons.
+- Xbox Elite (A/B/X/Y glyphs): R4 → paddle 1, R5 → paddle 2, L4 → paddle 3, L5 → paddle 4.
+  It has no touchpad, motion, lights, adaptive triggers or speaker; rumble works. The Deck's
+  `…` button has no slot on it.
 - `PUNKTFUNK_GAMEPAD=dualsense` in `host.env`: a plain DualSense instead of the host's Edge. A
   client that chooses DualSense Edge still gets it. The web console does not show this row on
   macOS; `host.env` sets it.
