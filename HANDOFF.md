@@ -114,52 +114,49 @@ owner asked that every console workaround found in testing is added there at onc
   Recommended: keep the Sony identity and the grab, and let the plugin make a uinput mouse on the
   Deck that the Punktfunk client sends to the Mac. It lists a three-step hardware test.
 
-## State after the evening of 1 December (read this first)
+## State after the night of 1 December (read this first)
 
-All of this ran on the real Deck over the cable, in Game Mode. Details and log lines: `STATUS.md`,
+All of this ran on the real Deck over the cable, in Game Mode. Log lines and numbers: `STATUS.md`,
 "Quality override in Game Mode".
 
-- **Video:** 14 host patches. 4:4:4 SDR at 599 Mbit/s (patches 10, 12), HDR 10-bit 4:2:0 at 424
-  (patch 11), 90 new fps (patch 13). All device-verified, loss 0.00%. Overlay: end-to-end 26.5 ms,
-  Deck decode 1.5 ms. Patch 14 (4:4:4 conversion without the CPU wait): built, **not yet run**.
-- **Hosts on the Mac** (local builds, ad-hoc signed; CI had no macOS runner all day, so patches
-  10 to 14 have **no CI run**): `~/Applications/deckwire-13` (in use), `deckwire-14` (patch 14),
-  `deckwire-next` (old). `PUNKTFUNK_PYROWAVE_BPP=4` is in `~/.config/punktfunk/host.env`.
-  Each new copy needs Screen Recording and Accessibility again.
-- **Controller:** shared mode works (`deckwire-gadget up --functions ncm,dualsense --shared`). Sticks
-  and buttons go over USB as a DualSense; Steam keeps trackpads, STEAM and QAM. The client needs
-  "Forward controllers" off. `--mask l4,r4,l5,r5` keeps the back buttons off USB: unit-tested only.
-- **Input split is decided** (product item 9): controller over USB, mouse over the stream.
-- **Firewall auto-open is proven.** No manual `firewall-cmd` any more.
-- **HDR:** needs the game itself to output HDR (the owner uses a WoW addon); else the picture is flat.
-  HDR with 4:4:4 is not possible with macOS capture today.
+- **Video:** 15 host patches. 4:4:4 SDR at 599 Mbit/s (10, 12, 14), HDR 10-bit 4:2:0 at 424 (11),
+  90 new fps (13). Loss 0.00%. Overlay: end-to-end 26.5 ms, Deck decode 1.5 ms. In busy scenes at
+  4:4:4 the encoder queues behind the game on the Mac's GPU and `new_fps` falls to 71 to 79; the
+  owner did not notice it. No public Metal API gives priority; the lever is GPU headroom in the game.
+- **Controller: virtual gamepad over the stream.** The host is signed with the owner's Apple
+  Development certificate, own bundle id and a development profile that carries
+  `com.apple.developer.hid.virtual.device` (Apple gives the development one without a request; tick it
+  on the App ID, then regenerate the profile). Patch 15 gives the Deck a virtual DualSense Edge; all
+  four back buttons work in WoW. Client "Forward controllers" on. The production entitlement request
+  is submitted and pending.
+- **Host on the Mac:** `~/Applications/deckwire-dev` (in use, patches 1 to 15). Rebuilds keep their
+  permission grants. To rebuild: put the new `punktfunk-host` into a copy, sign the dylib, `bun` and
+  the app with the Apple Development identity and upstream's `packaging/macos/host.entitlements`
+  (application and team id set), `embedded.provisionprofile` inside. Profile and team id are not in
+  git; the profile file is in `~/Downloads`. Older ad-hoc copies: `deckwire-13`, `deckwire-14`.
+  `PUNKTFUNK_PYROWAVE_BPP=4` is in `~/.config/punktfunk/host.env`.
+- **Deck:** boot service `deckwire-cable` is installed and enabled (owner: "keep it on for now"),
+  now with `--functions ncm` (network only). Flags: `/etc/deckwire/cable.env`. Clone: `~/deckwire`.
+  The USB shared-controller mode (`--shared`, `--mask`) works and stays as the fallback without the
+  entitlement.
+- **The owner starts streams from Punktfunk's own UI** and does not want a one-click shortcut.
+- **CI:** patches 10 to 15 have no CI run. The old repository had no macOS runner all day; the first
+  runs in this repository were still queued when this was written.
 
 ## Next steps, in order
 
-1. **Owner runs the boot service installer** (unit-tested, never run on a Deck):
-   `sudo python3 ~/deckwire/deck-plugin/scripts/deckwire-service.py install`.
-   Then check: starts at boot, charging, dock, sleep and wake.
-2. **Pin the saved host to the cable** (product item 15). The owner does **not** want a one-click
-   Steam shortcut; they like Punktfunk's own host list and settings. So: host card menu → "Keep this
-   address" on the 10.77.90.2 entry (or `"keep_addr": true` in `client-known-hosts.json`, client
-   closed). A "Cable" preset (PyroWave, 4:4:4, HDR off, forwarding off) is already written to
-   `client-presets.json`; not yet shown to load.
-3. ~~Test `deckwire-14`~~ done: submit 0.23 ms, but the wait moved to the GPU queue. In busy scenes
-   at 4:4:4 the wait passes one frame and `new_fps` falls to 71 to 79; the owner did not notice it.
-   Research on GPU queueing is with the host agent.
-4. **Back buttons as client shortcuts** in Steam Input (product item 16): Ctrl+Alt+Shift+S stats,
-   +O menu, +Q release, +D leave. Until then: three-finger tap = stats, two-finger twist = menu
-   (from the source, not confirmed by the owner).
-5. **Signing:** the owner picks an own bundle ID; switch to Developer ID so grants survive builds
-   (fixes item 12). The owner may file the "HID Virtual Device" capability request; not needed for
-   the cable product.
-6. **CI:** get one green `deckwire mac-host` run for patches 10 to 14 when GitHub has runners.
-   `deckwire gadget`: race fix 16bcaf2 pushed, result not read yet.
-7. Latency: host pacing 4.2 ms and client display pace 8.3 ms are the next places to look.
-8. First try of the Decky plugin in Game Mode; later the panel should drive the boot service.
+1. **Xbox-type pad:** the owner prefers A/B/X/Y glyphs. Research is with the host agent: a virtual
+   Xbox Elite on macOS with the four paddles (GameController has `paddleButton1…4` for it).
+2. **Pin the saved host to the cable** (product item 15): host card menu → "Keep this address".
+   A hand-written "Cable" preset is in the client's `client-presets.json`; not yet shown to load.
+3. **Read the first CI runs** in this repository; fix what the move broke.
+4. **Boot service checks on the Deck:** start at boot, charging, dock, sleep and wake.
+5. **Old places to retire, only with the owner's yes:** branch `claude/festive-brown-b3qf7x` in
+   `macos-on-ios-public`, folder `~/repos/deckwire-src`, the Deck's `~/deckwire-src`.
+6. Latency: host pacing and the client's display pace (8.3 ms) are the next places to look.
+7. The Decky plugin in Game Mode; its panel should drive the boot service.
 
-If the Mac shows no device after the gadget starts, replug the cable (product item 3; seen again
-once on 1 December).
+If the Mac shows no device after the gadget starts, replug the cable (product item 3).
 
 ## Working on the Deck from the Mac (since 1 December)
 

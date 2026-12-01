@@ -170,6 +170,9 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   `lost=0`. **The four back buttons work in WoW** (owner bound them in the game: "working perfectly").
   Apple's GameController lists the virtual Edge with the plain DualSense's 34 buttons and no paddles
   (`gc_list`), so WoW must read them another way; games that use only GameController will not see them.
+- **Grants survive a rebuild with the real signature: device-verified once.** `deckwire-dev` was
+  rebuilt with patch 15 and signed with the same Apple Development certificate and bundle id; macOS
+  did not ask for Screen Recording or Accessibility again (owner). Item 12 is solved by this build.
 - **Boot service installed and running: device-verified as "installs and starts"** (135e98c).
   `deckwire-cable` enabled and active, code root-owned in `/var/lib/deckwire/app`, flags in
   `/etc/deckwire/cable.env`, the manual unit stopped, link and lease back with no replug. **Not yet
