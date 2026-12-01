@@ -173,6 +173,9 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
 - **Grants survive a rebuild with the real signature: device-verified once.** `deckwire-dev` was
   rebuilt with patch 15 and signed with the same Apple Development certificate and bundle id; macOS
   did not ask for Screen Recording or Accessibility again (owner). Item 12 is solved by this build.
+- **CI is green in this repository for patches 1 to 15** (d662d73): `deckwire mac-host` run
+  46744614126 (jobs native, host, gates), `deckwire mac tools` and `deckwire gadget` (unit, package,
+  VM integration). First hosted macOS run since patch 9; the repository move did not break the workflows.
 - **Boot service installed and running: device-verified as "installs and starts"** (135e98c).
   `deckwire-cable` enabled and active, code root-owned in `/var/lib/deckwire/app`, flags in
   `/etc/deckwire/cable.env`, the manual unit stopped, link and lease back with no replug. **Not yet

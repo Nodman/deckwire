@@ -140,8 +140,7 @@ All of this ran on the real Deck over the cable, in Game Mode. Log lines and num
   The USB shared-controller mode (`--shared`, `--mask`) works and stays as the fallback without the
   entitlement.
 - **The owner starts streams from Punktfunk's own UI** and does not want a one-click shortcut.
-- **CI:** patches 10 to 15 have no CI run. The old repository had no macOS runner all day; the first
-  runs in this repository were still queued when this was written.
+- **CI:** green in this repository at d662d73 for all three workflows; patches 1 to 15 are CI-run.
 
 ## Next steps, in order
 
@@ -149,7 +148,8 @@ All of this ran on the real Deck over the cable, in Game Mode. Log lines and num
    Xbox Elite on macOS with the four paddles (GameController has `paddleButton1…4` for it).
 2. **Pin the saved host to the cable** (product item 15): host card menu → "Keep this address".
    A hand-written "Cable" preset is in the client's `client-presets.json`; not yet shown to load.
-3. **Read the first CI runs** in this repository; fix what the move broke.
+3. **Decky plugin as control panel:** branch `plugin-panel`, worktree `~/repos/deckwire-plugin`
+   (owner's wish: nothing runs until switched on). Unit-tested there; needs review, push, a Deck run.
 4. **Boot service checks on the Deck:** start at boot, charging, dock, sleep and wake.
 5. **Old places to retire, only with the owner's yes:** branch `claude/festive-brown-b3qf7x` in
    `macos-on-ios-public`, folder `~/repos/deckwire-src`, the Deck's `~/deckwire-src`.
