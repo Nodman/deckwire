@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Tue, 1 Dec 2026 20:59:30 +0000
+Subject: [PATCH 15/15] feat(host): give a Steam Deck pad a DualSense Edge on
+ macOS
+
+A macOS host folded a client's Steam Deck pad onto a plain DualSense,
+which has no slot for back buttons, so L4, R4, L5 and R5 went nowhere.
+The macOS DualSense Edge backend already existed and already maps the
+four paddle bits onto the Edge's back and Fn buttons; only the fold
+did not use it.
+
+A Steam Deck pad now folds to the DualSense Edge on macOS. A client
+that asks for dualsenseedge, or PUNKTFUNK_GAMEPAD=dualsenseedge under
+Automatic, already got one. A plain DualSense request is unchanged.
+---
+ .../src/inject/macos/dualsense_macos.rs       | 36 +++++++++++++++++++
+ .../host/punktfunk-host/src/native/gamepad.rs | 18 +++++++---
+ 2 files changed, 49 insertions(+), 5 deletions(-)
+
+diff --git a/crates/host/pf-inject/src/inject/macos/dualsense_macos.rs b/crates/host/pf-inject/src/inject/macos/dualsense_macos.rs
+index d7f9468..63ecd2f 100644
+--- a/crates/host/pf-inject/src/inject/macos/dualsense_macos.rs
++++ b/crates/host/pf-inject/src/inject/macos/dualsense_macos.rs
+@@ -145,4 +145,40 @@ mod tests {
+         }
+         assert_eq!(identity(DEVTYPE_DUALSENSE_EDGE, 0).product, 0x0DF2);
+     }
++
++    /// The Edge carries each of the Deck's back buttons on its own `buttons[2]` bit; the plain
++    /// DualSense, with no slot, drops them under the default remap.
++    #[test]
++    fn the_edge_carries_four_back_buttons() {
++        use super::super::dualsense_proto::btn2;
++        use punktfunk_core::input::gamepad as gs;
++        let edge = DsMacProto {
++            remap: Default::default(),
++            ..DsMacProto::edge()
++        };
++        let plain = DsMacProto {
++            devtype: DEVTYPE_DUALSENSE,
++            remap: Default::default(),
++        };
++        let frame = |buttons| GamepadFrame {
++            buttons,
++            ..Default::default()
++        };
++        for (paddle, bit) in [
++            (gs::BTN_PADDLE1, btn2::EDGE_BACK_RIGHT),
++            (gs::BTN_PADDLE2, btn2::EDGE_BACK_LEFT),
++            (gs::BTN_PADDLE3, btn2::EDGE_FN_RIGHT),
++            (gs::BTN_PADDLE4, btn2::EDGE_FN_LEFT),
++        ] {
++            let s = edge.merge_frame(&DsState::default(), &frame(paddle));
++            assert_eq!(s.buttons[2] & 0xF0, bit, "{paddle:#x}");
++            let s = plain.merge_frame(&DsState::default(), &frame(paddle));
++            assert_eq!(s.buttons[2] & 0xF0, 0, "{paddle:#x}");
++        }
++        let all = gs::BTN_PADDLE1 | gs::BTN_PADDLE2 | gs::BTN_PADDLE3 | gs::BTN_PADDLE4;
++        let s = edge.merge_frame(&DsState::default(), &frame(all));
++        assert_eq!(s.buttons[2] & 0xF0, 0xF0);
++        let released = edge.merge_frame(&s, &frame(0));
++        assert_eq!(released.buttons[2] & 0xF0, 0, "a release clears the bits");
++    }
+ }
+diff --git a/crates/host/punktfunk-host/src/native/gamepad.rs b/crates/host/punktfunk-host/src/native/gamepad.rs
+index dc60396..f15093f 100644
+--- a/crates/host/punktfunk-host/src/native/gamepad.rs
++++ b/crates/host/punktfunk-host/src/native/gamepad.rs
+@@ -53,8 +53,9 @@ pub(super) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadP
+ /// two Switch 2 pads folding to the Switch Pro on Windows. Steam Controller 2 is Linux usbip
+ /// (UHID its fallback) and Windows DEVTYPE_TRITON; the SC2 Puck has a native Linux identity and
+ /// folds onto the wired one on Windows. macOS builds only what GameController allows virtual:
+-/// the Nintendo pads fold to the Switch Pro, every other kind to DualSense, and its Xbox 360 is
+-/// the Xbox Wireless pad. Other wishes fold to Xbox 360 (never an error — a session without rich
++/// the Nintendo pads fold to the Switch Pro, the Steam Deck to the DualSense Edge (its four back
++/// buttons on the Edge's paddles), every other kind to DualSense, and its Xbox 360 is the Xbox
++/// Wireless pad. Other wishes fold to Xbox 360 (never an error — a session without rich
+ /// pads still streams).
+ ///
+ /// Compile-time OS flags only. The Windows XUSB backend un-varies Xbox identity at runtime;
+@@ -120,6 +121,8 @@ fn pick_gamepad(
+         {
+             GamepadPref::SwitchPro
+         }
++        // L4/R4/L5/R5 land on the Edge's back and Fn buttons; a plain DualSense drops them.
++        GamepadPref::SteamDeck if macos => GamepadPref::DualSenseEdge,
+         GamepadPref::Auto | GamepadPref::Xbox360 => GamepadPref::Xbox360,
+         // No other identity is allowed virtual on macOS; DualSense keeps touchpad, motion, lights.
+         _ if macos => GamepadPref::DualSense,
+@@ -690,7 +693,8 @@ mod tests {
+     }
+ 
+     /// macOS keeps the identities GameController allows virtual, puts the Nintendo pads on the
+-    /// Switch Pro and every other kind on DualSense. Its Xbox 360 stays the default.
++    /// Switch Pro, the Steam Deck on the DualSense Edge and every other kind on DualSense. Its
++    /// Xbox 360 stays the default.
+     #[test]
+     fn macos_keeps_allowed_identities_and_folds_the_rest() {
+         use GamepadPref::*;
+@@ -708,8 +712,8 @@ mod tests {
+         for p in [JoyConPair, Switch2Pro, Switch2GameCube] {
+             assert_eq!(mac(p, None), SwitchPro, "{p:?}");
+         }
++        assert_eq!(mac(SteamDeck, None), DualSenseEdge);
+         for p in [
+-            SteamDeck,
+             SteamController,
+             SteamController2,
+             SteamController2Puck,
+@@ -723,7 +727,11 @@ mod tests {
+         assert_eq!(mac(Xbox360, Some("dualsense")), Xbox360);
+         assert_eq!(mac(Auto, None), Xbox360);
+         assert_eq!(mac(Auto, Some("ps4")), DualShock4);
+-        assert_eq!(mac(Auto, Some("deck")), DualSense);
++        assert_eq!(mac(Auto, Some("deck")), DualSenseEdge);
++        assert_eq!(mac(Auto, Some("dualsenseedge")), DualSenseEdge);
++        assert_eq!(mac(Auto, Some("dualsense")), DualSense);
++        // The env speaks only for a client on Auto.
++        assert_eq!(mac(DualSense, Some("dualsenseedge")), DualSense);
+         assert_eq!(mac(Auto, Some("bogus")), Xbox360);
+     }
+ 
