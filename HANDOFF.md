@@ -133,7 +133,8 @@ All of this ran on the real Deck over the cable, in Game Mode. Log lines and num
   permission grants. To rebuild: put the new `punktfunk-host` into a copy, sign the dylib, `bun` and
   the app with the Apple Development identity and upstream's `packaging/macos/host.entitlements`
   (application and team id set), `embedded.provisionprofile` inside. Profile and team id are not in
-  git; the profile file is in `~/Downloads`. Older ad-hoc copies: `deckwire-13`, `deckwire-14`.
+  git; the profile file is in `~/Downloads`. It is the only host copy in `~/Applications`; the
+  older ad-hoc ones are gone.
   `PUNKTFUNK_PYROWAVE_BPP=4` is in `~/.config/punktfunk/host.env`.
 - **Deck:** boot service `deckwire-cable` is installed and enabled (owner: "keep it on for now"),
   now with `--functions ncm` (network only). Flags: `/etc/deckwire/cable.env`. Clone: `~/deckwire`.
