@@ -187,6 +187,11 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   arrives as AC Back, rumble reaches the pad (35 output reports). Default Xbox pad 0B13 (variant 7):
   10 of 10 buttons, Options ok. Mapping R4, R5, L4, L5 to `paddleButton1…4`. Still to show: the Deck's
   real back buttons through a stream with the client set to "Xbox Elite".
+- **Where the host's 4 ms "pace" goes (from the Mac's host log of 1 to 2 December, not in git):** over
+  200 two-second windows at 4:4:4 with 560 to 599 Mbit/s sent: about 101,400 packets per window (563 per
+  frame), 7.6 µs per packet in the socket call, 774 ms of each 2 s spent sending, `pace_us` p50 4.0 ms;
+  193 of 200 windows sent "immediate", not paced. So the time is the packet count, not a pacing delay.
+  Ideas and tests: `docs/research-notes/improvements.md`. Nothing from that list is applied yet.
 - **Boot service installed and running: device-verified as "installs and starts"** (135e98c).
   `deckwire-cable` enabled and active, code root-owned in `/var/lib/deckwire/app`, flags in
   `/etc/deckwire/cable.env`, the manual unit stopped, link and lease back with no replug. **Not yet
