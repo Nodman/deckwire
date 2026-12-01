@@ -62,6 +62,8 @@ Limits Decky sets:
 - `_unload` and `_uninstall` together get 5 s, then SIGKILL. If the unit takes longer than 3 s to
   stop, it is already disabled and keeps stopping; its files stay in place.
 - Decky can't tell an update from an uninstall; hence the note in `/run`.
+  So an uninstall followed by a new install within 2 minutes counts as an update: the cable comes
+  back as it was.
 - Decky sends the uninstall flag and SIGTERM close together; if the flag comes late, `_uninstall`
   is skipped. Guard: the unit has `ConditionPathExists=<plugin folder>/plugin.json`, so after an
   uninstall it never starts again, even if it is still enabled. A cable running at that moment
