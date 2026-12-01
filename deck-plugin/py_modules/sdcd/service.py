@@ -41,6 +41,7 @@ DEFAULT_MODE = "network"
 DEFAULT_ARGS = " ".join(MODES[DEFAULT_MODE])
 HANDOVER_MAX_AGE = 120.0  # seconds: an update's _uninstall to the new version's _main
 UNUSED_TIMEOUT = 3.0  # seconds _uninstall waits for the unit to stop (Decky kills at 5)
+STOP_WAIT = 25.0  # seconds to wait for a stopping unit before its files change (TimeoutStopSec 20)
 ACTIVE = ("active", "activating", "reloading")
 CLEAN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DECK_AS_CONTROLLER_GADGET = "deck_as_controller"
@@ -451,15 +452,14 @@ class Cable:
     def conflicts(self) -> list[str]:
         """Others on the USB port, in plain words."""
         out = []
+        port = gadget_mod.udc_name(self.paths.sysfs)
         for g in self.gadgets():
-            if g["name"] == gadget_mod.GADGET_NAME:
+            if g["name"] == gadget_mod.GADGET_NAME or not port or g["udc"] != port:
                 continue
             if g["name"] == DECK_AS_CONTROLLER_GADGET:
-                if g["udc"]:
-                    out.append("Deck as Controller holds the USB port. Turn its \"Use as "
-                               "controller\" off, then turn the cable on here.")
-                continue
-            if g["udc"]:
+                out.append("Deck as Controller holds the USB port. Turn its \"Use as "
+                           "controller\" off, then turn the cable on here.")
+            else:
                 out.append(f"Another USB gadget ({g['name']}) holds the USB port. The cable "
                            "can't start until it lets go.")
         return out
@@ -494,8 +494,10 @@ class Cable:
     def _install_files(self, unit: dict):
         """Write the config (if missing), the unit and the code copy. Only while the unit is
         stopped: a running process never sees its files change."""
-        if unit["on"]:
-            raise CableError("the service is running; stop it first")
+        if unit["active"] == "deactivating":
+            unit = self._wait_stopped(STOP_WAIT)
+        if unit["on"] or unit["active"] == "deactivating":
+            raise CableError("the service is still running; try again in a moment")
         p = self.paths
         if not os.path.exists(p.config_file):
             write_file(p.config_file, config_text(DEFAULT_ARGS, False))
@@ -505,6 +507,14 @@ class Cable:
         if _read(p.unit_file) != text:
             write_file(p.unit_file, text)
             self._check(self.systemctl("daemon-reload"), "reloading systemd")
+
+    def _wait_stopped(self, timeout: float) -> dict:
+        deadline = time.monotonic() + timeout
+        unit = self.unit()
+        while unit["active"] not in ("inactive", "failed") and time.monotonic() < deadline:
+            time.sleep(0.2)
+            unit = self.unit()
+        return unit
 
     def _check(self, result: tuple[int, str], what: str) -> str:
         code, out = result
@@ -664,11 +674,8 @@ class Cable:
         write_file(p.handover_file, json.dumps(handover))
         self.systemctl("disable", UNIT_NAME, timeout=2)
         self.systemctl("stop", "--no-block", UNIT_NAME, timeout=2)
-        deadline = time.monotonic() + UNUSED_TIMEOUT
-        while self.unit()["active"] not in ("inactive", "failed"):
-            if time.monotonic() >= deadline:
-                return [f"{UNIT_NAME} is still stopping; its files are left in place"]
-            time.sleep(0.2)
+        if self._wait_stopped(UNUSED_TIMEOUT)["active"] not in ("inactive", "failed"):
+            return [f"{UNIT_NAME} is still stopping; its files are left in place"]
         for path in (p.unit_file,):
             try:
                 os.remove(path)

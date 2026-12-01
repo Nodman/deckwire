@@ -207,6 +207,25 @@ def test_deck_as_controller_on_the_port_is_named(env):
         cable.turn_on()
 
 
+def test_a_gadget_on_another_port_is_no_conflict(env):
+    cable, _, p, _ = env
+    service.write_file(f"{p.configfs}/usb_gadget/other/UDC", "dummy_udc.1\n")
+    service.write_file(f"{p.configfs}/usb_gadget/deck_as_controller/UDC", "\n")
+    assert cable.status()["conflicts"] == []
+    service.write_file(f"{p.configfs}/usb_gadget/other/UDC", "fe800000.usb\n")
+    assert "(other)" in cable.status()["conflicts"][0]
+
+
+def test_a_unit_still_stopping_is_waited_for(env, monkeypatch):
+    cable, fake, p, _ = env
+    monkeypatch.setattr(service, "STOP_WAIT", 0.3)
+    cable.turn_on()
+    fake.stop_hangs = True
+    cable.turn_off()
+    with pytest.raises(CableError, match="still running"):
+        cable.turn_on()
+
+
 def test_usb_mode_off_refuses_to_start(tmp_path):
     paths = make_paths(str(tmp_path / "root"), udc=False)
     cable = Cable(make_source(str(tmp_path / "src")), paths, run=FakeSystemd(paths), owner=None)
