@@ -146,6 +146,12 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
     game. Calm scenes hold 89 to 90. Owner while playing: "it honestly felt pretty good".
   - `new_fps` 86 to 90 with WoW showing 90 fps. Lower values (46 to 81) early in the session went
     away by themselves; taken as the game, not proven.
+- **Why 4:4:4 waits in busy scenes (bench on the Mac, synthetic GPU load; not a Deck run):** GPU
+  time-sharing with the game, not our pipeline. Conversion end to encode start is 0.1 ms. Under a
+  saturating compute load the encode buffer spans 6.5 ms at 4:2:0 and 12 to 15 ms at 4:4:4 (twice the
+  samples); bitrate hardly matters. No public Metal API sets GPU priority (SDK 27.2 headers checked).
+  macOS Game Mode gives a full-screen game GPU priority: WoW windowed or Game Mode off is untested.
+  Code options gain 1 to 2 ms at most. The lever is GPU headroom in the game.
 - **Boot service installed and running: device-verified as "installs and starts"** (135e98c).
   `deckwire-cable` enabled and active, code root-owned in `/var/lib/deckwire/app`, flags in
   `/etc/deckwire/cable.env`, the manual unit stopped, link and lease back with no replug. **Not yet
