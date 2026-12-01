@@ -1,0 +1,286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Tue, 1 Dec 2026 21:57:34 +0000
+Subject: [PATCH 16/16] feat(host): give a DualSense Edge to every macOS pad
+ the client did not name
+
+On macOS a client's dualsense pad, and every kind macOS cannot build
+except the Nintendo ones, folded to a plain DualSense. A plain
+DualSense has no back buttons, so L4, R4, L5 and R5 went nowhere.
+
+They now fold to the DualSense Edge, as the Steam Deck already did.
+The Edge keeps touchpad, motion and lights, and puts the four back
+buttons on its back and Fn buttons.
+
+Unchanged: a client that names DualShock 4, Xbox One, Xbox Elite,
+Switch Pro or DualSense Edge gets that pad. Nintendo pads still get the
+Switch Pro. Auto and Xbox 360 still get the Xbox Wireless pad.
+
+PUNKTFUNK_GAMEPAD=dualsense (host.env) is the way back: a plain
+DualSense wherever the host would pick the Edge, for the session and
+for each declared pad. A client that names the Edge still gets it.
+Other values still speak only for a client on Auto. Linux and Windows
+are unchanged.
+---
+ .../host/punktfunk-host/src/native/gamepad.rs | 188 +++++++++++++-----
+ 1 file changed, 141 insertions(+), 47 deletions(-)
+
+diff --git a/crates/host/punktfunk-host/src/native/gamepad.rs b/crates/host/punktfunk-host/src/native/gamepad.rs
+index f15093f..21a9402 100644
+--- a/crates/host/punktfunk-host/src/native/gamepad.rs
++++ b/crates/host/punktfunk-host/src/native/gamepad.rs
+@@ -31,12 +31,15 @@ pub(super) fn route_decision(
+     }
+ }
+ 
+-/// Same platform + UHID/Steam degrades as [`resolve_gamepad`], without Auto/env.
+-/// A per-pad declaration is always a concrete kind.
++/// Same platform + UHID/Steam degrades as [`resolve_gamepad`], without Auto. A per-pad
++/// declaration is always a concrete kind; `PUNKTFUNK_GAMEPAD` reaches it only as the macOS
++/// plain-DualSense choice.
+ pub(super) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadPref {
++    let env = pf_host_config::config().gamepad.clone();
+     let chosen = pick_gamepad(
+         kind,
+-        None,
++        // An Auto pad keeps the Xbox 360 default, as before the macOS choice existed.
++        env.as_deref().filter(|_| kind != GamepadPref::Auto),
+         cfg!(target_os = "linux"),
+         cfg!(target_os = "windows"),
+         cfg!(target_os = "macos"),
+@@ -53,10 +56,11 @@ pub(super) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadP
+ /// two Switch 2 pads folding to the Switch Pro on Windows. Steam Controller 2 is Linux usbip
+ /// (UHID its fallback) and Windows DEVTYPE_TRITON; the SC2 Puck has a native Linux identity and
+ /// folds onto the wired one on Windows. macOS builds only what GameController allows virtual:
+-/// the Nintendo pads fold to the Switch Pro, the Steam Deck to the DualSense Edge (its four back
+-/// buttons on the Edge's paddles), every other kind to DualSense, and its Xbox 360 is the Xbox
+-/// Wireless pad. Other wishes fold to Xbox 360 (never an error — a session without rich
+-/// pads still streams).
++/// the Nintendo pads fold to the Switch Pro, and DualSense, Steam Deck and every other kind to
++/// the DualSense Edge, so four back buttons land on the Edge's paddles. `PUNKTFUNK_GAMEPAD=
++/// dualsense` makes those a plain DualSense; a client that names the Edge still gets it. The
++/// macOS Xbox 360 is the Xbox Wireless pad. Other wishes fold to Xbox 360 (never an error — a
++/// session without rich pads still streams).
+ ///
+ /// Compile-time OS flags only. The Windows XUSB backend un-varies Xbox identity at runtime;
+ /// that fold is [`degrade_xbox_identity`], not this function.
+@@ -67,12 +71,16 @@ fn pick_gamepad(
+     windows: bool,
+     macos: bool,
+ ) -> GamepadPref {
++    let env = env.and_then(GamepadPref::from_name);
+     let want = match pref {
+-        GamepadPref::Auto => env
+-            .and_then(GamepadPref::from_name)
+-            .unwrap_or(GamepadPref::Auto),
++        GamepadPref::Auto => env.unwrap_or(GamepadPref::Auto),
+         explicit => explicit,
+     };
++    let mac_edge = if env == Some(GamepadPref::DualSense) {
++        GamepadPref::DualSense
++    } else {
++        GamepadPref::DualSenseEdge
++    };
+     match want {
+         GamepadPref::DualSense if linux || windows => GamepadPref::DualSense,
+         GamepadPref::DualShock4 if linux || windows => GamepadPref::DualShock4,
+@@ -106,8 +114,7 @@ fn pick_gamepad(
+         GamepadPref::Switch2GameCube if linux => GamepadPref::Switch2GameCube,
+         GamepadPref::Switch2Pro | GamepadPref::Switch2GameCube if windows => GamepadPref::SwitchPro,
+         // macOS: `IOHIDUserDevice` identities GameController lists as allowed virtual.
+-        GamepadPref::DualSense
+-        | GamepadPref::DualSenseEdge
++        GamepadPref::DualSenseEdge
+         | GamepadPref::DualShock4
+         | GamepadPref::XboxOne
+         | GamepadPref::XboxElite
+@@ -121,11 +128,10 @@ fn pick_gamepad(
+         {
+             GamepadPref::SwitchPro
+         }
+-        // L4/R4/L5/R5 land on the Edge's back and Fn buttons; a plain DualSense drops them.
+-        GamepadPref::SteamDeck if macos => GamepadPref::DualSenseEdge,
+         GamepadPref::Auto | GamepadPref::Xbox360 => GamepadPref::Xbox360,
+-        // No other identity is allowed virtual on macOS; DualSense keeps touchpad, motion, lights.
+-        _ if macos => GamepadPref::DualSense,
++        // DualSense and every kind macOS cannot build: L4/R4/L5/R5 land on the Edge's back and
++        // Fn buttons, touchpad, motion and lights stay. A plain DualSense drops the four.
++        _ if macos => mac_edge,
+         _ => GamepadPref::Xbox360,
+     }
+ }
+@@ -468,6 +474,14 @@ pub(super) fn resolve_gamepad(pref: GamepadPref, steam_force: bool) -> GamepadPr
+         want if want == chosen => {
+             tracing::info!(gamepad = chosen.as_str(), "honoring client gamepad request")
+         }
++        want if chosen == GamepadPref::DualSenseEdge && cfg!(target_os = "macos") => {
++            tracing::info!(
++                requested = want.as_str(),
++                chosen = chosen.as_str(),
++                "client gamepad served as a DualSense Edge (keeps the back buttons; \
++                 PUNKTFUNK_GAMEPAD=dualsense for a plain one)"
++            )
++        }
+         want => tracing::warn!(
+             requested = want.as_str(),
+             chosen = chosen.as_str(),
+@@ -692,48 +706,128 @@ mod tests {
+         );
+     }
+ 
+-    /// macOS keeps the identities GameController allows virtual, puts the Nintendo pads on the
+-    /// Switch Pro, the Steam Deck on the DualSense Edge and every other kind on DualSense. Its
+-    /// Xbox 360 stays the default.
++    /// Every kind a macOS client can ask for, with no `PUNKTFUNK_GAMEPAD`: the identities
++    /// GameController allows virtual stay, Nintendo pads become the Switch Pro, Xbox 360 and
++    /// Auto the Xbox Wireless pad, and DualSense and the rest the DualSense Edge.
+     #[test]
+-    fn macos_keeps_allowed_identities_and_folds_the_rest() {
++    fn macos_gives_the_edge_unless_the_client_names_another_allowed_pad() {
+         use GamepadPref::*;
+-        let mac = |p, env| pick_gamepad(p, env, false, false, true);
+-        for p in [
+-            DualSense,
+-            DualSenseEdge,
+-            DualShock4,
+-            XboxOne,
+-            XboxElite,
+-            SwitchPro,
+-        ] {
+-            assert_eq!(mac(p, None), p);
++        let table = [
++            (Auto, Xbox360),
++            (Xbox360, Xbox360),
++            (DualShock4, DualShock4),
++            (XboxOne, XboxOne),
++            (XboxElite, XboxElite),
++            (SwitchPro, SwitchPro),
++            (DualSenseEdge, DualSenseEdge),
++            (DualSense, DualSenseEdge),
++            (SteamDeck, DualSenseEdge),
++            (SteamController, DualSenseEdge),
++            (SteamController2, DualSenseEdge),
++            (SteamController2Puck, DualSenseEdge),
++            (EightBitDoUltimate2, DualSenseEdge),
++            (EightBitDoPro2, DualSenseEdge),
++            (EightBitDoPro3, DualSenseEdge),
++            (HoripadSteam, DualSenseEdge),
++            (JoyConPair, SwitchPro),
++            (Switch2Pro, SwitchPro),
++            (Switch2GameCube, SwitchPro),
++        ];
++        assert_eq!(table.len(), ALL_PREFS.len(), "every kind is in the table");
++        for (client, want) in table {
++            assert_eq!(
++                pick_gamepad(client, None, false, false, true),
++                want,
++                "{client:?}"
++            );
+         }
+-        for p in [JoyConPair, Switch2Pro, Switch2GameCube] {
+-            assert_eq!(mac(p, None), SwitchPro, "{p:?}");
++    }
++
++    /// `PUNKTFUNK_GAMEPAD=dualsense` on macOS: a plain DualSense wherever the host would pick
++    /// the Edge. A client that names the Edge, or another allowed pad, keeps it.
++    #[test]
++    fn macos_plain_dualsense_setting_replaces_only_the_hosts_edge() {
++        use GamepadPref::*;
++        for env in ["dualsense", "ds", " PS5 "] {
++            for client in ALL_PREFS {
++                let edge = pick_gamepad(client, None, false, false, true);
++                let want = match (client, edge) {
++                    (Auto, _) => DualSense,
++                    (DualSenseEdge, _) => DualSenseEdge,
++                    (_, DualSenseEdge) => DualSense,
++                    (_, other) => other,
++                };
++                assert_eq!(
++                    pick_gamepad(client, Some(env), false, false, true),
++                    want,
++                    "{env:?} {client:?}"
++                );
++            }
+         }
+-        assert_eq!(mac(SteamDeck, None), DualSenseEdge);
+-        for p in [
++    }
++
++    /// Other `PUNKTFUNK_GAMEPAD` values speak only for a client on Auto, as before.
++    #[test]
++    fn macos_env_otherwise_speaks_only_for_auto() {
++        use GamepadPref::*;
++        let mac = |p, env| pick_gamepad(p, Some(env), false, false, true);
++        let table = [
++            ("xbox360", Xbox360),
++            ("ps4", DualShock4),
++            ("series", XboxOne),
++            ("elite", XboxElite),
++            ("switch", SwitchPro),
++            ("deck", DualSenseEdge),
++            ("dualsenseedge", DualSenseEdge),
++            ("joycons", SwitchPro),
++            ("bogus", Xbox360),
++        ];
++        for (env, want) in table {
++            assert_eq!(mac(Auto, env), want, "{env}");
++            assert_eq!(mac(DualSense, env), DualSenseEdge, "{env}");
++            assert_eq!(mac(SteamDeck, env), DualSenseEdge, "{env}");
++            assert_eq!(mac(XboxOne, env), XboxOne, "{env}");
++        }
++    }
++
++    /// The plain-DualSense setting is macOS only: Linux and Windows build every kind.
++    #[test]
++    fn plain_dualsense_setting_changes_nothing_off_macos() {
++        for client in ALL_PREFS.into_iter().filter(|&p| p != GamepadPref::Auto) {
++            for (linux, windows) in [(true, false), (false, true), (false, false)] {
++                assert_eq!(
++                    pick_gamepad(client, Some("dualsense"), linux, windows, false),
++                    pick_gamepad(client, None, linux, windows, false),
++                    "{client:?}"
++                );
++            }
++        }
++    }
++
++    const ALL_PREFS: [GamepadPref; 19] = {
++        use GamepadPref::*;
++        [
++            Auto,
++            Xbox360,
++            DualSense,
++            XboxOne,
++            DualShock4,
+             SteamController,
++            SteamDeck,
++            DualSenseEdge,
++            SwitchPro,
+             SteamController2,
+             SteamController2Puck,
++            XboxElite,
+             EightBitDoUltimate2,
+             EightBitDoPro2,
+             EightBitDoPro3,
+             HoripadSteam,
+-        ] {
+-            assert_eq!(mac(p, None), DualSense, "{p:?}");
+-        }
+-        assert_eq!(mac(Xbox360, Some("dualsense")), Xbox360);
+-        assert_eq!(mac(Auto, None), Xbox360);
+-        assert_eq!(mac(Auto, Some("ps4")), DualShock4);
+-        assert_eq!(mac(Auto, Some("deck")), DualSenseEdge);
+-        assert_eq!(mac(Auto, Some("dualsenseedge")), DualSenseEdge);
+-        assert_eq!(mac(Auto, Some("dualsense")), DualSense);
+-        // The env speaks only for a client on Auto.
+-        assert_eq!(mac(DualSense, Some("dualsenseedge")), DualSense);
+-        assert_eq!(mac(Auto, Some("bogus")), Xbox360);
+-    }
++            JoyConPair,
++            Switch2Pro,
++            Switch2GameCube,
++        ]
++    };
+ 
+     // Only a duplicate Deck folds; a host's own Steam Controller or Puck never does.
+     #[cfg(target_os = "linux")]
