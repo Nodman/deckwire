@@ -159,6 +159,12 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   profile for this Mac, signed with the Apple Development certificate, entitlements from upstream's
   `packaging/macos/host.entitlements`. `punktfunk-host --version` runs (macOS accepts the signature).
   The production request (`HID Virtual Device`) is submitted. Bundle id and team id stay out of git.
+- **Virtual gamepad over the stream works: device-verified (creation and data flow).** Host
+  `~/Applications/deckwire-dev`, cable, 4:4:4. Log: "virtual DualSense created (IOHIDUserDevice)
+  index=0 edge=false", no entitlement error, `controller uplink pad=0 … lost=0`. Gadget ran `ncm`
+  only, client "Forward controllers" on. The client asked for `steamdeck`; the host fell back to a
+  plain DualSense, so the four back buttons have no place to go (the host offers the Edge only on
+  Linux and Windows, `native/gamepad.rs`). The owner's verdict on play: not yet given.
 - **Boot service installed and running: device-verified as "installs and starts"** (135e98c).
   `deckwire-cable` enabled and active, code root-owned in `/var/lib/deckwire/app`, flags in
   `/etc/deckwire/cable.env`, the manual unit stopped, link and lease back with no replug. **Not yet
