@@ -259,6 +259,9 @@ def test_link_status_warns_about_a_usb2_link(cli, monkeypatch):
     class G:
         root = "/nonexistent"
 
+        def __init__(self, **kw):
+            pass
+
         def exists(self):
             return True
 
@@ -275,7 +278,7 @@ def test_link_status_warns_about_a_usb2_link(cli, monkeypatch):
     monkeypatch.setattr(cli.gadget_mod, "Gadget", G)
     monkeypatch.setattr(cli.gadget_mod, "udc_attr", lambda udc, name, *a: attrs.get(name))
     monkeypatch.setattr(cli.gadget_mod, "udc_name", lambda *a: "u")
-    monkeypatch.setattr(cli, "_read", lambda path: "super-speed-plus")
+    monkeypatch.setattr(wired, "_read", lambda path: "super-speed-plus")
     s = cli.link_status()
     assert "USB 2 only" in s["speed_warning"] and s["warnings"] == [s["speed_warning"]]
     attrs["current_speed"] = "super-speed-plus"

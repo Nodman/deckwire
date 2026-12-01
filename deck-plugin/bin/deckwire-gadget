@@ -224,44 +224,7 @@ def cmd_down(args) -> int:
 
 
 def link_status() -> dict:
-    """What sysfs says now, plus what the running owner last wrote (the DHCP lease, the
-    firewall, the enumeration watch)."""
-    g = gadget_mod.Gadget()
-    udc = g.bound_udc() if g.exists() else ""
-    state = wired.read_state() or {}
-    owner = wired.live_owner()
-    alive = bool(owner) and state.get("pid") == owner["pid"]
-    net = state.get("net") if alive else None
-    if net and net.get("ifname"):
-        try:
-            with open(f"/sys/class/net/{net['ifname']}/carrier") as f:
-                net = {**net, "up": f.read().strip() == "1"}
-        except OSError:
-            net = {**net, "up": False}
-    udc_state = gadget_mod.udc_attr(udc, "state")
-    speed = gadget_mod.udc_attr(udc, "current_speed")
-    max_speed = _read(os.path.join(g.root, "max_speed")) if g.exists() else None
-    udc_max_speed = gadget_mod.udc_attr(gadget_mod.udc_name(), "maximum_speed")
-    speed_warning = (gadget_mod.slow_link_warning(speed, max_speed, udc_max_speed)
-                     if udc_state == "configured" else None)
-    enum = (state.get("enumeration") or {}) if alive else {}
-    return {"gadget": g.exists(), "functions": g.linked_functions(), "udc": udc or None,
-            "udc_state": udc_state, "speed": speed, "max_speed": max_speed,
-            "udc_max_speed": udc_max_speed, "speed_warning": speed_warning,
-            "ncm_ifname": g.ncm_ifname() if g.exists() else None,
-            "net": net, "owner_pid": owner["pid"] if owner else None,
-            "owner": owner.get("who") if owner else None,
-            "usb_mode": gadget_mod.udc_name() is not None,
-            "warnings": [w for w in (enum.get("hint"), enum.get("warning"), speed_warning,
-                                     net and net.get("warning")) if w]}
-
-
-def _read(path: str) -> str | None:
-    try:
-        with open(path) as f:
-            return f.read().strip()
-    except OSError:
-        return None
+    return wired.link_status()
 
 
 def cmd_status(args) -> int:

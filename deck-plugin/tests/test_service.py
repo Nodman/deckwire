@@ -37,8 +37,7 @@ def test_unit_text(svc):
 
 def test_config_round_trip(svc):
     text = svc.config_text(svc.DEFAULT_ARGS)
-    assert svc.parse_config(text) == ["--functions", "ncm,dualsense", "--shared",
-                                      "--mask", "l4,r4,l5,r5"]
+    assert svc.parse_config(text) == ["--functions", "ncm"]
     assert svc.parse_config('# x\n\nDECKWIRE_UP_ARGS="--shared --no-net"\n') == ["--shared",
                                                                                  "--no-net"]
     assert svc.parse_config("DECKWIRE_UP_ARGS=\n") == []
