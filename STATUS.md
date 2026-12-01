@@ -152,6 +152,13 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   samples); bitrate hardly matters. No public Metal API sets GPU priority (SDK 27.2 headers checked).
   macOS Game Mode gives a full-screen game GPU priority: WoW windowed or Game Mode off is untested.
   Code options gain 1 to 2 ms at most. The lever is GPU headroom in the game.
+- **Development-signed host with the virtual-gamepad entitlement: built, starts; pad not yet tried.**
+  Apple gives `HID Virtual Device (development)` to the account without a request; it must be ticked
+  on the App ID's Capabilities tab, and the profile regenerated, or the profile lacks the key (seen).
+  `~/Applications/deckwire-dev`: patch-14 binary, the owner's own bundle id, embedded development
+  profile for this Mac, signed with the Apple Development certificate, entitlements from upstream's
+  `packaging/macos/host.entitlements`. `punktfunk-host --version` runs (macOS accepts the signature).
+  The production request (`HID Virtual Device`) is submitted. Bundle id and team id stay out of git.
 - **Boot service installed and running: device-verified as "installs and starts"** (135e98c).
   `deckwire-cable` enabled and active, code root-owned in `/var/lib/deckwire/app`, flags in
   `/etc/deckwire/cable.env`, the manual unit stopped, link and lease back with no replug. **Not yet
