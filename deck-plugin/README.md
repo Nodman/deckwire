@@ -43,6 +43,7 @@ has exited on its own (for example, refused because a console `up` owns the cabl
 | **Keep the back buttons for Steam** | Shared mode only: adds `--mask l4,r4,l5,r5`. |
 | **Large packets** | Adds `--mtu 7986` (see [Large packets](#large-packets)). Works with every mode: a mode pick keeps it, the switch keeps the mode. Changing it while on restarts the cable (asks first). Default off. |
 | Status | Cable plugged in or not, USB speed, Mac address leased, firewall opened, the active MTU (with Large packets on; a warning if the kernel kept another), the controller mode the running process really got (`/proc/<pid>/cmdline`), received Mbit/s on the cable and on Wi-Fi. |
+| **Check the cable** | Shown while on. On click only: pings the Mac's leased address with don't-fragment, first at 1500 (shows the round trip), then at the active MTU if Large packets is on. Says in words what failed, e.g. "Large packets do not pass" when the Mac lost its MTU setting. A Mac firewall in stealth mode (off by default) drops pings: the check then says "No answer" even if the link works. |
 | Warnings | The daemon's hints from `/run/deckwire/link.json` ("Allow accessory", "replug", USB 2 cable, no DHCP request), why a start fails (last journal line), Deck as Controller or another gadget on the port, a cable started by hand or by the old `deckwire-gadget.service` (with a **Stop it** button), and "Wi-Fi busy, cable idle" while a cable is up (STATUS item 15). New warnings also come as toasts while the panel is closed. |
 | **Update waiting** | The running cable uses older code than the plugin. **Restart the cable** brings the copy up to date. A running unit's files are never changed. |
 
@@ -709,6 +710,9 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
     stays in `cable.env`; the mode never shows "Custom". ___
 22. **Large packets** off: link back at 1500 (`ip link show usb0`); the Mac falls back to 1500
     and the stream works. ___
+23. **Check the cable** with Large packets on: "Link works (… ms). Large packets work (7986)." ___
+24. On the Mac `sudo networksetup -setMTU <cable interface> 1500`, then **Check the cable**:
+    "Large packets do not pass …". Set it back to 7986: the check passes again. ___
 
 ## Device test checklist
 

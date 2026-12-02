@@ -82,6 +82,8 @@ const setBoot = callable<[on: boolean], State>("set_boot");
 const setMode = callable<[mode: string, keepBack: boolean], State>("set_mode");
 const setLarge = callable<[on: boolean], State>("set_large");
 const restart = callable<[], State>("restart");
+type Check = { ok: boolean; rtt_ms: number | null; lines: string[] };
+const checkLink = callable<[], Check>("check_link");
 const stopOutside = callable<[], State>("stop_outside");
 const setUsbMode = callable<[enabled: boolean], State>("set_usb_mode");
 const getVersion = callable<[], string>("get_version");
@@ -263,6 +265,32 @@ function Problems({ s, run }: { s: State; run: Run }) {
     );
 }
 
+/** "Check the cable": pings the Mac on demand (a dropped Mac MTU setting shows here). */
+function CheckRows() {
+    const [result, setResult] = useState<Check | null>(null);
+    const [checking, setChecking] = useState(false);
+    const check = async () => {
+        setChecking(true);
+        try {
+            setResult(await checkLink());
+        } finally {
+            setChecking(false);
+        }
+    };
+    return (
+        <>
+            <PanelSectionRow>
+                <ButtonItem layout="below" disabled={checking} onClick={check}>
+                    {checking ? "Checking…" : "Check the cable"}
+                </ButtonItem>
+            </PanelSectionRow>
+            {result && (
+                <Row label={result.ok ? "Check" : "⚠ Check"} text={result.lines.join(" ")} />
+            )}
+        </>
+    );
+}
+
 function StatusRows({ s }: { s: State }) {
     const l = s.link;
     if (!s.unit.on || !l) return null;
@@ -292,6 +320,7 @@ function StatusRows({ s }: { s: State }) {
                     text={`Cable ${t.cable_mbps ?? "–"} Mbit/s, Wi-Fi ${t.wifi_mbps ?? "–"} Mbit/s`}
                 />
             )}
+            <CheckRows />
         </PanelSection>
     );
 }

@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -226,6 +227,41 @@ def check_args(args: list[str], source: str) -> str | None:
     except SystemExit:
         return f"`deckwire-gadget up {' '.join(args)}` is not valid"
     return None
+
+
+# ---- "Check the cable" ------------------------------------------------------------
+
+IP_ICMP_HEADERS = 28  # a ping payload of MTU - 28 fills one frame exactly
+NORMAL_MTU = 1500
+NO_LARGE = ("Large packets do not pass. The Mac is probably still at 1500. "
+            "Run the one-time setup on the Mac (README).")
+
+
+def ping(run, address: str, payload: int) -> float | None:
+    """Average round trip in ms of a don't-fragment ping, or None without an answer."""
+    code, out = run(["ping", "-M", "do", "-s", str(payload), "-c", "2", "-W", "1", address], 5)
+    if code:
+        return None
+    m = re.search(r"= [\d.]+/([\d.]+)/", out)  # rtt min/avg/max/mdev = 0.5/0.8/1.1/0.3 ms
+    return float(m.group(1)) if m else 0.0
+
+
+def check_link(on: bool, net: dict | None, run) -> dict:
+    """Ping the Mac at 1500, then at the active MTU if Large packets is on and active."""
+    if not on:
+        return {"ok": False, "rtt_ms": None, "lines": ["The cable is off."]}
+    if not net or not net.get("leased") or not net.get("mac_ip"):
+        return {"ok": False, "rtt_ms": None,
+                "lines": ["The Mac has no address from the cable yet."]}
+    rtt = ping(run, net["mac_ip"], NORMAL_MTU - IP_ICMP_HEADERS)
+    if rtt is None:
+        return {"ok": False, "rtt_ms": None, "lines": ["No answer from the Mac."]}
+    lines, ok = [f"Link works ({rtt:g} ms)."], True
+    mtu = net.get("mtu")
+    if net.get("mtu_asked") and mtu == net["mtu_asked"] and mtu > NORMAL_MTU:
+        ok = ping(run, net["mac_ip"], mtu - IP_ICMP_HEADERS) is not None
+        lines.append(f"Large packets work ({mtu})." if ok else NO_LARGE)
+    return {"ok": ok, "rtt_ms": rtt, "lines": lines}
 
 
 # ---- the code copy ------------------------------------------------------------------
@@ -638,6 +674,16 @@ class Cable:
         self._check(self.systemctl("start", UNIT_NAME), "starting the cable")
         return self.unit()
 
+    def check_link(self) -> dict:
+        """The panel's "Check the cable". On demand only."""
+        on = self.unit()["on"]
+        return check_link(on, (self._link() or {}).get("net") if on else None, self.run)
+
+    def _link(self) -> dict:
+        return wired.link_status(gadget_mod.Gadget(configfs=self.paths.configfs,
+                                                   sysfs=self.paths.sysfs),
+                                 self.paths.sysfs, self.paths.state_file, self.paths.owner_file)
+
     def last_error(self) -> str | None:
         """The last line the unit logged, for a failed or retrying start."""
         code, out = self.run(["journalctl", "-u", UNIT_NAME, "-n", "15", "-o", "cat",
@@ -747,12 +793,7 @@ class Cable:
             state = "starting"
         else:
             state = "on"
-        link = None
-        if unit["on"]:
-            link = wired.link_status(gadget_mod.Gadget(configfs=self.paths.configfs,
-                                                        sysfs=self.paths.sysfs),
-                                     self.paths.sysfs, self.paths.state_file,
-                                     self.paths.owner_file)
+        link = self._link() if unit["on"] else None
         outside = self.outside(unit)
         return {
             "state": state,
