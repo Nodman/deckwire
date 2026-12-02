@@ -9,7 +9,7 @@ import os
 import time
 
 import decky
-from sdcd import usb, wired
+from sdcd import macstatus, usb, wired
 from sdcd.service import Cable, CableError
 
 WATCH_EVERY = 2.0  # seconds between looks at the cable's warnings, for toasts
@@ -84,6 +84,9 @@ class Plugin:
     traffic: Traffic | None = None
     seen_warnings: set = set()
     last_error: str | None = None
+    mac: macstatus.MacStatus | None = None
+    alerts: macstatus.Alerts | None = None
+    mac_lock: asyncio.Lock | None = None
 
     # ---- lifecycle --------------------------------------------------------
 
@@ -93,6 +96,9 @@ class Plugin:
         self.lock = asyncio.Lock()
         self.traffic = Traffic()
         self.seen_warnings = set()
+        self.mac = macstatus.MacStatus()
+        self.alerts = macstatus.Alerts()
+        self.mac_lock = asyncio.Lock()
         try:
             async with self.lock:
                 result = await asyncio.to_thread(self.cable.on_load)
@@ -137,7 +143,9 @@ class Plugin:
             return ""
 
     async def get_state(self) -> dict:
-        return await asyncio.to_thread(self._state)
+        s = await asyncio.to_thread(self._state)
+        s["mac"] = await self._mac(((s.get("link") or {}).get("net")), macstatus.PANEL_EVERY)
+        return s
 
     async def set_power(self, on: bool) -> dict:
         return await self._act(self.cable.turn_on if on else self.cable.turn_off)
@@ -188,6 +196,29 @@ class Plugin:
                 await decky.emit("error", self.last_error)
         return await self.get_state()
 
+    async def _mac(self, net: dict | None, every: float) -> dict | None:
+        """The Mac's status, fetched at most once per `every` and only while the Mac holds the
+        cable's lease. Toasts on its edges."""
+        try:
+            address = macstatus.mac_address(net)
+            async with self.mac_lock:
+                if address is None:
+                    if self.mac.clear():
+                        await self._mac_toasts(None)
+                    return None
+                if self.mac.due(address, every):
+                    reading = await asyncio.to_thread(macstatus.fetch, address)
+                    self.mac.store(address, reading)
+                    await self._mac_toasts(reading)
+                return self.mac.view()
+        except Exception:  # noqa: BLE001  the panel must load anyway
+            decky.logger.exception("mac status")
+            return None
+
+    async def _mac_toasts(self, reading: dict | None):
+        for text in self.alerts.update(reading):
+            await decky.emit("mac", text)
+
     def _state(self) -> dict:
         s = self.cable.status()
         link = s["link"] or {}
@@ -201,7 +232,8 @@ class Plugin:
 
     async def _watch(self):
         """A toast for each new warning while the cable runs (Allow on the Mac, replug,
-        USB 2 cable), also with the panel closed. Reads one file; starts nothing."""
+        USB 2 cable), also with the panel closed. Reads one file; asks the Mac for its status
+        every 10 s only while it holds the lease."""
         while True:
             try:
                 state = wired.read_state(self.cable.paths.state_file)
@@ -209,6 +241,7 @@ class Plugin:
                 for text in sorted(warnings - self.seen_warnings):
                     await decky.emit("warning", text)
                 self.seen_warnings = warnings
+                await self._mac((state or {}).get("net"), macstatus.WATCH_EVERY)
             except Exception:  # noqa: BLE001
                 decky.logger.exception("watch")
             await asyncio.sleep(WATCH_EVERY)

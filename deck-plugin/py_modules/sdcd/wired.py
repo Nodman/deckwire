@@ -455,7 +455,7 @@ class WiredStack:
             lease = self.leases.lease() if self.leases else {}
             net = {**self.usbnet.status(), "mtu_asked": self.spec.mtu, "up": self.carrier,
                    "leased": bool(lease.get("client_ip")),
-                   "client_mac": lease.get("client_mac")}
+                   "client_ip": lease.get("client_ip"), "client_mac": lease.get("client_mac")}
             net["warning"] = self._net_warning(net)
         state = gadget_mod.udc_attr(udc, "state", self.sysfs)
         speed = gadget_mod.udc_attr(udc, "current_speed", self.sysfs)
