@@ -1,0 +1,851 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Wed, 2 Dec 2026 12:38:07 +0000
+Subject: [PATCH 21/21] feat(host): keep a streaming Mac awake with the lid
+ closed
+
+deckwire's lid-awake helper keeps the Mac awake with the lid closed
+while a client holds its socket. The host now holds it for streams.
+
+- Setting PUNKTFUNK_LID_AWAKE, default off, macOS only. A console
+  toggle with the safety warning as its hint. Read at each session
+  start, so a change applies to the next session.
+- With it on, the first native session connects and holds; the last
+  one leaving closes the socket. Its own refcount, not the shared
+  sleep inhibit. Connect and pings run on a thread.
+- Protocol: hold, then ping every 10 s. A refusal is retried with
+  hold. After off on a held connection, no new hold this session.
+  After EOF without off, reconnect after 5 s.
+- A host Sleep action drops the hold first: disablesleep refuses
+  even a deliberate Sleep.
+- The deckwire status reports lid_awake: the setting, the state (off,
+  on, refused, stopping, no-helper) and the helper's reason.
+- One INFO line per state change.
+---
+ crates/host/pf-host-config/src/registry.rs    |   4 +
+ crates/host/punktfunk-host/src/hostsys.rs     |   2 +
+ .../src/hostsys/deckwire_status.rs            |  13 +-
+ .../punktfunk-host/src/hostsys/lid_awake.rs   | 634 ++++++++++++++++++
+ .../src/hostsys/sleep_inhibit.rs              |   3 +
+ .../src/telemetry/session_status.rs           |   5 +
+ .../content/docs/(reference)/configuration.md |   1 +
+ l10n/messages/web/en.json                     |   2 +
+ l10n/rules.json                               |   1 +
+ web/src/sections/HostSettings/copy.ts         |   4 +
+ 10 files changed, 667 insertions(+), 2 deletions(-)
+ create mode 100644 crates/host/punktfunk-host/src/hostsys/lid_awake.rs
+
+diff --git a/crates/host/pf-host-config/src/registry.rs b/crates/host/pf-host-config/src/registry.rs
+index 0a53aab..9ee7f2c 100644
+--- a/crates/host/pf-host-config/src/registry.rs
++++ b/crates/host/pf-host-config/src/registry.rs
+@@ -255,6 +255,7 @@ pub fn find(id: &str) -> Option<&'static Setting> {
+ const LINUX: &[&str] = &["linux"];
+ const WINDOWS: &[&str] = &["windows"];
+ const LINUX_WINDOWS: &[&str] = &["linux", "windows"];
++const MACOS: &[&str] = &["macos"];
+ /// Row `pyrowave_bpp`'s default: Themaister's clean point for 4:2:0, 200 Mbps at 1080p60.
+ pub const PYROWAVE_BPP: f64 = 1.6;
+ /// Row `vdisplay_resolutions`' default: common 16:9, 16:10 and 21:9 sizes, largest first.
+@@ -579,6 +580,8 @@ pub static SETTINGS: &[Setting] = &[
+     row("update_check", "PUNKTFUNK_UPDATE_CHECK", Kind::Bool, D::Bool(true), System, Now, "Check for updates", "updating"),
+     row("update_apply", "PUNKTFUNK_UPDATE_APPLY", Kind::Bool, D::Bool(true), System, Now, "Console updates", "updating").advanced(),
+     row("tray_autostart", "PUNKTFUNK_TRAY_AUTOSTART", Kind::Bool, D::Bool(true), System, Now, "Tray autostart", "configuration").only(LINUX_WINDOWS),
++    // deckwire: holds the lid-awake helper while a session streams. Read at each session start.
++    row("lid_awake", "PUNKTFUNK_LID_AWAKE", Kind::Bool, D::Bool(false), System, NextSession, "Lid-closed play", "configuration").only(MACOS),
+ ];
+ 
+ #[cfg(test)]
+@@ -653,6 +656,7 @@ mod tests {
+                         .map(|o| match *o {
+                             "linux" => "Linux",
+                             "windows" => "Windows",
++                            "macos" => "macOS",
+                             other => other,
+                         })
+                         .collect();
+diff --git a/crates/host/punktfunk-host/src/hostsys.rs b/crates/host/punktfunk-host/src/hostsys.rs
+index b0bbea9..f23d5f6 100644
+--- a/crates/host/punktfunk-host/src/hostsys.rs
++++ b/crates/host/punktfunk-host/src/hostsys.rs
+@@ -8,6 +8,8 @@ pub(crate) mod app_loop;
+ pub(crate) mod companions;
+ #[cfg(target_os = "macos")]
+ pub(crate) mod deckwire_status;
++#[cfg(target_os = "macos")]
++pub(crate) mod lid_awake;
+ // Network-facing; same `forbid` as `mod mgmt`.
+ #[forbid(unsafe_code)]
+ pub(crate) mod discovery;
+diff --git a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+index fc49272..f7badbf 100644
+--- a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
++++ b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+@@ -22,7 +22,7 @@ const TICK: Duration = Duration::from_secs(5);
+ const IO_TIMEOUT: Duration = Duration::from_secs(2);
+ const MAX_REQUEST: usize = 1024;
+ /// Patches in the deckwire series this build carries.
+-const PATCHES: u32 = 20;
++const PATCHES: u32 = 21;
+ 
+ #[derive(Serialize, Default, Debug, Clone, PartialEq)]
+ struct Battery {
+@@ -66,7 +66,6 @@ impl Status {
+             chip_c: None,
+             battery_c: None,
+             lid_closed: None,
+-            // A later patch fills this in.
+             lid_awake: LidAwake {
+                 setting: false,
+                 state: "off",
+@@ -268,11 +267,21 @@ impl Sampler {
+             chip_c,
+             battery_c,
+             lid_closed: lid_closed(),
++            lid_awake: lid_awake(),
+             ..Status::empty(crate::session_status::count())
+         }
+     }
+ }
+ 
++fn lid_awake() -> LidAwake {
++    let (setting, state, reason) = crate::hostsys::lid_awake::status();
++    LidAwake {
++        setting,
++        state,
++        reason,
++    }
++}
++
+ fn round1(v: f64) -> f64 {
+     (v * 10.0).round() / 10.0
+ }
+diff --git a/crates/host/punktfunk-host/src/hostsys/lid_awake.rs b/crates/host/punktfunk-host/src/hostsys/lid_awake.rs
+new file mode 100644
+index 0000000..f0f06c4
+--- /dev/null
++++ b/crates/host/punktfunk-host/src/hostsys/lid_awake.rs
+@@ -0,0 +1,634 @@
++//! deckwire: lid-closed play. With `PUNKTFUNK_LID_AWAKE` on, the first live session holds the
++//! deckwire lid-awake helper's socket and the last one leaving closes it; while held, the
++//! helper keeps the Mac awake with the lid closed. Its own refcount, not the shared
++//! `sleep_inhibit` one. Connect and pings run on a thread: nothing blocks a session start. A
++//! crash or quit closes the socket in the kernel, and the helper turns it off.
++//!
++//! Protocol (the helper's README): send `hold`, then `ping` every 10 s; read state lines
++//! `on`, `refused <r> …`, `stopping <r> <secs> …`, `off <r> …`. After `off` on a held
++//! connection, no new hold this session. After EOF without `off`, reconnect after 5 s.
++
++use std::io::{BufRead, BufReader, ErrorKind, Write};
++use std::os::unix::net::UnixStream;
++use std::path::PathBuf;
++use std::sync::{Arc, Condvar, Mutex, OnceLock};
++use std::time::{Duration, Instant};
++
++const SOCKET: &str = "/var/run/deckwire/lidawake.sock";
++const ENV: &str = "PUNKTFUNK_LID_AWAKE";
++const PING: Duration = Duration::from_secs(10);
++const RETRY: Duration = Duration::from_secs(5);
++
++/// One share of the hold; a session keeps it for its life. Free when the setting was off.
++pub struct LidHold {
++    holder: Option<&'static Holder>,
++}
++
++/// Take a share for a session starting now. The setting is read here, so a change applies at
++/// the next session.
++pub fn hold() -> LidHold {
++    holder().hold(pf_host_config::row_bool(ENV))
++}
++
++/// Drop the helper connection now, before a deliberate Sleep: `disablesleep` refuses it. No
++/// new hold until every session has ended.
++pub fn release_now() {
++    holder().release_now();
++}
++
++/// For the status endpoint: the setting, the state word, and the helper's reason.
++pub fn status() -> (bool, &'static str, Option<String>) {
++    let (state, reason) = holder().state();
++    (pf_host_config::row_bool(ENV), state, reason)
++}
++
++fn holder() -> &'static Holder {
++    static HOLDER: OnceLock<Holder> = OnceLock::new();
++    HOLDER.get_or_init(|| Holder::new(SOCKET.into(), PING, RETRY))
++}
++
++impl Drop for LidHold {
++    fn drop(&mut self) {
++        if let Some(h) = self.holder {
++            h.release();
++        }
++    }
++}
++
++/// The refcount, the live connection, and the last state the helper sent.
++struct Holder {
++    socket: PathBuf,
++    ping: Duration,
++    retry: Duration,
++    inner: Mutex<Inner>,
++}
++
++struct Inner {
++    count: u32,
++    worker: Option<Arc<Worker>>,
++    /// Bumped per worker, so a stopped one cannot overwrite a newer one's state.
++    generation: u64,
++    state: &'static str,
++    reason: Option<String>,
++}
++
++impl Holder {
++    fn new(socket: PathBuf, ping: Duration, retry: Duration) -> Holder {
++        Holder {
++            socket,
++            ping,
++            retry,
++            inner: Mutex::new(Inner {
++                count: 0,
++                worker: None,
++                generation: 0,
++                state: "off",
++                reason: None,
++            }),
++        }
++    }
++
++    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
++        self.inner.lock().unwrap_or_else(|e| e.into_inner())
++    }
++
++    fn hold(&'static self, setting: bool) -> LidHold {
++        if !setting {
++            return LidHold { holder: None };
++        }
++        let mut inner = self.lock();
++        inner.count += 1;
++        if inner.count == 1 {
++            inner.generation += 1;
++            let worker = Arc::new(Worker::default());
++            inner.worker = Some(Arc::clone(&worker));
++            let generation = inner.generation;
++            drop(inner);
++            let started = std::thread::Builder::new()
++                .name("pf-lid-awake".into())
++                .spawn(move || self.run(&worker, generation));
++            if let Err(e) = started {
++                tracing::warn!(error = %e, "lid-awake: thread did not start");
++            }
++        }
++        LidHold { holder: Some(self) }
++    }
++
++    fn release(&self) {
++        let mut inner = self.lock();
++        inner.count = inner.count.saturating_sub(1);
++        if inner.count == 0 {
++            let worker = inner.worker.take();
++            self.set_locked(&mut inner, "off", None);
++            drop(inner);
++            if let Some(w) = worker {
++                w.stop();
++            }
++        }
++    }
++
++    fn release_now(&self) {
++        let mut inner = self.lock();
++        let worker = inner.worker.take();
++        if worker.is_some() {
++            self.set_locked(&mut inner, "off", Some("host power action".into()));
++        }
++        drop(inner);
++        if let Some(w) = worker {
++            w.stop();
++        }
++    }
++
++    /// The state the status shows: `off` while no session holds.
++    fn state(&self) -> (&'static str, Option<String>) {
++        let inner = self.lock();
++        if inner.count == 0 {
++            return ("off", None);
++        }
++        (inner.state, inner.reason.clone())
++    }
++
++    fn set(&self, generation: u64, state: &'static str, reason: Option<String>) {
++        let mut inner = self.lock();
++        if inner.generation == generation && inner.worker.is_some() {
++            self.set_locked(&mut inner, state, reason);
++        }
++    }
++
++    fn set_locked(&self, inner: &mut Inner, state: &'static str, reason: Option<String>) {
++        if inner.state != state || inner.reason != reason {
++            tracing::info!(
++                state,
++                reason = reason.as_deref().unwrap_or(""),
++                "lid-awake: state"
++            );
++            inner.state = state;
++            inner.reason = reason;
++        }
++    }
++
++    /// The worker: connect, hold, ping, read; reconnect after an EOF without `off`.
++    fn run(&self, w: &Worker, generation: u64) {
++        while !w.stopped() {
++            let stream = match UnixStream::connect(&self.socket) {
++                Ok(s) => s,
++                Err(e) => {
++                    self.set(generation, "no-helper", Some(connect_error(&e)));
++                    if w.wait(self.retry) {
++                        return;
++                    }
++                    continue;
++                }
++            };
++            if !w.attach(&stream) {
++                return;
++            }
++            match self.converse(w, generation, stream) {
++                End::Stopped | End::Final => return,
++                End::Lost => {
++                    self.set(
++                        generation,
++                        "no-helper",
++                        Some("helper closed the connection".into()),
++                    );
++                    if w.wait(self.retry) {
++                        return;
++                    }
++                }
++            }
++        }
++    }
++
++    fn converse(&self, w: &Worker, generation: u64, stream: UnixStream) -> End {
++        let Ok(mut out) = stream.try_clone() else {
++            return End::Lost;
++        };
++        let mut reader = BufReader::new(stream);
++        let mut line = String::new();
++        let mut last = Line::Refused(String::new());
++        let mut held = false;
++        let mut final_off = false;
++        let mut next_send = Instant::now();
++        loop {
++            if w.stopped() {
++                return End::Stopped;
++            }
++            if Instant::now() >= next_send {
++                // `hold` again only after a refusal, and never after this session's `off`.
++                let verb = match last {
++                    Line::Refused(_) if !final_off => "hold\n",
++                    _ => "ping\n",
++                };
++                if out.write_all(verb.as_bytes()).is_err() {
++                    return if final_off || w.stopped() {
++                        End::Final
++                    } else {
++                        End::Lost
++                    };
++                }
++                next_send = Instant::now() + self.ping;
++            }
++            let wait = next_send.saturating_duration_since(Instant::now());
++            let _ = reader
++                .get_ref()
++                .set_read_timeout(Some(wait.max(Duration::from_millis(1))));
++            match reader.read_line(&mut line) {
++                Ok(0) => {
++                    return if final_off || w.stopped() {
++                        End::Final
++                    } else {
++                        End::Lost
++                    };
++                }
++                Ok(_) if line.ends_with('\n') => {
++                    let parsed = parse_line(&line);
++                    line.clear();
++                    match &parsed {
++                        Line::On | Line::Stopping(_) => held = true,
++                        Line::Off(r) if r.split_whitespace().next() == Some("shutdown") => {
++                            self.set(generation, "no-helper", Some(r.clone()));
++                            return End::Lost;
++                        }
++                        Line::Off(_) if held => final_off = true,
++                        _ => {}
++                    }
++                    let (state, reason) = parsed.status();
++                    self.set(generation, state, reason);
++                    last = parsed;
++                }
++                Ok(_) => {}
++                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
++                Err(_) => {
++                    return if final_off || w.stopped() {
++                        End::Final
++                    } else {
++                        End::Lost
++                    };
++                }
++            }
++        }
++    }
++}
++
++enum End {
++    /// The session ended or a power action dropped the hold.
++    Stopped,
++    /// The helper ended this hold for the session (`off` after holding).
++    Final,
++    /// EOF or a broken socket without `off`: reconnect after the retry wait.
++    Lost,
++}
++
++fn connect_error(e: &std::io::Error) -> String {
++    match e.kind() {
++        ErrorKind::NotFound => "helper not installed".into(),
++        ErrorKind::ConnectionRefused => "helper not running".into(),
++        ErrorKind::PermissionDenied => "socket not allowed".into(),
++        _ => e.to_string(),
++    }
++}
++
++/// One state line from the helper.
++#[derive(Debug, PartialEq)]
++enum Line {
++    On,
++    Refused(String),
++    /// Reason and detail, without the seconds.
++    Stopping(String),
++    Off(String),
++}
++
++impl Line {
++    fn status(&self) -> (&'static str, Option<String>) {
++        let some = |r: &String| (!r.is_empty()).then(|| r.clone());
++        match self {
++            Line::On => ("on", None),
++            Line::Refused(r) => ("refused", some(r)),
++            Line::Stopping(r) => ("stopping", some(r)),
++            Line::Off(r) => ("off", some(r)),
++        }
++    }
++}
++
++/// Case and spaces are ignored. An unknown state word means off.
++fn parse_line(line: &str) -> Line {
++    let line = line.trim().to_ascii_lowercase();
++    let mut words = line.split_whitespace();
++    let state = words.next().unwrap_or("");
++    let rest: Vec<&str> = words.collect();
++    match state {
++        "on" => Line::On,
++        "refused" => Line::Refused(rest.join(" ")),
++        "stopping" => {
++            let mut r = rest.clone();
++            if r.get(1).is_some_and(|s| s.parse::<u32>().is_ok()) {
++                r.remove(1);
++            }
++            Line::Stopping(r.join(" "))
++        }
++        "off" => Line::Off(rest.join(" ")),
++        _ => Line::Off(line.clone()),
++    }
++}
++
++/// A worker's stop flag and the socket a stop shuts down.
++#[derive(Default)]
++struct Worker {
++    stopped: Mutex<bool>,
++    wake: Condvar,
++    socket: Mutex<Option<UnixStream>>,
++}
++
++impl Worker {
++    fn stopped(&self) -> bool {
++        *self.stopped.lock().unwrap_or_else(|e| e.into_inner())
++    }
++
++    /// Wait up to `d`; `true` once stopped.
++    fn wait(&self, d: Duration) -> bool {
++        let g = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
++        let (g, _) = self
++            .wake
++            .wait_timeout_while(g, d, |stopped| !*stopped)
++            .unwrap_or_else(|e| e.into_inner());
++        *g
++    }
++
++    /// Keep a handle to shut `s` down on stop; `false` when already stopped.
++    fn attach(&self, s: &UnixStream) -> bool {
++        let mut slot = self.socket.lock().unwrap_or_else(|e| e.into_inner());
++        if self.stopped() {
++            return false;
++        }
++        *slot = s.try_clone().ok();
++        true
++    }
++
++    /// The helper sees EOF at once: `shutdown` ends the connection whatever else holds the fd.
++    fn stop(&self) {
++        *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
++        self.wake.notify_all();
++        let slot = self.socket.lock().unwrap_or_else(|e| e.into_inner()).take();
++        if let Some(s) = slot {
++            let _ = s.shutdown(std::net::Shutdown::Both);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::Read;
++    use std::os::unix::net::UnixListener;
++
++    const MS: Duration = Duration::from_millis(1);
++
++    fn temp_socket(name: &str) -> PathBuf {
++        let dir = std::env::temp_dir().join(format!("pf-lid-{}-{name}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        dir.join("lidawake.sock")
++    }
++
++    fn holder(socket: &std::path::Path) -> &'static Holder {
++        Box::leak(Box::new(Holder::new(socket.into(), 100 * MS, 100 * MS)))
++    }
++
++    /// A fake helper connection: reads lines, answers each with `reply`.
++    struct Fake {
++        conn: UnixStream,
++        reader: BufReader<UnixStream>,
++    }
++
++    impl Fake {
++        fn accept(l: &UnixListener) -> Fake {
++            let (conn, _) = l.accept().unwrap();
++            conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
++            let reader = BufReader::new(conn.try_clone().unwrap());
++            Fake { conn, reader }
++        }
++        fn line(&mut self) -> Option<String> {
++            let mut s = String::new();
++            match self.reader.read_line(&mut s) {
++                Ok(0) | Err(_) => None,
++                Ok(_) => Some(s.trim().to_string()),
++            }
++        }
++        fn send(&mut self, s: &str) {
++            self.conn.write_all(format!("{s}\n").as_bytes()).unwrap();
++        }
++        fn eof_within(&mut self, d: Duration) -> bool {
++            self.conn.set_read_timeout(Some(d)).unwrap();
++            let mut buf = [0u8; 256];
++            loop {
++                match self.reader.read(&mut buf) {
++                    Ok(0) => return true,
++                    Ok(_) => {}
++                    Err(_) => return false,
++                }
++            }
++        }
++    }
++
++    fn wait_for(h: &Holder, want: &str) -> (&'static str, Option<String>) {
++        let t0 = Instant::now();
++        loop {
++            let s = h.state();
++            if s.0 == want || t0.elapsed() > Duration::from_secs(3) {
++                return s;
++            }
++            std::thread::sleep(5 * MS);
++        }
++    }
++
++    #[test]
++    fn the_first_session_holds_and_the_last_releases() {
++        let path = temp_socket("refcount");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        let a = h.hold(true);
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"));
++        fake.send("on");
++        assert_eq!(wait_for(h, "on"), ("on", None));
++        let b = h.hold(true);
++        drop(a);
++        l.set_nonblocking(true).unwrap();
++        std::thread::sleep(250 * MS);
++        assert!(l.accept().is_err(), "one connection for two sessions");
++        assert_eq!(h.state().0, "on", "still held by the second session");
++        drop(b);
++        assert!(
++            fake.eof_within(Duration::from_secs(2)),
++            "the last session closes the socket"
++        );
++        assert_eq!(h.state(), ("off", None));
++    }
++
++    #[test]
++    fn pings_follow_the_cadence() {
++        let path = temp_socket("ping");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        let _hold = h.hold(true);
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"));
++        fake.send("on");
++        let t0 = Instant::now();
++        for _ in 0..4 {
++            assert_eq!(fake.line().as_deref(), Some("ping"));
++            fake.send("on");
++        }
++        let took = t0.elapsed();
++        assert!(
++            took >= 300 * MS && took < Duration::from_millis(1500),
++            "{took:?}"
++        );
++    }
++
++    #[test]
++    fn state_lines_reach_the_status_and_off_is_final() {
++        let path = temp_socket("states");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        let _hold = h.hold(true);
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"));
++        fake.send("refused battery 4% floor 5%");
++        assert_eq!(
++            wait_for(h, "refused"),
++            ("refused", Some("battery 4% floor 5%".into()))
++        );
++        assert_eq!(fake.line().as_deref(), Some("hold"), "a refusal is retried");
++        fake.send("on");
++        assert_eq!(fake.line().as_deref(), Some("ping"));
++        fake.send("stopping battery 20 5% floor 5%");
++        assert_eq!(
++            wait_for(h, "stopping"),
++            ("stopping", Some("battery 5% floor 5%".into()))
++        );
++        fake.send("off battery 5% floor 5%");
++        assert_eq!(
++            wait_for(h, "off"),
++            ("off", Some("battery 5% floor 5%".into()))
++        );
++        assert_eq!(
++            fake.line().as_deref(),
++            Some("ping"),
++            "never hold again after off"
++        );
++        drop(fake);
++        l.set_nonblocking(true).unwrap();
++        std::thread::sleep(350 * MS);
++        assert!(l.accept().is_err(), "no reconnect after off");
++    }
++
++    #[test]
++    fn an_eof_without_off_reconnects() {
++        let path = temp_socket("eof");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        let _hold = h.hold(true);
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"));
++        fake.send("on");
++        drop(fake);
++        assert_eq!(wait_for(h, "no-helper").0, "no-helper");
++        let mut again = Fake::accept(&l);
++        assert_eq!(again.line().as_deref(), Some("hold"));
++    }
++
++    #[test]
++    fn the_setting_off_never_connects() {
++        let path = temp_socket("off");
++        let l = UnixListener::bind(&path).unwrap();
++        l.set_nonblocking(true).unwrap();
++        let h = holder(&path);
++        let _hold = h.hold(false);
++        std::thread::sleep(250 * MS);
++        assert!(l.accept().is_err());
++        assert_eq!(h.state(), ("off", None));
++    }
++
++    #[test]
++    fn a_missing_helper_is_no_helper() {
++        let path = temp_socket("missing");
++        let h = holder(&path);
++        let _hold = h.hold(true);
++        assert_eq!(
++            wait_for(h, "no-helper"),
++            ("no-helper", Some("helper not installed".into()))
++        );
++        let l = UnixListener::bind(&path).unwrap();
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"), "it keeps trying");
++    }
++
++    #[test]
++    fn a_power_action_drops_the_hold() {
++        let path = temp_socket("sleep");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        let session = h.hold(true);
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"));
++        fake.send("on");
++        wait_for(h, "on");
++        h.release_now();
++        assert!(
++            fake.eof_within(Duration::from_secs(2)),
++            "EOF while the session lives"
++        );
++        l.set_nonblocking(true).unwrap();
++        std::thread::sleep(350 * MS);
++        assert!(l.accept().is_err(), "no new hold while that session lives");
++        drop(session);
++        let _next = h.hold(true);
++        l.set_nonblocking(false).unwrap();
++        let mut fake = Fake::accept(&l);
++        assert_eq!(
++            fake.line().as_deref(),
++            Some("hold"),
++            "a new session holds again"
++        );
++    }
++
++    #[test]
++    fn the_helper_socket_is_close_on_exec() {
++        let path = temp_socket("cloexec");
++        let _l = UnixListener::bind(&path).unwrap();
++        let s = UnixStream::connect(&path).unwrap();
++        use std::os::fd::AsRawFd;
++        // SAFETY: F_GETFD on a live descriptor reads its flags and touches no memory.
++        let flags = unsafe { libc::fcntl(s.as_raw_fd(), libc::F_GETFD) };
++        assert!(
++            flags & libc::FD_CLOEXEC != 0,
++            "a child process must not inherit it"
++        );
++    }
++
++    #[test]
++    fn state_line_grammar() {
++        assert_eq!(parse_line("on\n"), Line::On);
++        assert_eq!(parse_line("  ON  "), Line::On);
++        assert_eq!(
++            parse_line("refused not-allowed"),
++            Line::Refused("not-allowed".into())
++        );
++        assert_eq!(
++            parse_line("stopping thermal 20 thermal serious"),
++            Line::Stopping("thermal thermal serious".into())
++        );
++        assert_eq!(
++            parse_line("stopping battery"),
++            Line::Stopping("battery".into())
++        );
++        assert_eq!(
++            parse_line("off timeout no ping"),
++            Line::Off("timeout no ping".into())
++        );
++        assert_eq!(parse_line("sideways x"), Line::Off("sideways x".into()));
++        assert_eq!(Line::On.status(), ("on", None));
++        assert_eq!(Line::Off(String::new()).status(), ("off", None));
++    }
++}
+diff --git a/crates/host/punktfunk-host/src/hostsys/sleep_inhibit.rs b/crates/host/punktfunk-host/src/hostsys/sleep_inhibit.rs
+index 95aac22..0d67c54 100644
+--- a/crates/host/punktfunk-host/src/hostsys/sleep_inhibit.rs
++++ b/crates/host/punktfunk-host/src/hostsys/sleep_inhibit.rs
+@@ -241,6 +241,9 @@ fn release(_why: &str) {}
+ /// path so `Suspend()` cannot race a still-open fd.
+ pub fn release_now() {
+     release("a host power action is suspending/stopping this machine");
++    // `disablesleep` refuses even a deliberate Sleep.
++    #[cfg(target_os = "macos")]
++    crate::hostsys::lid_awake::release_now();
+ }
+ 
+ #[cfg(target_os = "linux")]
+diff --git a/crates/host/punktfunk-host/src/telemetry/session_status.rs b/crates/host/punktfunk-host/src/telemetry/session_status.rs
+index af1a5bd..d6317c6 100644
+--- a/crates/host/punktfunk-host/src/telemetry/session_status.rs
++++ b/crates/host/punktfunk-host/src/telemetry/session_status.rs
+@@ -710,6 +710,8 @@ pub fn register(reg: Registration) -> LiveSessionGuard {
+     LiveSessionGuard {
+         id,
+         _sleep: crate::sleep_inhibit::hold(),
++        #[cfg(target_os = "macos")]
++        _lid: crate::hostsys::lid_awake::hold(),
+     }
+ }
+ 
+@@ -742,6 +744,9 @@ pub struct LiveSessionGuard {
+     /// Sleep inhibit for the session lifetime: a passive viewer must not let
+     /// the box auto-suspend ([`crate::sleep_inhibit`]).
+     _sleep: crate::sleep_inhibit::StreamHold,
++    /// deckwire: the lid-awake helper's hold, when that setting is on.
++    #[cfg(target_os = "macos")]
++    _lid: crate::hostsys::lid_awake::LidHold,
+ }
+ 
+ impl Drop for LiveSessionGuard {
+diff --git a/docs-site/content/docs/(reference)/configuration.md b/docs-site/content/docs/(reference)/configuration.md
+index 3bac825..c3ff1c3 100644
+--- a/docs-site/content/docs/(reference)/configuration.md
++++ b/docs-site/content/docs/(reference)/configuration.md
+@@ -88,6 +88,7 @@ restart*.
+ | Check for updates | `PUNKTFUNK_UPDATE_CHECK` | `on` · `off` | `on` | at once |
+ | Console updates | `PUNKTFUNK_UPDATE_APPLY` | `on` · `off` | `on` | at once |
+ | Tray autostart (Linux, Windows) | `PUNKTFUNK_TRAY_AUTOSTART` | `on` · `off` | `on` | at once |
++| Lid-closed play (macOS) | `PUNKTFUNK_LID_AWAKE` | `on` · `off` | `off` | next session |
+ 
+ The table shows the Linux values. On Windows, **Encoder** takes `auto` · `nvenc` · `amf` · `qsv` ·
+ `mf`, and **Default gamepad** takes `auto` · `xbox360` · `xboxone` · `xboxelite` · `dualsense` ·
+diff --git a/l10n/messages/web/en.json b/l10n/messages/web/en.json
+index d084895..dced5ae 100644
+--- a/l10n/messages/web/en.json
++++ b/l10n/messages/web/en.json
+@@ -1673,6 +1673,8 @@
+ 	"setting_seat_background_input_hint": "For games that drop the controller when someone else on this PC switches apps. Restart a running game.",
+ 	"setting_tray_autostart": "Tray autostart",
+ 	"setting_tray_autostart_hint": "Starts the status icon next to the clock at sign-in.",
++	"setting_lid_awake": "Stay awake with the lid closed while streaming",
++	"setting_lid_awake_hint": "Needs the deckwire lid-awake helper. Keep the vents free, use a hard surface, never put the Mac in a bag while streaming. Stops at 5% battery or when the Mac is hot. At your own risk.",
+ 	"library_search_placeholder": "Search games",
+ 	"library_platform_all": "All platforms",
+ 	"library_platform_label": "Platform",
+diff --git a/l10n/rules.json b/l10n/rules.json
+index a734737..5b65b6e 100644
+--- a/l10n/rules.json
++++ b/l10n/rules.json
+@@ -110,6 +110,7 @@
+     "apple_about_third_party_intro": "Disclosure or legal text; the exact wording is the point.",
+     "desktop_about_system_libraries_body": "Disclosure or legal text; the exact wording is the point.",
+     "desktop_licenses_bundled_body": "Disclosure or legal text; the exact wording is the point.",
++    "setting_lid_awake_hint": "Safety text: the exact warning for lid-closed play.",
+     "store_install_external_note": "Security text: third-party catalog code runs with the runner's privileges.",
+     "store_spec_lead": "Security text: a raw package registry has no catalog and no review.",
+     "store_update_all_external_note": "Security text: the same warning, for a bulk update."
+diff --git a/web/src/sections/HostSettings/copy.ts b/web/src/sections/HostSettings/copy.ts
+index d73fccd..7878c58 100644
+--- a/web/src/sections/HostSettings/copy.ts
++++ b/web/src/sections/HostSettings/copy.ts
+@@ -311,6 +311,10 @@ export const SETTING_COPY: Record<string, Copy> = {
+ 		label: m.setting_tray_autostart,
+ 		hint: m.setting_tray_autostart_hint,
+ 	},
++	lid_awake: {
++		label: m.setting_lid_awake,
++		hint: m.setting_lid_awake_hint,
++	},
+ };
+ 
+ export const GROUP_LABEL: Record<SettingGroup, () => string> = {
