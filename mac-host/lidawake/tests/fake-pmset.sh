@@ -11,6 +11,7 @@ if [ "$1 $2" = "-a disablesleep" ]; then
 fi
 if [ "$1" = sleepnow ]; then
   [ -e "$d/failsleep" ] && exit 1
+  [ -e "$d/hangsleep" ] && exec sleep 30
   exit 0
 fi
 exit 2

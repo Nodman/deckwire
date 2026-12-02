@@ -20,6 +20,7 @@ let DEFAULT_GRACE_S = 20.0
 let COMMAND_TIMEOUT_S = 5.0
 let READBACK_WAIT_S = 2.0
 let DEFAULT_SLEEP_DELAY_S = 5.0
+let DEFAULT_START_SLEEP_DELAY_S = 15.0
 
 // MARK: - Pure decision logic
 
@@ -301,6 +302,7 @@ struct Config {
     var testSensorsFile: String?
     var testLidFile: String?
     var sleepDelay = DEFAULT_SLEEP_DELAY_S
+    var startSleepDelay = DEFAULT_START_SLEEP_DELAY_S
 }
 
 struct Power {
@@ -385,6 +387,8 @@ final class Daemon {
     func run() -> Never {
         note("start uid=\(cfg.uid) socket=\(cfg.socketPath) floor=\(cfg.floor)%")
         setUpSignals()
+        // Unreadable counts as on: a crash may have left it on.
+        startWasOn = power.read() != false
         if power.set(false) { offDone("start") } else { loud("power off at start failed; retrying") }
         do { try listen() } catch { fatal("listen: \(error)") }
         nextCheck = monotonicNow() + cfg.check
@@ -613,9 +617,17 @@ final class Daemon {
         core.toClose.removeAll()
     }
 
+    var startWasOn: Bool?  // set at start; the first off after start uses it
+
     func offDone(_ why: String) {
         applied = false
         note("power off (\(why))")
+        if let wasOn = startWasOn {
+            startWasOn = nil
+            // Only when a crash left it on, and later than the host's reconnect.
+            sleepDue = wasOn ? (monotonicNow() + cfg.startSleepDelay, "start, was on") : nil
+            return
+        }
         sleepDue = (monotonicNow() + cfg.sleepDelay, why)
     }
 
@@ -623,16 +635,22 @@ final class Daemon {
     func lidSleep() {
         guard let due = sleepDue, monotonicNow() >= due.at else { return }
         sleepDue = nil
-        let lid = power.lid(), rb = power.read()
+        guard let lid = power.lid() else { loud("lid state unreadable; no sleep request"); return }
+        let rb = power.read()
         guard shouldSleep(held: core.wantOn || applied != false, readback: rb, lid: lid) else {
-            if lid?.closed == true {
-                note("lid closed, no sleep request: causesSleep=\(lid!.causesSleep) held=\(core.wantOn) readback=\(rb.map { $0 ? "1" : "0" } ?? "unknown")")
+            if lid.closed {
+                let msg = "lid closed, no sleep request: causesSleep=\(lid.causesSleep) held=\(core.wantOn) readback=\(rb.map { $0 ? "1" : "0" } ?? "unknown")"
+                if rb == nil { loud(msg) } else { note(msg) }
             }
             return
         }
         note("lid closed: requesting sleep (power off: \(due.why))")
-        let rc = runCommand(cfg.pmset, ["sleepnow"], timeout: COMMAND_TIMEOUT_S)
-        if rc != 0 { loud("pmset sleepnow failed (exit \(rc.map(String.init) ?? "none"))") }
+        switch runCommand(cfg.pmset, ["sleepnow"], timeout: COMMAND_TIMEOUT_S) {
+        case 0?: break
+        // The timeout clock counts sleep, so a sleep while waiting ends here.
+        case nil: note("pmset sleepnow gave no exit code within 5 s (normal if the Mac slept meanwhile)")
+        case let rc?: loud("pmset sleepnow failed (exit \(rc))")
+        }
     }
 
     var lastPhase: Phase = .normal
@@ -725,6 +743,7 @@ func parseConfig(_ args: [String]) -> Config? {
     cfg.pingTimeout = ms("LIDAWAKE_TEST_PING_TIMEOUT_MS", cfg.pingTimeout)
     cfg.grace = ms("LIDAWAKE_TEST_GRACE_MS", cfg.grace)
     cfg.sleepDelay = ms("LIDAWAKE_TEST_SLEEP_DELAY_MS", cfg.sleepDelay)
+    cfg.startSleepDelay = ms("LIDAWAKE_TEST_START_SLEEP_DELAY_MS", cfg.startSleepDelay)
     cfg.testLidFile = env["LIDAWAKE_TEST_LID"]
     #else
     if !uidSet { return nil }

@@ -7,7 +7,8 @@ FAKE = os.path.join(HERE, "fake-pmset.sh")
 BIN = sys.argv[1]
 TIMING = {"LIDAWAKE_TEST_TICK_MS": "20", "LIDAWAKE_TEST_CHECK_MS": "100",
           "LIDAWAKE_TEST_PING_TIMEOUT_MS": "1500", "LIDAWAKE_TEST_GRACE_MS": "500",
-          "LIDAWAKE_TEST_SLEEP_DELAY_MS": "300"}
+          "LIDAWAKE_TEST_SLEEP_DELAY_MS": "300",
+          "LIDAWAKE_TEST_START_SLEEP_DELAY_MS": "800"}
 failures = []
 
 
@@ -519,18 +520,26 @@ def accept_flood_keeps_checks_running():
     finally: d.stop()
 
 
+def release_with_lid(d):
+    c = d.client()
+    eq(c.cmd("hold"), "on", "hold")
+    c.close()
+    until(lambda: d.state() == "0", 1, "off")
+
+
 @test
 def lid_closed_release_sleeps():
     d = Daemon(lid="1 1")
     try:
-        until(lambda: d.sleeps() == 1, 2, "sleep at start with lid closed")
+        time.sleep(0.9)
+        eq(d.sleeps(), 0, "no sleep at start when it was 0")
         c = d.client()
         eq(c.cmd("hold"), "on", "hold")
         time.sleep(0.5)
-        eq(d.sleeps(), 1, "no sleep while held")
+        eq(d.sleeps(), 0, "no sleep while held")
         t = time.time()
         c.close()
-        until(lambda: d.sleeps() == 2, 2, "sleep after release")
+        until(lambda: d.sleeps() == 1, 2, "sleep after release")
         took = time.time() - t
         eq(0.25 < took < 1.0, True, f"after the 300 ms delay ({took:.2f} s)")
         eq(d.calls()[-2:], ["-a disablesleep 0", "sleepnow"], "only after setting 0")
@@ -539,15 +548,54 @@ def lid_closed_release_sleeps():
 
 
 @test
+def start_after_crash_sleeps_late():
+    d = Daemon(lid="1 1", state="1")
+    try:
+        time.sleep(0.5)
+        eq(d.sleeps(), 0, "not at the normal delay")
+        until(lambda: d.sleeps() == 1, 2, "after the start delay")
+        eq("power off: start, was on" in d.log(), True, "reason")
+    finally: d.stop()
+
+
+@test
+def start_unreadable_counts_as_on():
+    d = Daemon(lid="1 1", state="?")
+    try:
+        until(lambda: d.sleeps() == 1, 2, "unreadable at start: treated as on")
+    finally: d.stop()
+
+
+@test
+def start_reconnect_cancels_sleep():
+    d = Daemon(lid="1 1", state="1")
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "host reconnects inside the start delay")
+        time.sleep(1.2)
+        eq(d.sleeps(), 0, "no sleep mid-stream")
+        eq(c.cmd("ping"), "on", "still held")
+    finally: d.stop()
+
+
+@test
 def lid_open_no_sleep():
     d = Daemon(lid="0 1")
     try:
-        c = d.client()
-        eq(c.cmd("hold"), "on", "hold")
-        c.close()
-        until(lambda: d.state() == "0", 1, "off")
+        release_with_lid(d)
         time.sleep(0.6)
         eq(d.sleeps(), 0, "no sleep with the lid open")
+    finally: d.stop()
+
+
+@test
+def lid_opened_during_delay_no_sleep():
+    d = Daemon(lid="1 1")
+    try:
+        release_with_lid(d)
+        d.write("lid", "0 1")
+        time.sleep(0.6)
+        eq(d.sleeps(), 0, "lid read at the end of the delay")
     finally: d.stop()
 
 
@@ -555,12 +603,20 @@ def lid_open_no_sleep():
 def lid_closed_external_display_no_sleep():
     d = Daemon(lid="1 0")
     try:
-        c = d.client()
-        eq(c.cmd("hold"), "on", "hold")
-        c.close()
-        time.sleep(0.8)
+        release_with_lid(d)
+        time.sleep(0.6)
         eq(d.sleeps(), 0, "clamshell mode: no sleep")
         eq("causesSleep=false" in d.log(), True, "logged")
+    finally: d.stop()
+
+
+@test
+def lid_unreadable_no_sleep_loud():
+    d = Daemon(lid="garbage")
+    try:
+        release_with_lid(d)
+        until(lambda: "ERROR lid state unreadable; no sleep request" in d.log(), 2, "loud log")
+        eq(d.sleeps(), 0, "no sleep")
     finally: d.stop()
 
 
@@ -568,30 +624,87 @@ def lid_closed_external_display_no_sleep():
 def new_hold_in_delay_cancels_sleep():
     d = Daemon(lid="1 1")
     try:
-        until(lambda: d.sleeps() == 1, 2, "start sleep")
-        a = d.client()
-        eq(a.cmd("hold"), "on", "hold")
-        a.close()
-        until(lambda: d.state() == "0", 1, "off")
+        release_with_lid(d)
         b = d.client()
         eq(b.cmd("hold"), "on", "reconnect within the delay")
         time.sleep(0.6)
-        eq(d.sleeps(), 1, "no sleep while held again")
+        eq(d.sleeps(), 0, "no sleep while held again")
         eq(b.cmd("ping"), "on", "hold still works")
     finally: d.stop()
 
 
 @test
-def stop_with_lid_closed_sleeps():
+def hold_comes_and_goes_in_delay_sleeps_once():
     d = Daemon(lid="1 1")
     try:
-        until(lambda: d.sleeps() == 1, 2, "start sleep")
+        release_with_lid(d)
+        release_with_lid(d)
+        until(lambda: d.sleeps() == 1, 2, "sleep after the second off")
+        time.sleep(0.5)
+        eq(d.sleeps(), 1, "once")
+    finally: d.stop()
+
+
+@test
+def refused_hold_in_delay_still_sleeps():
+    d = Daemon(lid="1 1")
+    try:
+        release_with_lid(d)
+        d.write("sensors", "battery 3 0")
+        b = d.client()
+        eq(b.cmd("hold"), "refused battery 3% floor 5%", "refused")
+        until(lambda: d.sleeps() == 1, 2, "a refused hold does not block the sleep")
+    finally: d.stop()
+
+
+@test
+def battery_stop_with_lid_closed_sleeps():
+    d = Daemon(lid="1 1", sensors="battery 50 0")
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        d.write("sensors", "battery 3 0")
+        eq(c.read(), "stopping battery 1 3% floor 5%", "stopping")
+        eq(d.sleeps(), 0, "no sleep during the grace")
+        eq(c.read(), "off battery 3% floor 5%", "off")
+        until(lambda: d.sleeps() == 1, 2, "sleep after the stop")
+        eq("power off: battery 3% floor 5%" in d.log(), True, "reason logged")
+    finally: d.stop()
+
+
+@test
+def thermal_stop_with_lid_closed_sleeps():
+    d = Daemon(lid="1 1")
+    try:
         c = d.client()
         eq(c.cmd("hold"), "on", "hold")
         d.write("sensors", "ac 80 3")
         eq(c.read(), "off thermal critical", "stop")
-        until(lambda: d.sleeps() == 2, 2, "sleep after the stop")
-        eq("power off: thermal critical" in d.log(), True, "reason logged")
+        until(lambda: d.sleeps() == 1, 2, "sleep after the stop")
+    finally: d.stop()
+
+
+@test
+def ping_timeout_with_lid_closed_sleeps():
+    d = Daemon(lid="1 1")
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        eq(c.read(timeout=3), "off timeout no ping", "timeout")
+        until(lambda: d.sleeps() == 1, 2, "sleep after the timeout")
+    finally: d.stop()
+
+
+@test
+def sigterm_no_sleep():
+    d = Daemon(lid="1 1")
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        d.p.send_signal(signal.SIGTERM)
+        eq(d.p.wait(timeout=5), 0, "exit")
+        eq(d.state(), "0", "off")
+        eq(d.sleeps(), 0, "shutdown never requests sleep")
     finally: d.stop()
 
 
@@ -599,14 +712,13 @@ def stop_with_lid_closed_sleeps():
 def no_sleep_without_readback_0():
     d = Daemon(lid="1 1")
     try:
-        until(lambda: d.sleeps() == 1, 2, "start sleep")
         c = d.client()
         eq(c.cmd("hold"), "on", "hold")
         d.write("garble0", "")
         c.close()
-        until(lambda: "cannot read SleepDisabled back" in d.log(), 5, "off without read-back")
-        time.sleep(0.6)
-        eq(d.sleeps(), 1, "no sleep request when 0 is not read back")
+        until(lambda: "readback=unknown" in d.log(), 5, "skip logged")
+        eq("ERROR lid closed, no sleep request" in d.log(), True, "loudly")
+        eq(d.sleeps(), 0, "no sleep request when 0 is not read back")
     finally: d.stop()
 
 
@@ -615,11 +727,20 @@ def sleepnow_failure_logged():
     d = Daemon(lid="1 1")
     try:
         d.write("failsleep", "")
-        c = d.client()
-        eq(c.cmd("hold"), "on", "hold")
-        c.close()
-        until(lambda: "pmset sleepnow failed" in d.log(), 2, "logged loudly")
+        release_with_lid(d)
+        until(lambda: "pmset sleepnow failed (exit 1)" in d.log(), 2, "logged loudly")
         eq(d.client().cmd("hold"), "on", "daemon goes on")
+    finally: d.stop()
+
+
+@test
+def sleepnow_timeout_not_alarming():
+    d = Daemon(lid="1 1")
+    try:
+        d.write("hangsleep", "")
+        release_with_lid(d)
+        until(lambda: "gave no exit code within 5 s" in d.log(), 8, "logged as normal")
+        eq("ERROR pmset sleepnow" in d.log(), False, "not a fault")
     finally: d.stop()
 
 
