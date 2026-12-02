@@ -15,23 +15,24 @@ four clicks deep. The menu bar panel now has it beside Start at Login.
   helper is missing.
 - A line under it shows the live state: active, refused or stopping
   with the helper's reason, or helper not running.
-- /api/v1/status carries lid_awake on macOS: setting, state, reason.
+- /api/v1/status carries lid_awake on macOS for the operator only:
+  setting, state, reason. A paired device does not get it.
 ---
- api/openapi.json                              | 36 ++++++++
- crates/host/punktfunk-host/src/mgmt/host.rs   | 29 +++++++
+ api/openapi.json                              | 36 +++++++
+ crates/host/punktfunk-host/src/mgmt/host.rs   | 30 ++++++
  l10n/messages/tools/en.json                   | 12 +++
  l10n/messages/tools/notes.json                |  4 +
- .../Sources/PunktfunkHostUI/HostAPI.swift     | 14 ++++
- .../Sources/PunktfunkHostUI/HostStore.swift   | 17 ++++
- .../Sources/PunktfunkHostUI/LidAwake.swift    | 84 +++++++++++++++++++
- .../Sources/PunktfunkHostUI/PanelView.swift   | 33 ++++++++
+ .../Sources/PunktfunkHostUI/HostAPI.swift     | 14 +++
+ .../Sources/PunktfunkHostUI/HostStore.swift   | 24 ++++-
+ .../Sources/PunktfunkHostUI/LidAwake.swift    | 99 +++++++++++++++++++
+ .../Sources/PunktfunkHostUI/PanelView.swift   | 33 +++++++
  .../Sources/PunktfunkHostUI/Preview.swift     | 11 ++-
- .../PunktfunkHostUITests/ModelTests.swift     | 55 ++++++++++++
- 10 files changed, 294 insertions(+), 1 deletion(-)
+ .../PunktfunkHostUITests/ModelTests.swift     | 81 +++++++++++++++
+ 10 files changed, 342 insertions(+), 2 deletions(-)
  create mode 100644 packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwake.swift
 
 diff --git a/api/openapi.json b/api/openapi.json
-index 567bf3a..9153ec7 100644
+index 567bf3a..a8e8a55 100644
 --- a/api/openapi.json
 +++ b/api/openapi.json
 @@ -16945,6 +16945,31 @@
@@ -77,7 +78,7 @@ index 567bf3a..9153ec7 100644
 +              },
 +              {
 +                "$ref": "#/components/schemas/LidAwakeStatus",
-+                "description": "deckwire lid-closed play. Absent off-macOS."
++                "description": "deckwire lid-closed play. Absent off-macOS and for a paired device: its reason can name\nthe battery level."
 +              }
 +            ]
 +          },
@@ -85,14 +86,15 @@ index 567bf3a..9153ec7 100644
              "type": "integer",
              "format": "int32",
 diff --git a/crates/host/punktfunk-host/src/mgmt/host.rs b/crates/host/punktfunk-host/src/mgmt/host.rs
-index 15978d6..1e2d3e9 100644
+index 15978d6..ffb99ee 100644
 --- a/crates/host/punktfunk-host/src/mgmt/host.rs
 +++ b/crates/host/punktfunk-host/src/mgmt/host.rs
-@@ -202,6 +202,34 @@ pub(crate) struct RuntimeStatus {
+@@ -202,6 +202,35 @@ pub(crate) struct RuntimeStatus {
      /// Windows display state: topology transactions and outstanding device leases. Absent off-Windows.
      #[serde(skip_serializing_if = "Option::is_none")]
      display: Option<DisplayHealth>,
-+    /// deckwire lid-closed play. Absent off-macOS.
++    /// deckwire lid-closed play. Absent off-macOS and for a paired device: its reason can name
++    /// the battery level.
 +    #[serde(skip_serializing_if = "Option::is_none")]
 +    lid_awake: Option<LidAwakeStatus>,
 +}
@@ -123,11 +125,11 @@ index 15978d6..1e2d3e9 100644
  }
  
  /// Host-wide Windows display health: the topology transaction log and the leases the stream holds.
-@@ -1082,6 +1110,7 @@ pub(crate) async fn get_status(
+@@ -1082,6 +1111,7 @@ pub(crate) async fn get_status(
          session,
          stream,
          display: display_health(),
-+        lid_awake: lid_awake(),
++        lid_awake: caller.is_none().then(lid_awake).flatten(),
          games: crate::session_status::games()
              .into_iter()
              .map(|g| ActiveGame {
@@ -206,7 +208,7 @@ index 040dd74..256a0de 100644
      /// A two-minute window, as the web console arms it; `boundTo` limits it to one fingerprint.
      func arm(boundTo fingerprint: String?, access: Access) async throws -> NativePairStatus {
 diff --git a/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift b/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift
-index 02eb4db..a49e3af 100644
+index 02eb4db..ac77cc8 100644
 --- a/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift
 +++ b/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift
 @@ -41,6 +41,7 @@ public final class HostStore {
@@ -217,7 +219,7 @@ index 02eb4db..a49e3af 100644
      }
  
      let context: HostContext
-@@ -55,6 +56,8 @@ public final class HostStore {
+@@ -55,12 +56,18 @@ public final class HostStore {
      var update: UpdateStatus?
      var grants = Grants.all
      var login = LoginItem.State.off
@@ -226,15 +228,27 @@ index 02eb4db..a49e3af 100644
      var inApplications = true
      var confirm: Confirm?
      var error: String?
-@@ -124,6 +127,7 @@ public final class HostStore {
+     var busy = false
+     var panelOpen = false {
+-        didSet { if panelOpen, !oldValue { error = nil; refreshNow() } }
++        didSet {
++            // A turn-on question never waits behind a closed panel for a stray Return.
++            if panelOpen != oldValue, confirm == .lidAwake { confirm = nil }
++            if panelOpen, !oldValue { error = nil; refreshNow() }
++        }
+     }
+ 
+     /// Called after every change the menu bar glyph may show.
+@@ -124,6 +131,8 @@ public final class HostStore {
  
      private func refreshDetails(_ api: HostAPI) async {
          runtime = try? await api.status()
-+        lid = LidAwake.of(try? await api.hostSettings(), live: runtime?.lidAwake, helperInstalled: LidAwake.helperPresent())
++        lid = LidAwake.next(lid, settings: try? await api.hostSettings(), live: runtime?.lidAwake,
++                            helperInstalled: LidAwake.helperPresent())
          apply(try? await api.pairing())
          pending = (try? await api.pending()) ?? []
          if updateCheckedAt.map({ Date.now.timeIntervalSince($0) > 600 }) ?? true {
-@@ -244,6 +248,19 @@ public final class HostStore {
+@@ -244,6 +253,19 @@ public final class HostStore {
          }
      }
  
@@ -256,10 +270,10 @@ index 02eb4db..a49e3af 100644
          guard context.hostExecutable != nil, !context.launchedByLoginAgent, let api,
 diff --git a/packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwake.swift b/packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwake.swift
 new file mode 100644
-index 0000000..db7dc84
+index 0000000..874c4ab
 --- /dev/null
 +++ b/packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwake.swift
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,99 @@
 +// deckwire: the panel's lid-closed switch. It reads and writes the host setting `lid_awake`
 +// through the same API as the web console, and shows the lid-awake helper's live state from
 +// `/status`.
@@ -306,6 +320,20 @@ index 0000000..db7dc84
 +    /// The host's live state; nil from a host that does not report it.
 +    var live: RuntimeStatus.LidAwake?
 +
++    /// After a refresh: a failed settings read keeps the last known switch, so a timeout never
++    /// takes away the way to turn it off.
++    static func next(_ old: LidAwake?, settings: HostSettings?, live: RuntimeStatus.LidAwake?,
++                     helperInstalled: Bool) -> LidAwake?
++    {
++        guard settings != nil else {
++            guard var kept = old else { return nil }
++            kept.live = live
++            kept.helperInstalled = helperInstalled
++            return kept
++        }
++        return of(settings, live: live, helperInstalled: helperInstalled)
++    }
++
 +    /// Nil when the host has no such setting: the panel shows no switch.
 +    static func of(_ settings: HostSettings?, live: RuntimeStatus.LidAwake?, helperInstalled: Bool) -> LidAwake? {
 +        guard let row = settings?.settings.first(where: { $0.id == settingId }) else { return nil }
@@ -328,9 +356,10 @@ index 0000000..db7dc84
 +
 +    private var stateLine: String? {
 +        guard helperInstalled else { return String(localized: L10n.trayMacLidAwakeNoHelper) }
-+        guard on else { return nil }
-+        let reason = live?.reason ?? ""
-+        switch live?.state {
++        // An unread state says nothing rather than something wrong.
++        guard on, let live else { return nil }
++        let reason = live.reason ?? ""
++        switch live.state {
 +        case "on": return String(localized: L10n.trayMacLidAwakeActive)
 +        case "stopping": return L10n.trayMacLidAwakeStopping(reason: reason)
 +        case "refused": return L10n.trayMacLidAwakeRefused(reason: reason)
@@ -425,10 +454,10 @@ index 4f15f58..3cf7898 100644
          }
          return s
 diff --git a/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift b/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift
-index 4689a5c..1470604 100644
+index 4689a5c..6d0db45 100644
 --- a/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift
 +++ b/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift
-@@ -264,4 +264,59 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+@@ -264,4 +264,85 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
          let strings = try #require(NSDictionary(contentsOfFile: table) as? [String: String])
          #expect(strings["tray_mac_quit"] == "Punktfunk Host beenden")
      }
@@ -476,7 +505,7 @@ index 4689a5c..1470604 100644
 +        #expect(lines(on: false, helper: false) == [noHelper])
 +        #expect(lines(helper: false, "no-helper") == [noHelper])
 +        #expect(lines(on: false) == [])
-+        #expect(lines() == [String(localized: L10n.trayMacLidAwakeWaiting)])
++        #expect(lines() == [], "an unread state shows no line")
 +        #expect(lines("off") == [String(localized: L10n.trayMacLidAwakeWaiting)])
 +        #expect(lines("on") == [String(localized: L10n.trayMacLidAwakeActive)])
 +        #expect(lines("refused", "battery 4% floor 5%") == [L10n.trayMacLidAwakeRefused(reason: "battery 4% floor 5%")])
@@ -486,5 +515,31 @@ index 4689a5c..1470604 100644
 +        #expect(lines("no-helper", "helper not running") == [String(localized: L10n.trayMacLidAwakeNotRunning)])
 +        #expect(LidAwake(on: true, locked: true, helperInstalled: true).lines.first == String(localized: L10n.trayMacLidAwakeEnv))
 +        #expect(noHelper.contains("isn't installed"))
++    }
++
++    /// A failed settings read keeps the switch; a good one replaces it; no host setting, no switch.
++    @Test func lidAwakeSurvivesAFailedRead() {
++        let known = LidAwake(on: true, helperInstalled: true, live: .init(setting: true, state: "on"))
++        let kept = LidAwake.next(known, settings: nil, live: nil, helperInstalled: true)
++        #expect(kept?.on == true && kept?.canToggle == true, "the off control stays")
++        #expect(kept?.lines == [], "and claims no state it could not read")
++        let off = HostSettings(settings: [SettingRow(id: "lid_awake", flag: false, source: "store")])
++        #expect(LidAwake.next(known, settings: off, live: nil, helperInstalled: true)?.on == false)
++        #expect(LidAwake.next(nil, settings: nil, live: nil, helperInstalled: true) == nil)
++        #expect(LidAwake.next(known, settings: HostSettings(settings: []), live: nil, helperInstalled: true) == nil)
++    }
++
++    /// Closing or opening the panel drops a pending turn-on question; other questions stay.
++    @MainActor @Test func lidConfirmClearsWithThePanel() {
++        let store = Preview.store("lid-confirm")
++        #expect(store.confirm == .lidAwake)
++        store.panelOpen = true
++        #expect(store.confirm == nil)
++        store.confirm = .lidAwake
++        store.panelOpen = false
++        #expect(store.confirm == nil)
++        store.confirm = .release
++        store.panelOpen = true
++        #expect(store.confirm == .release)
 +    }
  }
