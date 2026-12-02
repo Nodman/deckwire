@@ -71,7 +71,7 @@ Needs the patched host with patch 20 (`mac-host/`); an older host shows "not ava
   The address is the one the Mac leased on the cable. Code: `py_modules/sdcd/macstatus.py`.
 - **When:** only while the Mac holds the lease. Panel open: at most every 2 s. Panel closed:
   every 10 s. Timeout 1 s. Cable off or no lease: no request.
-- **Toasts, once per crossing:** Mac battery at 25% and 15% while on battery (again after 5
+- **Toasts, once per crossing:** Mac battery at 30% and 10% while on battery (again after 5
   points up, or after plugging in); "The Mac is hot and may slow down" (again after the heat is
   back to normal); lid-closed play refused or stopping, with the reason; "The Mac went silent
   after: …" when the Mac stops answering right after a stop.
@@ -736,7 +736,7 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
     values change with load (start the game). ___
 26. Quit the host on the Mac: within 10 s the section says "Mac status: not available …", with
     no toast. Start it again: the values return. ___
-27. Mac on battery, panel closed, below 25%: one "Mac battery …" toast, not repeated. ___
+27. Mac on battery, panel closed, below 30%: one "Mac battery …" toast, not repeated. ___
 
 ## Device test checklist
 

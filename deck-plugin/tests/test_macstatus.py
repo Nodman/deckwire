@@ -146,10 +146,10 @@ def test_fetch_with_nobody_listening():
 def test_battery_toasts_once_per_crossing_with_hysteresis():
     a = ms.Alerts()
     seen = [(pct, a.update(status(pct=pct, on_ac=False))) for pct in
-            (30, 25, 24, 16, 15, 14, 18, 19, 20, 15, 24, 31, 25)]
+            (35, 30, 29, 11, 10, 9, 13, 14, 15, 10, 29, 36, 30)]
     toasted = [pct for pct, out in seen if out]
-    assert toasted == [25, 15, 15, 25]
-    assert seen[1][1] == ["Mac battery 25%, on battery. Plug the Mac in soon."]
+    assert toasted == [30, 10, 10, 30]
+    assert seen[1][1] == ["Mac battery 30%, on battery. Plug the Mac in soon."]
 
 
 def test_battery_quiet_on_power_and_rearmed_by_it():

@@ -17,7 +17,7 @@ MAX_BODY = 64 * 1024
 PANEL_EVERY = 2.0  # at most one fetch per this many seconds while the panel is open
 WATCH_EVERY = 10.0  # with the panel closed
 
-BATTERY_LOW = (25, 15)  # percent, while on battery: one toast per crossing
+BATTERY_LOW = (30, 10)  # percent, while on battery: one toast per crossing
 BATTERY_REARM = 5  # points above a threshold before it can toast again
 THERMAL = ("nominal", "fair", "serious", "critical")
 HOT = ("serious", "critical")
