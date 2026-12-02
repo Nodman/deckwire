@@ -127,15 +127,13 @@ The lid-sleep fix of the helper has never run on the device in its present form.
 the owner at the Mac:
 
 1. No stream running. AlDente Pro **not** running (see "Why AlDente matters" below). Power plugged in.
-2. Export the newest reviewed helper commit to its own folder (do not install from the worktree
-   while an agent may edit it) and install it:
+2. Install the newest reviewed helper. It is already exported (a `git archive` of commit
+   344a7e7, never install from the worktree while an agent may edit it):
    ```
-   D=~/deckwire-phase0/lidawake-cbf67cc; mkdir -p "$D"
-   cd ~/repos/deckwire-lidawake && git archive cbf67cc mac-host/lidawake | tar -x -C "$D" --strip-components=2
-   cd "$D" && sudo ./install.sh        # the owner types the password and "yes"
+   cd ~/deckwire-phase0/lidawake-344a7e7 && sudo ./install.sh   # the owner types the password and "yes"
    ```
-   (`~/deckwire-phase0/lidawake-e84c26b` is already exported and also fine for this test; cbf67cc
-   is e84c26b plus the re-hold fix. The owner runs `sudo`; the session cannot.)
+   The printed source sha256 must start with `65180fcd`. The owner runs `sudo`; the session
+   cannot.
 3. Start a stream with the lid **open**. Close the lid. End the stream on the Deck. Wait one
    minute without touching the Mac. Open the lid.
 4. Expected: the Mac sleeps 5 to 10 s after the stream ends. Check:
@@ -146,8 +144,10 @@ the owner at the Mac:
    - `pmset -g log | grep -E " Sleep  | Wake  "` must show a Sleep entry right after, and it must
      **not** say `Software Sleep pid=<AlDente helper>`.
 5. Repeat on battery (unplug first). Both must pass.
-6. If `pmset sleepnow` is accepted but the Mac does not sleep: that is the reviewer's last open
-   item (below). Then the helper needs another way to request sleep (IOPMSleepSystem) or a retry.
+6. If `pmset sleepnow` is accepted but the Mac does not sleep: 344a7e7 checks once after 30 s,
+   logs `sleepnow accepted but the Mac did not sleep; requesting once more`, asks again, and
+   logs a final fault. If the log shows that, the helper needs another way to request sleep
+   (IOPMSleepSystem).
 
 ### What happened on 2 December, evening (all device level unless said)
 
@@ -207,7 +207,8 @@ was reviewed by the independent agent `lidawake-review`:
 | 239847b | Start path arms the check only if `SleepDisabled` was 1 (15 s delay); unreadable lid is a fault; README risks | fixed; 2 small silent paths (A, B) |
 | cbb8bcd | A: a real power-on ends the start rule. B: `sleepnow` with no exit code is a fault unless the clocks show the Mac slept | fixed |
 | e84c26b | **New rule:** sample desk mode at power on (`lid closed || !causesSleep`); at release sleep if lid closed and not desk mode; the live flag is ignored | 1 must-fix (re-hold) |
-| cbf67cc | A re-hold while a lid check is pending keeps that check's value; `desk` cleared at the top of `offDone`; `startWasOn` cleared before `set(true)`; start-path AC skip is a fault | all confirmed fixed |
+| cbf67cc | A re-hold while a lid check is pending keeps that check's value; `desk` cleared at the top of `offDone`; `startWasOn` cleared before `set(true)`; start-path AC skip is a fault | all confirmed fixed; 1 open item |
+| 344a7e7 | Follow-up 30 s after an accepted `sleepnow`: if still awake with the lid closed, fault and one more request, then a final fault; at most 2 requests | correct, nothing missing |
 
 **Why the rule changed in e84c26b (device measurements, MacBook Pro M4 Pro, macOS 27.2):**
 239847b was installed and tested on AC: the helper logged `lid closed, no sleep request:
@@ -220,15 +221,9 @@ causesSleep=false held=false readback=0` and the Mac stayed awake, with no exter
 - on AC, lid open, stream running (host's virtual display present, `SleepDisabled` 1): Yes.
 So the flag is trusted only while the lid is open; hence the sample at power on.
 
-**State of cbf67cc:** unit 111, e2e 59, release 3, all with a fake `pmset` and a fake lid.
-Reviewer's verdict: supervised device test yes; unattended use yes **after** the device runs on
-AC and on battery pass and after one small item:
-- **Open item:** `pmset sleepnow` returns 0 but macOS does not sleep. Nothing is logged, and the
-  README's residual list wrongly says this is logged as a fault. Reviewer's proposal: one check
-  about 30 s after a successful request; if the lid is still closed, no hold is active and
-  monotonic minus `CLOCK_UPTIME_RAW` grew by less than 1 s, log a fault. The lead's lean: also
-  request sleep once more at that check. **Not sent to the agent yet**: decide after the device
-  test shows whether `sleepnow` works at all.
+**State of 344a7e7 (head of `lid-awake`):** unit 113, e2e 64, release 3, all with a fake
+`pmset`, a fake lid and a faked sleep clock. Reviewer's verdict: supervised device test yes;
+unattended use yes **after** the device runs on AC and on battery pass; nothing else missing.
 - **Known costs, written in the helper README:** a desk user (external display, AC) who closes
   the lid during a stream gets a sleep at stream end; after a helper restart mid-stream a re-hold
   within 15 s counts as "not desk mode"; a helper crash on AC with the lid closed and no re-hold
@@ -265,7 +260,7 @@ safe**. After playing with the lid closed, open the lid once, or keep AlDente ru
 |---|---|---|---|---|
 | `main` | `~/repos/deckwire` | f6342fe | ledger with the evening's results | |
 | `patch-21` | `~/repos/deckwire-patch21` | 2e64a90 | patches 20 and 21 | device |
-| `lid-awake` | `~/repos/deckwire-lidawake` | cbf67cc | helper with the lid-sleep fix | unit; b985e04 and 239847b ran on the device |
+| `lid-awake` | `~/repos/deckwire-lidawake` | 344a7e7 | helper with the lid-sleep fix | unit; b985e04 and 239847b ran on the device |
 | `mac-status` | `~/repos/deckwire-macstatus` | 071a7ea | plugin 0.4.0, 0.5.0, 0.5.1 | 0.5.0 device; 0.5.1 unit |
 
 Merge order when the device tests pass: `patch-21`, `lid-awake`, `mac-status` into `main`, push,
