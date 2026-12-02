@@ -95,9 +95,10 @@ Top of the panel, above the cable switch, so one look after ⋯ gives the Mac's 
 - Rates come from `/sys/class/net/<cable>/statistics/{rx,tx}_bytes`, read on each panel poll
   only (every 2 s, panel open). The full scale is the USB signalling rate (10 Gbit/s): a 600 Mbit/s
   stream fills about 6% of the bar.
-- No animation, no timers besides the 2 s poll. Colours use Steam's CSS variables
-  (`--gpColor-Green` and others) with fixed fallbacks; the variable names are not checked against
-  the Deck's Steam yet.
+- No animation, no timers besides the 2 s poll. Colours are written as `var(--gpColor-…, fallback)`.
+  The Deck's Steam build (2 December 2026) defines none of these variables in its CSS, so the
+  fixed fallbacks are what shows. Steam draws its own battery icon in JS; its colours per state are
+  not checked yet, so the battery colours above are this plugin's choice.
 - Render it outside Steam: `node tests/ui/harness/render.mjs out.html` (six states), then open
   the file or screenshot it with a headless browser.
 
