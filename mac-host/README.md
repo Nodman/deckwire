@@ -51,7 +51,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 | 18 | `feat(inject/macos): log a mouse button edge the planner swallows` | *Diagnosis only.* The CGEvent planner drops a press for a button it believes held and a release for one it believes free (`cgevent_plan.rs`, `button`). Each now logs one debug line, `mouse button edge swallowed`, with button, edge and reason; only button edges reach it, never a move. Turn on with `RUST_LOG=info,pf_encode=debug,pf_inject=debug` in `host.env`. No behaviour change. Drop it if no click is missed in a week (`docs/research-notes/improvements.md`, section 7) |
 | 19 | `feat(host): start the first session on a proven jumbo path big` | The jumbo verdict lived only in memory, earned by a streaming session's watch, so the first session after a host start (or after 6 h) ran at the 1408 shard for its whole life (PyroWave cannot re-key). Now a path with no verdict, toward a jumbo adapter, waits before `Welcome` for this connection's own MTU discovery and starts big only when the acked MTU reaches the full jumbo goal. The wait ends at the goal, after 200 ms without growth, or at 1 s; on the Deck cable discovery took about 40 ms. A remembered verdict still needs its live re-proof, as before. A session toward a jumbo adapter that starts small logs `wire MTU: session starts at the standard shard although the adapter toward this client is jumbo` with `why` |
 | 20 | `feat(host): serve a read-only Mac status on the deckwire cable` | macOS only. `GET /deckwire/v1/status` on port 47970 (`PUNKTFUNK_DECKWIRE_STATUS_PORT`, 0 = off) answers one JSON object for the Deck's panel: battery, CPU and GPU load, thermal state, chip and battery temperature, lid, live sessions, host version, patch count. Only a connection with both ends on the cable /30 is answered; anything else is closed. A sampler thread at background QoS refreshes it every 5 s (about 3 ms CPU a tick). Chip and battery temperature use the private `IOHIDEventSystemClient`, in one module that is easy to drop. See [Mac status endpoint](#mac-status-endpoint-patch-20) |
-| 21 | `feat(host): keep a streaming Mac awake with the lid closed` | macOS only. With `PUNKTFUNK_LID_AWAKE` on (default off; also a console toggle, read at each session start), the first native session holds the deckwire lid-awake helper's socket and the last one closes it: its own refcount, connect and pings on a thread. A host Sleep action drops the hold first. The status endpoint's `lid_awake` now reports the setting, the state (`off`, `on`, `refused`, `stopping`, `no-helper`) and the helper's reason; `patches` is 21. GameStream sessions do not hold. See [Lid-closed play](#lid-closed-play-patch-21) |
+| 21 | `feat(host): keep a streaming Mac awake with the lid closed` | macOS only. With `PUNKTFUNK_LID_AWAKE` on (default off; also a console toggle; on applies next session, off within 10 s), the first native session holds the deckwire lid-awake helper's socket and the last one closes it: its own refcount, connect and pings on a thread. A host Sleep action drops the hold first and waits up to 3 s for `SleepDisabled` to clear. When every holding session is stopping, the hold ends (a wedged stream thread cannot keep it). The status endpoint's `lid_awake` now reports the setting, the state (`off`, `on`, `refused`, `stopping`, `no-helper`) and the helper's reason; `patches` is 21. GameStream sessions do not hold. See [Lid-closed play](#lid-closed-play-patch-21) |
 
 ## On the Mac: get the app, run it, stream
 
@@ -302,7 +302,7 @@ The host serves a small read-only status for the Deck's Decky panel. macOS only.
 - `GET http://10.77.90.2:47970/deckwire/v1/status`. From the Deck:
   `curl -s http://10.77.90.2:47970/deckwire/v1/status`.
 - Only over the cable: both ends must be on 10.77.90.0/30. Any other connection is closed with
-  no answer. Only `GET` of this one path; no other routes.
+  no answer. Only `GET` of this one path; no other routes. A request must arrive within 2 s.
 - Port: `PUNKTFUNK_DECKWIRE_STATUS_PORT` in `host.env`; `0` turns it off.
 - The answer (contract `v: 1`; any value is `null` when its source fails):
 
@@ -329,8 +329,8 @@ Keeps the MacBook awake with the lid closed while the Deck streams. **Not verifi
 - Needs the root helper `deckwire-lidawake`: `mac-host/lidawake/` and its README (install with
   `sudo ./install.sh`, which shows the warning). Without the helper nothing changes.
 - Turn it on: web console → Settings → System → **Stay awake with the lid closed while
-  streaming**, or `PUNKTFUNK_LID_AWAKE=1` in `host.env`. Default off. Read at each session
-  start: no restart, it applies to the next session.
+  streaming**, or `PUNKTFUNK_LID_AWAKE=1` in `host.env`. Default off. No restart: turning it
+  on applies to the next session, turning it off drops the hold within 10 s.
 - What the host does: the first live session connects to `/var/run/deckwire/lidawake.sock` and
   sends `hold`, then `ping` every 10 s. The last session leaving closes the socket. Native
   sessions only; GameStream (Moonlight) sessions do not hold.
@@ -339,13 +339,20 @@ Keeps the MacBook awake with the lid closed while the Deck streams. **Not verifi
     closes the socket at once; a hung host stops pinging and the helper lets go after 30 s.
   - The helper stops at 5% battery or a serious thermal state (`stopping`, 20 s grace, then off).
     After that, no new hold until every session has ended.
-  - A host Sleep action drops the hold first, so Sleep still works.
+  - A host Sleep action drops the hold first and waits up to 3 s for `SleepDisabled` to clear,
+    so Sleep still works.
+  - Each session's share follows its stop flag: when every holding session is stopping, the
+    hold ends. A stream thread that hangs after stop cannot keep the Mac awake.
   - The socket is close-on-exec: the plugin runner and the console do not inherit it.
 - Status: `lid_awake` in the status endpoint, e.g.
   `{"setting":true,"state":"on","reason":null}`. States: `off`, `on`, `refused`, `stopping`,
   `no-helper` (helper not installed or not running). `reason` is the helper's text, e.g.
-  `battery 5% floor 5%`.
+  `battery 5% floor 5%`, `setting off`, `session stopping`, `host power action`.
 - Log: one line per state change, `lid-awake: state state=on`.
+- Tests: unit tests against a fake helper, and one ignored test against the helper's own test
+  build (fake `pmset`, no root): `LIDAWAKE_HELPER_BIN=<test build>
+  LIDAWAKE_FAKE_PMSET=mac-host/lidawake/tests/fake-pmset.sh cargo test -p punktfunk-host --bin
+  punktfunk-host matches_the_real_helper -- --ignored`.
 - Check on the Mac: during a stream `pmset -g | grep SleepDisabled` → 1; after it → 0.
 
 ### 8. What to look for in the host log, in order

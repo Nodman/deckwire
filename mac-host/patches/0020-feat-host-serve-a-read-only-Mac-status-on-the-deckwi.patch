@@ -21,8 +21,8 @@ heat, lid. The host now serves it, on macOS only.
 ---
  crates/host/punktfunk-host/src/host.rs        |   2 +
  crates/host/punktfunk-host/src/hostsys.rs     |   2 +
- .../src/hostsys/deckwire_status.rs            | 886 ++++++++++++++++++
- 3 files changed, 890 insertions(+)
+ .../src/hostsys/deckwire_status.rs            | 951 ++++++++++++++++++
+ 3 files changed, 955 insertions(+)
  create mode 100644 crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
 
 diff --git a/crates/host/punktfunk-host/src/host.rs b/crates/host/punktfunk-host/src/host.rs
@@ -53,10 +53,10 @@ index b4d51a3..b0bbea9 100644
  pub(crate) mod discovery;
 diff --git a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
 new file mode 100644
-index 0000000..fc49272
+index 0000000..db896b9
 --- /dev/null
 +++ b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
-@@ -0,0 +1,886 @@
+@@ -0,0 +1,951 @@
 +//! deckwire: a read-only status of this Mac for the Steam Deck's panel, served only on the
 +//! deckwire cable. `GET /deckwire/v1/status` on port 47970 (`PUNKTFUNK_DECKWIRE_STATUS_PORT`,
 +//! 0 = off). A sampler thread at background QoS refreshes a cached snapshot every 5 s; the
@@ -217,17 +217,39 @@ index 0000000..fc49272
 +        }
 +        let _ = s.set_read_timeout(Some(IO_TIMEOUT));
 +        let _ = s.set_write_timeout(Some(IO_TIMEOUT));
-+        let head = read_head(&mut s);
++        let head = read_head(&mut s, IO_TIMEOUT);
 +        let body = Arc::clone(&snapshot.lock().unwrap_or_else(|e| e.into_inner()));
 +        let _ = s.write_all(&respond(&head, &body));
 +    }
 +}
 +
-+/// The request up to its blank line, at most [`MAX_REQUEST`] bytes.
-+fn read_head(s: &mut impl Read) -> Vec<u8> {
++/// A stream [`read_head`] can bound in time.
++trait Timed: Read {
++    fn read_timeout(&self, d: Duration);
++}
++
++impl Timed for std::net::TcpStream {
++    fn read_timeout(&self, d: Duration) {
++        let _ = self.set_read_timeout(Some(d));
++    }
++}
++
++impl Timed for &[u8] {
++    fn read_timeout(&self, _: Duration) {}
++}
++
++/// The request up to its blank line, at most [`MAX_REQUEST`] bytes and `total` time: a slow
++/// peer cannot hold the one serving thread.
++fn read_head(s: &mut impl Timed, total: Duration) -> Vec<u8> {
++    let deadline = std::time::Instant::now() + total;
 +    let mut head = Vec::new();
 +    let mut buf = [0u8; 256];
 +    while head.len() < MAX_REQUEST && !head.windows(4).any(|w| w == b"\r\n\r\n") {
++        let left = deadline.saturating_duration_since(std::time::Instant::now());
++        if left.is_zero() {
++            break;
++        }
++        s.read_timeout(left);
 +        match s.read(&mut buf) {
 +            Ok(0) | Err(_) => break,
 +            Ok(n) => head.extend_from_slice(&buf[..n.min(MAX_REQUEST - head.len())]),
@@ -824,8 +846,11 @@ index 0000000..fc49272
 +    #[test]
 +    fn a_long_request_is_cut() {
 +        let long = vec![b'a'; 5000];
-+        assert_eq!(read_head(&mut &long[..]).len(), MAX_REQUEST);
-+        assert_eq!(read_head(&mut &b"GET / HTTP/1.1\r\n\r\nrest"[..]).len(), 22);
++        assert_eq!(read_head(&mut &long[..], IO_TIMEOUT).len(), MAX_REQUEST);
++        assert_eq!(
++            read_head(&mut &b"GET / HTTP/1.1\r\n\r\nrest"[..], IO_TIMEOUT).len(),
++            22
++        );
 +    }
 +
 +    /// Missing keys fail soft; only the internal battery counts.
@@ -923,6 +948,46 @@ index 0000000..fc49272
 +            "",
 +            "loopback is not the cable: closed unanswered"
 +        );
++    }
++
++    /// A peer that trickles a byte at a time is cut off at the 2 s total, and the next one is
++    /// served.
++    #[test]
++    fn a_slow_client_cannot_hold_the_server() {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
++        let port = listener.local_addr().unwrap().port();
++        let snap: Snapshot = Arc::new(Mutex::new("{\"v\":1}".into()));
++        std::thread::spawn(move || serve(listener, snap, |_, _| true));
++        let mut slow = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
++        let t0 = std::time::Instant::now();
++        let mut trickle = slow.try_clone().unwrap();
++        std::thread::spawn(move || {
++            for b in b"GET /deckwire/v1/status HTTP/1.1\r\n"
++                .iter()
++                .cycle()
++                .take(40)
++            {
++                if trickle.write_all(&[*b]).is_err() {
++                    return;
++                }
++                std::thread::sleep(Duration::from_millis(200));
++            }
++        });
++        slow.set_read_timeout(Some(Duration::from_secs(6))).unwrap();
++        let mut out = String::new();
++        let _ = slow.read_to_string(&mut out);
++        let took = t0.elapsed();
++        assert!(took < Duration::from_secs(3), "{took:?}");
++        assert!(
++            !out.starts_with("HTTP/1.1 200"),
++            "an unfinished request is not answered 200"
++        );
++        let mut next = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
++        next.write_all(b"GET /deckwire/v1/status HTTP/1.1\r\n\r\n")
++            .unwrap();
++        let mut out = String::new();
++        next.read_to_string(&mut out).unwrap();
++        assert!(out.starts_with("HTTP/1.1 200 OK"));
 +    }
 +
 +    /// Run on a Mac: `cargo test -p punktfunk-host --bin punktfunk-host deckwire_status -- --ignored --nocapture`.

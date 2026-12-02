@@ -7,36 +7,38 @@ Subject: [PATCH 21/21] feat(host): keep a streaming Mac awake with the lid
 deckwire's lid-awake helper keeps the Mac awake with the lid closed
 while a client holds its socket. The host now holds it for streams.
 
-- Setting PUNKTFUNK_LID_AWAKE, default off, macOS only. A console
-  toggle with the safety warning as its hint. Read at each session
-  start, so a change applies to the next session.
-- With it on, the first native session connects and holds; the last
-  one leaving closes the socket. Its own refcount, not the shared
-  sleep inhibit. Connect and pings run on a thread.
-- Protocol: hold, then ping every 10 s. A refusal is retried with
-  hold. After off on a held connection, no new hold this session.
-  After EOF without off, reconnect after 5 s.
-- A host Sleep action drops the hold first: disablesleep refuses
-  even a deliberate Sleep.
-- The deckwire status reports lid_awake: the setting, the state (off,
-  on, refused, stopping, no-helper) and the helper's reason.
-- One INFO line per state change.
+- PUNKTFUNK_LID_AWAKE, default off, macOS only; a console toggle with
+  the safety warning. On applies to the next session, off within one
+  ping.
+- The first native session holds, the last one closes the socket.
+  Own refcount; connect and pings on a thread.
+- Each share carries its session's stop flag. When every holder is
+  stopping the hold ends, so a wedged stream thread cannot keep the
+  Mac awake.
+- Protocol: hold, then ping every 10 s. A refusal is retried. After
+  off on a held connection, no new hold this session. After EOF
+  without off, reconnect after 5 s.
+- A host Sleep drops the hold and waits up to 3 s for SleepDisabled
+  to clear.
+- The deckwire status reports the setting, state and reason. One INFO
+  line per state change. cargo test never reaches a real helper.
 ---
- crates/host/pf-host-config/src/registry.rs    |   4 +
- crates/host/punktfunk-host/src/hostsys.rs     |   2 +
- .../src/hostsys/deckwire_status.rs            |  13 +-
- .../punktfunk-host/src/hostsys/lid_awake.rs   | 634 ++++++++++++++++++
- .../src/hostsys/sleep_inhibit.rs              |   3 +
- .../src/telemetry/session_status.rs           |   5 +
- .../content/docs/(reference)/configuration.md |   1 +
- l10n/messages/web/en.json                     |   2 +
- l10n/rules.json                               |   1 +
- web/src/sections/HostSettings/copy.ts         |   4 +
- 10 files changed, 667 insertions(+), 2 deletions(-)
+ crates/host/pf-host-config/src/registry.rs    |    4 +
+ crates/host/punktfunk-host/src/hostsys.rs     |    2 +
+ .../src/hostsys/deckwire_status.rs            |   15 +-
+ .../punktfunk-host/src/hostsys/lid_awake.rs   | 1036 +++++++++++++++++
+ .../src/hostsys/sleep_inhibit.rs              |    3 +
+ .../host/punktfunk-host/src/mgmt/actions.rs   |    3 +-
+ .../src/telemetry/session_status.rs           |    7 +
+ .../content/docs/(reference)/configuration.md |    1 +
+ l10n/messages/web/en.json                     |    2 +
+ l10n/rules.json                               |    1 +
+ web/src/sections/HostSettings/copy.ts         |    4 +
+ 11 files changed, 1074 insertions(+), 4 deletions(-)
  create mode 100644 crates/host/punktfunk-host/src/hostsys/lid_awake.rs
 
 diff --git a/crates/host/pf-host-config/src/registry.rs b/crates/host/pf-host-config/src/registry.rs
-index 0a53aab..9ee7f2c 100644
+index 0a53aab..1bbefd0 100644
 --- a/crates/host/pf-host-config/src/registry.rs
 +++ b/crates/host/pf-host-config/src/registry.rs
 @@ -255,6 +255,7 @@ pub fn find(id: &str) -> Option<&'static Setting> {
@@ -51,7 +53,7 @@ index 0a53aab..9ee7f2c 100644
      row("update_check", "PUNKTFUNK_UPDATE_CHECK", Kind::Bool, D::Bool(true), System, Now, "Check for updates", "updating"),
      row("update_apply", "PUNKTFUNK_UPDATE_APPLY", Kind::Bool, D::Bool(true), System, Now, "Console updates", "updating").advanced(),
      row("tray_autostart", "PUNKTFUNK_TRAY_AUTOSTART", Kind::Bool, D::Bool(true), System, Now, "Tray autostart", "configuration").only(LINUX_WINDOWS),
-+    // deckwire: holds the lid-awake helper while a session streams. Read at each session start.
++    // deckwire: holds the lid-awake helper while a session streams. On: next session. Off: within 10 s.
 +    row("lid_awake", "PUNKTFUNK_LID_AWAKE", Kind::Bool, D::Bool(false), System, NextSession, "Lid-closed play", "configuration").only(MACOS),
  ];
  
@@ -78,7 +80,7 @@ index b0bbea9..f23d5f6 100644
  #[forbid(unsafe_code)]
  pub(crate) mod discovery;
 diff --git a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
-index fc49272..f7badbf 100644
+index db896b9..c8c7d4a 100644
 --- a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
 +++ b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
 @@ -22,7 +22,7 @@ const TICK: Duration = Duration::from_secs(5);
@@ -98,7 +100,7 @@ index fc49272..f7badbf 100644
              lid_awake: LidAwake {
                  setting: false,
                  state: "off",
-@@ -268,11 +267,21 @@ impl Sampler {
+@@ -290,11 +289,21 @@ impl Sampler {
              chip_c,
              battery_c,
              lid_closed: lid_closed(),
@@ -120,12 +122,21 @@ index fc49272..f7badbf 100644
  fn round1(v: f64) -> f64 {
      (v * 10.0).round() / 10.0
  }
+@@ -443,7 +452,7 @@ fn battery_from(ps: &PowerSource) -> Option<Battery> {
+ }
+ 
+ /// A registry property of the first service of class `class`.
+-fn service_property(class: &std::ffi::CStr, key: &str) -> Option<CFRetained<CFType>> {
++pub(super) fn service_property(class: &std::ffi::CStr, key: &str) -> Option<CFRetained<CFType>> {
+     use objc2_io_kit::{kIOMainPortDefault, IOObjectRelease, IORegistryEntryCreateCFProperty};
+     let matching = matching(class)?;
+     // SAFETY: `kIOMainPortDefault` is IOKit's constant default port; the call consumes the
 diff --git a/crates/host/punktfunk-host/src/hostsys/lid_awake.rs b/crates/host/punktfunk-host/src/hostsys/lid_awake.rs
 new file mode 100644
-index 0000000..f0f06c4
+index 0000000..3fcb623
 --- /dev/null
 +++ b/crates/host/punktfunk-host/src/hostsys/lid_awake.rs
-@@ -0,0 +1,634 @@
+@@ -0,0 +1,1036 @@
 +//! deckwire: lid-closed play. With `PUNKTFUNK_LID_AWAKE` on, the first live session holds the
 +//! deckwire lid-awake helper's socket and the last one leaving closes it; while held, the
 +//! helper keeps the Mac awake with the lid closed. Its own refcount, not the shared
@@ -135,10 +146,14 @@ index 0000000..f0f06c4
 +//! Protocol (the helper's README): send `hold`, then `ping` every 10 s; read state lines
 +//! `on`, `refused <r> …`, `stopping <r> <secs> …`, `off <r> …`. After `off` on a held
 +//! connection, no new hold this session. After EOF without `off`, reconnect after 5 s.
++//!
++//! Before each send the hold ends when the setting is off or every holding session is
++//! stopping, so a wedged stream thread that never drops its share cannot keep the Mac awake.
 +
 +use std::io::{BufRead, BufReader, ErrorKind, Write};
 +use std::os::unix::net::UnixStream;
 +use std::path::PathBuf;
++use std::sync::atomic::{AtomicBool, Ordering};
 +use std::sync::{Arc, Condvar, Mutex, OnceLock};
 +use std::time::{Duration, Instant};
 +
@@ -146,70 +161,156 @@ index 0000000..f0f06c4
 +const ENV: &str = "PUNKTFUNK_LID_AWAKE";
 +const PING: Duration = Duration::from_secs(10);
 +const RETRY: Duration = Duration::from_secs(5);
++/// A session stopping longer than this still holding a share has a wedged stream thread
++/// (`STREAM_STOP_GRACE` in `native.rs`).
++const STALE: Duration = Duration::from_secs(90);
++/// How long a host Sleep waits for the helper to clear `SleepDisabled`.
++const SLEEP_CLEAR_WAIT: Duration = Duration::from_secs(3);
 +
 +/// One share of the hold; a session keeps it for its life. Free when the setting was off.
 +pub struct LidHold {
 +    holder: Option<&'static Holder>,
++    id: u64,
 +}
 +
-+/// Take a share for a session starting now. The setting is read here, so a change applies at
-+/// the next session.
-+pub fn hold() -> LidHold {
-+    holder().hold(pf_host_config::row_bool(ENV))
++/// Take a share for a session starting now; `stop` is that session's stop flag. The setting
++/// is read here and before every ping: turning it on applies at the next session, turning it
++/// off within one ping period.
++pub fn hold(stop: Arc<AtomicBool>) -> LidHold {
++    #[cfg(test)]
++    if let Some(h) = tests::TEST_HOLDER.with(std::cell::Cell::get) {
++        return h.hold(stop);
++    }
++    // `cargo test` must never reach a real helper.
++    if cfg!(test) {
++        return LidHold::free();
++    }
++    holder().hold(stop)
 +}
 +
-+/// Drop the helper connection now, before a deliberate Sleep: `disablesleep` refuses it. No
-+/// new hold until every session has ended.
++/// Drop the helper connection before a deliberate Sleep, which `disablesleep` refuses, and
++/// wait up to [`SLEEP_CLEAR_WAIT`] for the helper to clear it. Blocking. No new hold until
++/// every holding session has stopped.
 +pub fn release_now() {
-+    holder().release_now();
++    if holder().release_now() {
++        let cleared = wait_until_clear(sleep_disabled, SLEEP_CLEAR_WAIT, Duration::from_millis(50));
++        if !cleared {
++            tracing::warn!("lid-awake: SleepDisabled not seen clear before the Sleep");
++        }
++    }
 +}
 +
 +/// For the status endpoint: the setting, the state word, and the helper's reason.
 +pub fn status() -> (bool, &'static str, Option<String>) {
 +    let (state, reason) = holder().state();
-+    (pf_host_config::row_bool(ENV), state, reason)
++    (setting(), state, reason)
++}
++
++fn setting() -> bool {
++    pf_host_config::row_bool(ENV)
 +}
 +
 +fn holder() -> &'static Holder {
 +    static HOLDER: OnceLock<Holder> = OnceLock::new();
-+    HOLDER.get_or_init(|| Holder::new(SOCKET.into(), PING, RETRY))
++    HOLDER.get_or_init(|| Holder::new(SOCKET.into(), PING, RETRY, Box::new(setting)))
++}
++
++/// IOPMrootDomain's `SleepDisabled`, which `pmset disablesleep` sets.
++fn sleep_disabled() -> Option<bool> {
++    let v = super::deckwire_status::service_property(c"IOPMrootDomain", "SleepDisabled")?;
++    v.downcast_ref::<objc2_core_foundation::CFBoolean>()
++        .map(|b| b.as_bool())
++}
++
++/// Poll `read` until it says clear, for at most `cap`. `false` when still set at the end or
++/// unreadable.
++fn wait_until_clear(read: impl Fn() -> Option<bool>, cap: Duration, poll: Duration) -> bool {
++    let t0 = Instant::now();
++    loop {
++        match read() {
++            Some(false) => return true,
++            None => return false,
++            Some(true) if t0.elapsed() >= cap => return false,
++            Some(true) => std::thread::sleep(poll),
++        }
++    }
++}
++
++impl LidHold {
++    fn free() -> LidHold {
++        LidHold {
++            holder: None,
++            id: 0,
++        }
++    }
 +}
 +
 +impl Drop for LidHold {
 +    fn drop(&mut self) {
 +        if let Some(h) = self.holder {
-+            h.release();
++            h.release(self.id);
 +        }
 +    }
 +}
 +
-+/// The refcount, the live connection, and the last state the helper sent.
++/// The holding sessions, the live connection, and the last state the helper sent.
 +struct Holder {
 +    socket: PathBuf,
 +    ping: Duration,
 +    retry: Duration,
++    setting: Box<dyn Fn() -> bool + Send + Sync>,
 +    inner: Mutex<Inner>,
 +}
 +
++struct Life {
++    id: u64,
++    stop: Arc<AtomicBool>,
++    stopping_since: Option<Instant>,
++}
++
 +struct Inner {
-+    count: u32,
++    lives: Vec<Life>,
++    next_id: u64,
 +    worker: Option<Arc<Worker>>,
-+    /// Bumped per worker, so a stopped one cannot overwrite a newer one's state.
++    /// Bumped per worker, so an ended one cannot overwrite a newer one's state.
 +    generation: u64,
++    /// A host power action dropped the hold; no new one while a live session remains.
++    power_released: bool,
 +    state: &'static str,
 +    reason: Option<String>,
 +}
 +
++impl Inner {
++    /// Every holding session is stopping. Notes when each was first seen stopping.
++    fn all_stopping(&mut self) -> bool {
++        let now = Instant::now();
++        for l in &mut self.lives {
++            if l.stop.load(Ordering::Relaxed) {
++                l.stopping_since.get_or_insert(now);
++            }
++        }
++        !self.lives.is_empty() && self.lives.iter().all(|l| l.stopping_since.is_some())
++    }
++}
++
 +impl Holder {
-+    fn new(socket: PathBuf, ping: Duration, retry: Duration) -> Holder {
++    fn new(
++        socket: PathBuf,
++        ping: Duration,
++        retry: Duration,
++        setting: Box<dyn Fn() -> bool + Send + Sync>,
++    ) -> Holder {
 +        Holder {
 +            socket,
 +            ping,
 +            retry,
++            setting,
 +            inner: Mutex::new(Inner {
-+                count: 0,
++                lives: Vec::new(),
++                next_id: 0,
 +                worker: None,
 +                generation: 0,
++                power_released: false,
 +                state: "off",
 +                reason: None,
 +            }),
@@ -220,13 +321,24 @@ index 0000000..f0f06c4
 +        self.inner.lock().unwrap_or_else(|e| e.into_inner())
 +    }
 +
-+    fn hold(&'static self, setting: bool) -> LidHold {
-+        if !setting {
-+            return LidHold { holder: None };
++    fn hold(&'static self, stop: Arc<AtomicBool>) -> LidHold {
++        if !(self.setting)() {
++            return LidHold::free();
 +        }
 +        let mut inner = self.lock();
-+        inner.count += 1;
-+        if inner.count == 1 {
++        let others_stopping = inner.all_stopping();
++        warn_if_stale(&inner.lives);
++        if inner.power_released && (inner.lives.is_empty() || others_stopping) {
++            inner.power_released = false;
++        }
++        inner.next_id += 1;
++        let id = inner.next_id;
++        inner.lives.push(Life {
++            id,
++            stop,
++            stopping_since: None,
++        });
++        if inner.worker.is_none() && !inner.power_released {
 +            inner.generation += 1;
 +            let worker = Arc::new(Worker::default());
 +            inner.worker = Some(Arc::clone(&worker));
@@ -239,13 +351,17 @@ index 0000000..f0f06c4
 +                tracing::warn!(error = %e, "lid-awake: thread did not start");
 +            }
 +        }
-+        LidHold { holder: Some(self) }
++        LidHold {
++            holder: Some(self),
++            id,
++        }
 +    }
 +
-+    fn release(&self) {
++    fn release(&self, id: u64) {
 +        let mut inner = self.lock();
-+        inner.count = inner.count.saturating_sub(1);
-+        if inner.count == 0 {
++        inner.lives.retain(|l| l.id != id);
++        if inner.lives.is_empty() {
++            inner.power_released = false;
 +            let worker = inner.worker.take();
 +            self.set_locked(&mut inner, "off", None);
 +            drop(inner);
@@ -255,25 +371,30 @@ index 0000000..f0f06c4
 +        }
 +    }
 +
-+    fn release_now(&self) {
++    /// `true` when it closed a live connection.
++    fn release_now(&self) -> bool {
 +        let mut inner = self.lock();
++        inner.power_released = !inner.lives.is_empty();
 +        let worker = inner.worker.take();
 +        if worker.is_some() {
 +            self.set_locked(&mut inner, "off", Some("host power action".into()));
 +        }
 +        drop(inner);
-+        if let Some(w) = worker {
-+            w.stop();
-+        }
++        worker.map(|w| w.stop()).is_some()
 +    }
 +
 +    /// The state the status shows: `off` while no session holds.
 +    fn state(&self) -> (&'static str, Option<String>) {
 +        let inner = self.lock();
-+        if inner.count == 0 {
++        if inner.lives.is_empty() {
 +            return ("off", None);
 +        }
 +        (inner.state, inner.reason.clone())
++    }
++
++    fn current(&self, generation: u64) -> bool {
++        let inner = self.lock();
++        inner.generation == generation && inner.worker.is_some()
 +    }
 +
 +    fn set(&self, generation: u64, state: &'static str, reason: Option<String>) {
@@ -295,9 +416,29 @@ index 0000000..f0f06c4
 +        }
 +    }
 +
++    /// Why this worker must end now: the setting went off, or every holder is stopping.
++    /// Ends it in the state when so.
++    fn end_now(&self, generation: u64) -> bool {
++        let setting = (self.setting)();
++        let mut inner = self.lock();
++        if inner.generation != generation || inner.worker.is_none() {
++            return true;
++        }
++        let why = if !setting {
++            "setting off"
++        } else if inner.all_stopping() {
++            "session stopping"
++        } else {
++            return false;
++        };
++        inner.worker = None;
++        self.set_locked(&mut inner, "off", Some(why.into()));
++        true
++    }
++
 +    /// The worker: connect, hold, ping, read; reconnect after an EOF without `off`.
 +    fn run(&self, w: &Worker, generation: u64) {
-+        while !w.stopped() {
++        while !w.stopped() && !self.end_now(generation) {
 +            let stream = match UnixStream::connect(&self.socket) {
 +                Ok(s) => s,
 +                Err(e) => {
@@ -314,11 +455,16 @@ index 0000000..f0f06c4
 +            match self.converse(w, generation, stream) {
 +                End::Stopped | End::Final => return,
 +                End::Lost => {
-+                    self.set(
-+                        generation,
-+                        "no-helper",
-+                        Some("helper closed the connection".into()),
-+                    );
++                    // A refusal or a shutdown the helper closes on stays the state: one log line,
++                    // not two a lap.
++                    let kept = matches!(self.lock().state, "refused" | "no-helper");
++                    if !kept {
++                        self.set(
++                            generation,
++                            "no-helper",
++                            Some("helper closed the connection".into()),
++                        );
++                    }
 +                    if w.wait(self.retry) {
 +                        return;
 +                    }
@@ -337,22 +483,28 @@ index 0000000..f0f06c4
 +        let mut held = false;
 +        let mut final_off = false;
 +        let mut next_send = Instant::now();
++        let ended = |final_off: bool| {
++            if final_off || w.stopped() || !self.current(generation) {
++                End::Final
++            } else {
++                End::Lost
++            }
++        };
 +        loop {
 +            if w.stopped() {
 +                return End::Stopped;
 +            }
 +            if Instant::now() >= next_send {
++                if self.end_now(generation) {
++                    return End::Stopped;
++                }
 +                // `hold` again only after a refusal, and never after this session's `off`.
 +                let verb = match last {
 +                    Line::Refused(_) if !final_off => "hold\n",
 +                    _ => "ping\n",
 +                };
 +                if out.write_all(verb.as_bytes()).is_err() {
-+                    return if final_off || w.stopped() {
-+                        End::Final
-+                    } else {
-+                        End::Lost
-+                    };
++                    return ended(final_off);
 +                }
 +                next_send = Instant::now() + self.ping;
 +            }
@@ -361,13 +513,7 @@ index 0000000..f0f06c4
 +                .get_ref()
 +                .set_read_timeout(Some(wait.max(Duration::from_millis(1))));
 +            match reader.read_line(&mut line) {
-+                Ok(0) => {
-+                    return if final_off || w.stopped() {
-+                        End::Final
-+                    } else {
-+                        End::Lost
-+                    };
-+                }
++                Ok(0) => return ended(final_off),
 +                Ok(_) if line.ends_with('\n') => {
 +                    let parsed = parse_line(&line);
 +                    line.clear();
@@ -386,20 +532,30 @@ index 0000000..f0f06c4
 +                }
 +                Ok(_) => {}
 +                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-+                Err(_) => {
-+                    return if final_off || w.stopped() {
-+                        End::Final
-+                    } else {
-+                        End::Lost
-+                    };
-+                }
++                Err(_) => return ended(final_off),
 +            }
 +        }
 +    }
 +}
 +
++/// Once per process: a share whose session stopped long ago means a wedged stream thread.
++fn warn_if_stale(lives: &[Life]) {
++    static WARNED: AtomicBool = AtomicBool::new(false);
++    let stale = lives
++        .iter()
++        .filter(|l| l.stopping_since.is_some_and(|t| t.elapsed() > STALE))
++        .count();
++    if stale > 0 && !WARNED.swap(true, Ordering::Relaxed) {
++        tracing::warn!(
++            stale,
++            "lid-awake: a session stopped over 90 s ago still holds its share (wedged stream \
++             thread); the hold follows the live sessions, restart the host to clear it"
++        );
++    }
++}
++
 +enum End {
-+    /// The session ended or a power action dropped the hold.
++    /// The session ended, the setting went off, or a power action dropped the hold.
 +    Stopped,
 +    /// The helper ended this hold for the session (`off` after holding).
 +    Final,
@@ -509,6 +665,12 @@ index 0000000..f0f06c4
 +    use std::io::Read;
 +    use std::os::unix::net::UnixListener;
 +
++    thread_local! {
++        /// The holder [`hold`] uses on this test thread; unset, `hold` is free.
++        pub(super) static TEST_HOLDER: std::cell::Cell<Option<&'static Holder>> =
++            const { std::cell::Cell::new(None) };
++    }
++
 +    const MS: Duration = Duration::from_millis(1);
 +
 +    fn temp_socket(name: &str) -> PathBuf {
@@ -518,8 +680,21 @@ index 0000000..f0f06c4
 +        dir.join("lidawake.sock")
 +    }
 +
++    fn holder_with(socket: &std::path::Path, setting: Arc<AtomicBool>) -> &'static Holder {
++        Box::leak(Box::new(Holder::new(
++            socket.into(),
++            100 * MS,
++            100 * MS,
++            Box::new(move || setting.load(Ordering::Relaxed)),
++        )))
++    }
++
 +    fn holder(socket: &std::path::Path) -> &'static Holder {
-+        Box::leak(Box::new(Holder::new(socket.into(), 100 * MS, 100 * MS)))
++        holder_with(socket, Arc::new(AtomicBool::new(true)))
++    }
++
++    fn live() -> Arc<AtomicBool> {
++        Arc::new(AtomicBool::new(false))
 +    }
 +
 +    /// A fake helper connection: reads lines, answers each with `reply`.
@@ -546,7 +721,8 @@ index 0000000..f0f06c4
 +            self.conn.write_all(format!("{s}\n").as_bytes()).unwrap();
 +        }
 +        fn eof_within(&mut self, d: Duration) -> bool {
-+            self.conn.set_read_timeout(Some(d)).unwrap();
++            // macOS refuses the option on a socket the peer already shut down; a read sees EOF.
++            let _ = self.conn.set_read_timeout(Some(d));
 +            let mut buf = [0u8; 256];
 +            loop {
 +                match self.reader.read(&mut buf) {
@@ -556,6 +732,14 @@ index 0000000..f0f06c4
 +                }
 +            }
 +        }
++    }
++
++    fn no_connection_for(l: &UnixListener, d: Duration) -> bool {
++        l.set_nonblocking(true).unwrap();
++        std::thread::sleep(d);
++        let none = l.accept().is_err();
++        l.set_nonblocking(false).unwrap();
++        none
 +    }
 +
 +    fn wait_for(h: &Holder, want: &str) -> (&'static str, Option<String>) {
@@ -574,16 +758,17 @@ index 0000000..f0f06c4
 +        let path = temp_socket("refcount");
 +        let l = UnixListener::bind(&path).unwrap();
 +        let h = holder(&path);
-+        let a = h.hold(true);
++        let a = h.hold(live());
 +        let mut fake = Fake::accept(&l);
 +        assert_eq!(fake.line().as_deref(), Some("hold"));
 +        fake.send("on");
 +        assert_eq!(wait_for(h, "on"), ("on", None));
-+        let b = h.hold(true);
++        let b = h.hold(live());
 +        drop(a);
-+        l.set_nonblocking(true).unwrap();
-+        std::thread::sleep(250 * MS);
-+        assert!(l.accept().is_err(), "one connection for two sessions");
++        assert!(
++            no_connection_for(&l, 250 * MS),
++            "one connection for two sessions"
++        );
 +        assert_eq!(h.state().0, "on", "still held by the second session");
 +        drop(b);
 +        assert!(
@@ -594,11 +779,33 @@ index 0000000..f0f06c4
 +    }
 +
 +    #[test]
++    fn a_release_then_a_new_hold_leaves_one_connection() {
++        let path = temp_socket("rehold");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        let a = h.hold(live());
++        let mut first = Fake::accept(&l);
++        assert_eq!(first.line().as_deref(), Some("hold"));
++        first.send("on");
++        drop(a);
++        let _b = h.hold(live());
++        assert!(
++            first.eof_within(Duration::from_secs(2)),
++            "the old connection closes"
++        );
++        let mut second = Fake::accept(&l);
++        assert_eq!(second.line().as_deref(), Some("hold"));
++        second.send("on");
++        assert_eq!(wait_for(h, "on").0, "on");
++        assert!(no_connection_for(&l, 250 * MS), "exactly one hold stays");
++    }
++
++    #[test]
 +    fn pings_follow_the_cadence() {
 +        let path = temp_socket("ping");
 +        let l = UnixListener::bind(&path).unwrap();
 +        let h = holder(&path);
-+        let _hold = h.hold(true);
++        let _hold = h.hold(live());
 +        let mut fake = Fake::accept(&l);
 +        assert_eq!(fake.line().as_deref(), Some("hold"));
 +        fake.send("on");
@@ -619,7 +826,7 @@ index 0000000..f0f06c4
 +        let path = temp_socket("states");
 +        let l = UnixListener::bind(&path).unwrap();
 +        let h = holder(&path);
-+        let _hold = h.hold(true);
++        let _hold = h.hold(live());
 +        let mut fake = Fake::accept(&l);
 +        assert_eq!(fake.line().as_deref(), Some("hold"));
 +        fake.send("refused battery 4% floor 5%");
@@ -646,9 +853,7 @@ index 0000000..f0f06c4
 +            "never hold again after off"
 +        );
 +        drop(fake);
-+        l.set_nonblocking(true).unwrap();
-+        std::thread::sleep(350 * MS);
-+        assert!(l.accept().is_err(), "no reconnect after off");
++        assert!(no_connection_for(&l, 350 * MS), "no reconnect after off");
 +    }
 +
 +    #[test]
@@ -656,7 +861,7 @@ index 0000000..f0f06c4
 +        let path = temp_socket("eof");
 +        let l = UnixListener::bind(&path).unwrap();
 +        let h = holder(&path);
-+        let _hold = h.hold(true);
++        let _hold = h.hold(live());
 +        let mut fake = Fake::accept(&l);
 +        assert_eq!(fake.line().as_deref(), Some("hold"));
 +        fake.send("on");
@@ -667,22 +872,105 @@ index 0000000..f0f06c4
 +    }
 +
 +    #[test]
++    fn off_shutdown_reconnects() {
++        let path = temp_socket("shutdown");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        let _hold = h.hold(live());
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"));
++        fake.send("on");
++        fake.send("off shutdown");
++        assert_eq!(
++            wait_for(h, "no-helper"),
++            ("no-helper", Some("shutdown".into()))
++        );
++        let mut again = Fake::accept(&l);
++        assert_eq!(
++            again.line().as_deref(),
++            Some("hold"),
++            "a restarted helper is held again"
++        );
++    }
++
++    /// `refused busy` and a close: the state stays `refused`, and the host keeps trying.
++    #[test]
++    fn a_refusal_then_eof_stays_refused() {
++        let path = temp_socket("busy");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        let _hold = h.hold(live());
++        for _ in 0..2 {
++            let mut fake = Fake::accept(&l);
++            assert_eq!(fake.line().as_deref(), Some("hold"));
++            fake.send("refused busy");
++            assert_eq!(wait_for(h, "refused"), ("refused", Some("busy".into())));
++            drop(fake);
++            std::thread::sleep(30 * MS);
++            assert_eq!(h.state().0, "refused", "not no-helper between laps");
++        }
++    }
++
++    #[test]
 +    fn the_setting_off_never_connects() {
 +        let path = temp_socket("off");
 +        let l = UnixListener::bind(&path).unwrap();
-+        l.set_nonblocking(true).unwrap();
-+        let h = holder(&path);
-+        let _hold = h.hold(false);
-+        std::thread::sleep(250 * MS);
-+        assert!(l.accept().is_err());
++        let h = holder_with(&path, Arc::new(AtomicBool::new(false)));
++        let _hold = h.hold(live());
++        assert!(no_connection_for(&l, 250 * MS));
 +        assert_eq!(h.state(), ("off", None));
++    }
++
++    #[test]
++    fn turning_the_setting_off_drops_the_hold() {
++        let path = temp_socket("toggle");
++        let l = UnixListener::bind(&path).unwrap();
++        let setting = Arc::new(AtomicBool::new(true));
++        let h = holder_with(&path, Arc::clone(&setting));
++        let _hold = h.hold(live());
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"));
++        fake.send("on");
++        setting.store(false, Ordering::Relaxed);
++        assert!(
++            fake.eof_within(Duration::from_millis(500)),
++            "within one ping period"
++        );
++        assert_eq!(h.state(), ("off", Some("setting off".into())));
++        assert!(no_connection_for(&l, 250 * MS));
++    }
++
++    /// A session stopped but never dropped (a wedged stream thread) lets go within one ping.
++    #[test]
++    fn a_stopped_session_that_is_not_dropped_releases() {
++        let path = temp_socket("wedged");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        let stop = live();
++        let _leaked = h.hold(Arc::clone(&stop));
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"));
++        fake.send("on");
++        stop.store(true, Ordering::Relaxed);
++        assert!(
++            fake.eof_within(Duration::from_millis(500)),
++            "within one ping period"
++        );
++        assert_eq!(h.state(), ("off", Some("session stopping".into())));
++        let _next = h.hold(live());
++        let mut fake = Fake::accept(&l);
++        assert_eq!(
++            fake.line().as_deref(),
++            Some("hold"),
++            "a new live session holds again"
++        );
 +    }
 +
 +    #[test]
 +    fn a_missing_helper_is_no_helper() {
 +        let path = temp_socket("missing");
 +        let h = holder(&path);
-+        let _hold = h.hold(true);
++        let _hold = h.hold(live());
 +        assert_eq!(
 +            wait_for(h, "no-helper"),
 +            ("no-helper", Some("helper not installed".into()))
@@ -697,27 +985,81 @@ index 0000000..f0f06c4
 +        let path = temp_socket("sleep");
 +        let l = UnixListener::bind(&path).unwrap();
 +        let h = holder(&path);
-+        let session = h.hold(true);
++        let session = h.hold(live());
 +        let mut fake = Fake::accept(&l);
 +        assert_eq!(fake.line().as_deref(), Some("hold"));
 +        fake.send("on");
 +        wait_for(h, "on");
-+        h.release_now();
++        assert!(h.release_now());
 +        assert!(
 +            fake.eof_within(Duration::from_secs(2)),
 +            "EOF while the session lives"
 +        );
-+        l.set_nonblocking(true).unwrap();
-+        std::thread::sleep(350 * MS);
-+        assert!(l.accept().is_err(), "no new hold while that session lives");
++        assert!(!h.release_now(), "nothing left to close");
++        let _late = h.hold(live());
++        assert!(
++            no_connection_for(&l, 350 * MS),
++            "no new hold while that session lives"
++        );
 +        drop(session);
-+        let _next = h.hold(true);
-+        l.set_nonblocking(false).unwrap();
++        drop(_late);
++        let _next = h.hold(live());
 +        let mut fake = Fake::accept(&l);
 +        assert_eq!(
 +            fake.line().as_deref(),
 +            Some("hold"),
 +            "a new session holds again"
++        );
++    }
++
++    #[test]
++    fn the_sleep_wait_polls_until_clear() {
++        let reads = std::cell::Cell::new(0);
++        let reads = &reads;
++        let read = |clear_after: u32| {
++            move || {
++                reads.set(reads.get() + 1);
++                Some(reads.get() <= clear_after)
++            }
++        };
++        assert!(wait_until_clear(read(3), Duration::from_secs(1), MS));
++        assert_eq!(reads.get(), 4, "polled until clear");
++        reads.set(0);
++        let t0 = Instant::now();
++        assert!(!wait_until_clear(read(u32::MAX), 50 * MS, 5 * MS));
++        assert!(t0.elapsed() >= 50 * MS && t0.elapsed() < Duration::from_secs(1));
++        assert!(
++            !wait_until_clear(|| None, Duration::from_secs(1), MS),
++            "unreadable"
++        );
++        assert!(wait_until_clear(|| Some(false), Duration::ZERO, MS));
++    }
++
++    /// The real wiring: `session_status::register` holds, and the guard's drop releases.
++    #[tokio::test]
++    async fn a_registered_session_holds_through_its_guard() {
++        let _serial = crate::session_status::tests::REGISTRY.lock().await;
++        let path = temp_socket("wiring");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        TEST_HOLDER.with(|t| t.set(Some(h)));
++        let guard =
++            crate::session_status::register(crate::session_status::Registration::fake("lid-test"));
++        TEST_HOLDER.with(|t| t.set(None));
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"));
++        fake.send("on");
++        assert_eq!(wait_for(h, "on").0, "on");
++        drop(guard);
++        assert!(fake.eof_within(Duration::from_secs(2)));
++    }
++
++    #[test]
++    fn without_a_test_holder_hold_is_free() {
++        let hold = hold(live());
++        assert!(
++            hold.holder.is_none(),
++            "cargo test never reaches a real helper"
 +        );
 +    }
 +
@@ -733,6 +1075,77 @@ index 0000000..f0f06c4
 +            flags & libc::FD_CLOEXEC != 0,
 +            "a child process must not inherit it"
 +        );
++    }
++
++    /// Protocol drift check against the helper's own test build (fake `pmset`, no root).
++    /// `LIDAWAKE_HELPER_BIN=<test build> LIDAWAKE_FAKE_PMSET=<tests/fake-pmset.sh>
++    /// cargo test … matches_the_real_helper -- --ignored`.
++    #[test]
++    #[ignore = "needs the helper's test build"]
++    fn matches_the_real_helper() {
++        let bin = std::env::var("LIDAWAKE_HELPER_BIN").expect("LIDAWAKE_HELPER_BIN");
++        let fake = std::env::var("LIDAWAKE_FAKE_PMSET").expect("LIDAWAKE_FAKE_PMSET");
++        let dir = PathBuf::from(format!("/tmp/pflid.{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        let file = |n: &str| dir.join(n);
++        let write = |n: &str, t: &str| std::fs::write(file(n), t).unwrap();
++        let power = || {
++            std::fs::read_to_string(file("state"))
++                .unwrap()
++                .trim()
++                .to_string()
++        };
++        write("sensors", "ac 80 0");
++        write("state", "0");
++        let socket = file("s.sock");
++        let mut helper = std::process::Command::new(bin)
++            .arg("--socket")
++            .arg(&socket)
++            .env("LIDAWAKE_TEST_PMSET", fake)
++            .env("LIDAWAKE_FAKE_DIR", &dir)
++            .env("LIDAWAKE_TEST_STATE_FILE", file("state"))
++            .env("LIDAWAKE_TEST_SENSORS", file("sensors"))
++            .env("LIDAWAKE_TEST_TICK_MS", "20")
++            .env("LIDAWAKE_TEST_CHECK_MS", "100")
++            .env("LIDAWAKE_TEST_PING_TIMEOUT_MS", "1500")
++            .env("LIDAWAKE_TEST_GRACE_MS", "500")
++            .stderr(std::process::Stdio::null())
++            .spawn()
++            .unwrap();
++        let t0 = Instant::now();
++        while !socket.exists() && t0.elapsed() < Duration::from_secs(3) {
++            std::thread::sleep(10 * MS);
++        }
++        let h = holder(&socket);
++        let session = h.hold(live());
++        assert_eq!(wait_for(h, "on"), ("on", None));
++        assert_eq!(power(), "1");
++        std::thread::sleep(Duration::from_secs(2));
++        assert_eq!(
++            h.state().0,
++            "on",
++            "pings outlast the helper's 1.5 s timeout"
++        );
++        drop(session);
++        std::thread::sleep(300 * MS);
++        assert_eq!(power(), "0", "the last session's close sets 0");
++        let session = h.hold(live());
++        assert_eq!(wait_for(h, "on").0, "on");
++        write("sensors", "battery 3 0");
++        assert_eq!(wait_for(h, "stopping").0, "stopping");
++        let (state, reason) = wait_for(h, "off");
++        assert_eq!(state, "off");
++        assert!(reason.is_some_and(|r| r.starts_with("battery")));
++        std::thread::sleep(300 * MS);
++        assert_eq!(power(), "0");
++        write("sensors", "ac 80 0");
++        std::thread::sleep(500 * MS);
++        assert_eq!(power(), "0", "no new hold in that session");
++        drop(session);
++        let _ = helper.kill();
++        let _ = helper.wait();
++        let _ = std::fs::remove_dir_all(&dir);
 +    }
 +
 +    #[test]
@@ -774,20 +1187,43 @@ index 95aac22..0d67c54 100644
  }
  
  #[cfg(target_os = "linux")]
+diff --git a/crates/host/punktfunk-host/src/mgmt/actions.rs b/crates/host/punktfunk-host/src/mgmt/actions.rs
+index 6399049..6d6ba78 100644
+--- a/crates/host/punktfunk-host/src/mgmt/actions.rs
++++ b/crates/host/punktfunk-host/src/mgmt/actions.rs
+@@ -486,7 +486,8 @@ pub(crate) async fn invoke_action(
+         // Displays first: going under on a still-up display is not a transient.
+         drain_displays().await;
+         // Drop our suspend veto before asking logind — we never hold -ignore-inhibit rights.
+-        crate::sleep_inhibit::release_now();
++        // Blocking: on macOS it waits for the lid-awake helper to clear `disablesleep`.
++        let _ = tokio::task::spawn_blocking(crate::sleep_inhibit::release_now).await;
+         let outcome = tokio::task::spawn_blocking(move || crate::power::act(verb))
+             .await
+             .unwrap_or_else(|e| Err(format!("executor task panicked: {e}")));
 diff --git a/crates/host/punktfunk-host/src/telemetry/session_status.rs b/crates/host/punktfunk-host/src/telemetry/session_status.rs
-index af1a5bd..d6317c6 100644
+index af1a5bd..6d1819c 100644
 --- a/crates/host/punktfunk-host/src/telemetry/session_status.rs
 +++ b/crates/host/punktfunk-host/src/telemetry/session_status.rs
-@@ -710,6 +710,8 @@ pub fn register(reg: Registration) -> LiveSessionGuard {
+@@ -657,6 +657,8 @@ pub fn register(reg: Registration) -> LiveSessionGuard {
+         peer,
+     } = reg;
+     let id = next_id();
++    #[cfg(target_os = "macos")]
++    let lid_stop = life.stop_flag().clone();
+     let session = LiveSession {
+         id,
+         mode,
+@@ -710,6 +712,8 @@ pub fn register(reg: Registration) -> LiveSessionGuard {
      LiveSessionGuard {
          id,
          _sleep: crate::sleep_inhibit::hold(),
 +        #[cfg(target_os = "macos")]
-+        _lid: crate::hostsys::lid_awake::hold(),
++        _lid: crate::hostsys::lid_awake::hold(lid_stop),
      }
  }
  
-@@ -742,6 +744,9 @@ pub struct LiveSessionGuard {
+@@ -742,6 +746,9 @@ pub struct LiveSessionGuard {
      /// Sleep inhibit for the session lifetime: a passive viewer must not let
      /// the box auto-suspend ([`crate::sleep_inhibit`]).
      _sleep: crate::sleep_inhibit::StreamHold,
