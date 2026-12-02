@@ -21,6 +21,8 @@ let COMMAND_TIMEOUT_S = 5.0
 let READBACK_WAIT_S = 2.0
 let DEFAULT_SLEEP_DELAY_S = 5.0
 let DEFAULT_START_SLEEP_DELAY_S = 15.0
+let DEFAULT_FOLLOWUP_DELAY_S = 30.0
+let MAX_SLEEP_REQUESTS = 2
 
 // MARK: - Pure decision logic
 
@@ -322,6 +324,8 @@ struct Config {
     var testStateFile: String?
     var testSensorsFile: String?
     var testLidFile: String?
+    var testSleptFile: String?
+    var followUpDelay = DEFAULT_FOLLOWUP_DELAY_S
     var sleepDelay = DEFAULT_SLEEP_DELAY_S
     var startSleepDelay = DEFAULT_START_SLEEP_DELAY_S
 }
@@ -501,6 +505,7 @@ final class Daemon {
         core.tick(now: now, sensors: s)
         sync()
         lidSleep()
+        sleepFollowUp()
     }
 
     func checkSignals() {
@@ -606,12 +611,16 @@ final class Daemon {
                 // Re-hold inside the delay: the lid may have closed under the last hold, so keep its value.
                 desk = due.desk ?? false
                 note("desk mode \(desk!) at power on (kept from the pending lid check)")
+            } else if followUp != nil {
+                desk = false  // a sleep was requested, so it was not desk mode
+                note("desk mode false at power on (kept from the pending sleep follow-up)")
             } else {
                 let lid = power.lid()
                 desk = deskMode(lid)
                 note("desk mode \(desk!) at power on (lid \(lid.map { "closed=\($0.closed) causesSleep=\($0.causesSleep)" } ?? "unreadable"))")
             }
             startWasOn = nil  // the next off is an ordinary off
+            followUp = nil
             if power.set(true) {
                 applied = true
                 note("power on holders=\(core.holders)")
@@ -654,6 +663,7 @@ final class Daemon {
     func offDone(_ why: String) {
         let sample = desk
         desk = nil
+        followUp = nil
         applied = false
         note("power off (\(why))")
         if let wasOn = startWasOn {
@@ -683,11 +693,48 @@ final class Daemon {
             return
         }
         note("lid closed: requesting sleep (power off: \(due.why); \(vals))")
-        let m0 = monotonicNow(), u0 = uptimeNow()
+        requestSleep(attempt: 1)
+    }
+
+    // Monotonic minus uptime; grows only while the Mac sleeps.
+    func sleepGap() -> Double {
+        var g = monotonicNow() - uptimeNow()
+        #if LIDAWAKE_TEST_HOOKS
+        if let f = cfg.testSleptFile, let t = try? String(contentsOfFile: f, encoding: .utf8),
+           let add = Double(t.trimmingCharacters(in: .whitespacesAndNewlines)) { g += add }
+        #endif
+        return g
+    }
+
+    var followUp: (at: Double, attempt: Int, gap0: Double)?
+
+    func requestSleep(attempt: Int) {
+        let g0 = sleepGap()
         let rc = runCommand(cfg.pmset, ["sleepnow"], timeout: COMMAND_TIMEOUT_S)
-        let slept = (monotonicNow() - m0) - (uptimeNow() - u0) > 1
-        let r = sleepnowResult(rc, slept: slept)
+        let r = sleepnowResult(rc, slept: sleepGap() - g0 > 1)
         if r.loud { loud(r.text) } else if rc != 0 { note(r.text) }
+        // pmset may accept and macOS still not sleep; check once it had time.
+        if rc == 0 || rc == nil { followUp = (monotonicNow() + cfg.followUpDelay, attempt, g0) }
+    }
+
+    func sleepFollowUp() {
+        guard let f = followUp, monotonicNow() >= f.at else { return }
+        followUp = nil
+        if core.wantOn || applied != false { return }
+        if sleepGap() - f.gap0 > 1 { return }
+        guard let lid = power.lid() else { loud("lid state unreadable; no sleep follow-up"); return }
+        guard lid.closed else { return }
+        guard f.attempt < MAX_SLEEP_REQUESTS else {
+            loud("sleepnow accepted but the Mac did not sleep; no more requests")
+            return
+        }
+        let rb = power.read()
+        guard shouldSleep(held: false, readback: rb, lid: lid, desk: false) else {
+            loud("sleepnow accepted but the Mac did not sleep; no retry: readback=\(rb.map { $0 ? "1" : "0" } ?? "unknown")")
+            return
+        }
+        loud("sleepnow accepted but the Mac did not sleep; requesting once more")
+        requestSleep(attempt: f.attempt + 1)
     }
 
     var lastPhase: Phase = .normal
@@ -781,6 +828,8 @@ func parseConfig(_ args: [String]) -> Config? {
     cfg.grace = ms("LIDAWAKE_TEST_GRACE_MS", cfg.grace)
     cfg.sleepDelay = ms("LIDAWAKE_TEST_SLEEP_DELAY_MS", cfg.sleepDelay)
     cfg.startSleepDelay = ms("LIDAWAKE_TEST_START_SLEEP_DELAY_MS", cfg.startSleepDelay)
+    cfg.followUpDelay = ms("LIDAWAKE_TEST_FOLLOWUP_MS", cfg.followUpDelay)
+    cfg.testSleptFile = env["LIDAWAKE_TEST_SLEPT_FILE"]
     cfg.testLidFile = env["LIDAWAKE_TEST_LID"]
     #else
     if !uidSet { return nil }

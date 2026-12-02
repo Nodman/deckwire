@@ -63,7 +63,9 @@ Lid sleep:
   - A power on while a lid check is still pending (a re-hold inside the 5 s delay, or the host
     re-holding inside the 15 s start delay after a helper restart) does not read the lid: the lid
     may have closed under the last hold. It keeps the pending check's value; a pending start check
-    gives "not desk mode".
+    gives "not desk mode", and so does a pending sleep follow-up (below).
+  - Narrow case: a `verify()` correction of an outside `disablesleep 1` also arms a 5 s check with
+    no sample. A re-hold inside those 5 s counts as not desk mode.
 - It runs `pmset sleepnow` (5 s timeout) only if: no hold is active again, `SleepDisabled` reads
   back 0, the lid is closed, and the power-on sample was not desk mode. The live CausesSleep is
   logged but not used.
@@ -76,6 +78,15 @@ Lid sleep:
   code (killed after 5 s, or not started) is a note only if the Mac slept meanwhile (monotonic
   clock ran over 1 s ahead of `CLOCK_UPTIME_RAW`); otherwise a fault. A hold active again at the
   check is a plain note; the lid is not read then.
+- Follow-up: `pmset sleepnow` can return 0 and macOS still not sleep. After a request that returned
+  0 or gave no exit code, the daemon checks once more 30 s later:
+  - nothing if a hold is active, the lid is open, or the Mac slept since the request (monotonic
+    minus `CLOCK_UPTIME_RAW` grew by over 1 s); a fault if the lid is unreadable;
+  - otherwise a fault `sleepnow accepted but the Mac did not sleep; requesting once more`, and one
+    more request, followed by one more check that only logs a fault (`… no more requests`).
+  - At most two requests per release. A new hold or a new power off cancels the follow-up. The
+    retry keeps the desk-mode decision of the first check. Later Power Nap dark wakes are never
+    touched.
 - Not on SIGTERM: a shutdown or `bootout` does not request sleep.
 - A lid closed after the off needs nothing: with `disablesleep` 0 macOS sleeps on lid close.
 
@@ -197,7 +208,8 @@ Example:
   path uses the live flag; lid open, or opened during the delay → none; lid unreadable → none, loud; new hold within the delay → none; a hold
   that comes and goes → one sleep; a refused hold does not block it; battery stop, thermal stop
   and ping timeout → sleep; SIGTERM → none; no read-back 0 → none, loud; `sleepnow` failure loud,
-  `sleepnow` hang without a sleep loud; hold active again → note only; failed start reset, then a
+  `sleepnow` hang without a sleep loud; follow-up: ignored request → fault, one retry, final fault,
+  slept (faked clock gap) → quiet, hold or lid opened before it → nothing, lid unreadable → loud; hold active again → note only; failed start reset, then a
   real stream → ordinary off rule; start: was 0 → none, was 1 or unreadable → sleep after the start
   delay, host reconnect inside it → none.
 - Unit tests also pin the defaults (10 s check, 20 s grace, 30 s ping timeout, 5 s `pmset` timeout,
@@ -209,7 +221,8 @@ Example:
 Test hooks:
 
 - Exist only when compiled with `-D LIDAWAKE_TEST_HOOKS`: the fake `pmset` path, a state file for
-  read-back, a sensor file, and short timings (`LIDAWAKE_TEST_*` environment variables).
+  read-back, a sensor file, a lid file, a sleep-clock offset, and short timings (`LIDAWAKE_TEST_*`
+  environment variables).
 - The test build refuses to run as root, and refuses to start without a fake `pmset`.
 - `install.sh` builds a copy of the source without the flag, prints its sha256, and refuses to
   install a binary that contains a `LIDAWAKE_TEST` string. `test.sh` runs the same check.
@@ -297,9 +310,9 @@ Paths where `disablesleep` could stay 1, or the Mac could stay awake with the li
   Use `uninstall.sh`.
 - `pmset` keeps failing. The daemon retries every second and logs faults; nothing else can set 0.
 - A hang inside a system call the daemon does not time out (IOKit reads). No watchdog.
-- After the off the Mac stays awake with the lid closed if `pmset sleepnow` fails or is ignored.
-  It is logged as a fault; there is no retry. A periodic lid check was left out: it would also
-  cut short Power Nap dark wakes, where the lid is closed and the Mac is awake on purpose.
+- After the off the Mac stays awake with the lid closed if `pmset sleepnow` fails (fault, no
+  retry), or is ignored twice (one retry, then a fault). A periodic lid check was left out: it
+  would also cut short Power Nap dark wakes, where the lid is closed and the Mac is awake on purpose.
 - The lid sleep is skipped when the lid state or `SleepDisabled` cannot be read (logged as a fault).
 - SIGTERM or `bootout` while held with the lid closed (an update or uninstall mid-stream): the
   daemon sets 0 but requests no sleep, so the Mac stays awake until the lid is opened and closed
@@ -310,9 +323,10 @@ Paths where `disablesleep` could stay 1, or the Mac could stay awake with the li
 - Start path on AC with no re-hold: no sample, so the live CausesSleep is used. On AC it may read
   No after the lid closed, and the Mac stays awake (logged as a fault). Accepted: a Mac on a
   charger is rarely in a bag.
-- A re-hold after the lid check already ran, with the lid still closed and the Mac awake (the
-  sleep failed or was skipped): it samples a closed lid, so desk mode, and that stream's end
-  requests no sleep. The earlier failure or skip is already in the log.
+- A re-hold after the lid check already ran, with the lid still closed and the Mac awake: it
+  samples a closed lid, so desk mode, and that stream's end requests no sleep. Before the
+  follow-up is due (30 s, or 60 s after a retry) it keeps "not desk mode" instead. After that,
+  the reason is in the log: a skip at the check, a `sleepnow` fault, or the follow-up fault.
 - Start path, what is left:
   - A crash or power loss left 1, then boot with the lid closed on a desk: if the external
     display is not up 15 s after the daemon starts, the Mac is put to sleep once.

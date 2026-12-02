@@ -8,7 +8,7 @@ BIN = sys.argv[1]
 TIMING = {"LIDAWAKE_TEST_TICK_MS": "20", "LIDAWAKE_TEST_CHECK_MS": "100",
           "LIDAWAKE_TEST_PING_TIMEOUT_MS": "1500", "LIDAWAKE_TEST_GRACE_MS": "500",
           "LIDAWAKE_TEST_SLEEP_DELAY_MS": "300",
-          "LIDAWAKE_TEST_START_SLEEP_DELAY_MS": "800"}
+          "LIDAWAKE_TEST_START_SLEEP_DELAY_MS": "800", "LIDAWAKE_TEST_FOLLOWUP_MS": "1500"}
 failures = []
 
 
@@ -30,7 +30,7 @@ class Daemon:
     def env(self):
         return dict(os.environ, LIDAWAKE_TEST_PMSET=FAKE, LIDAWAKE_FAKE_DIR=self.dir,
                     LIDAWAKE_TEST_STATE_FILE=self.path("state"), LIDAWAKE_TEST_SENSORS=self.path("sensors"),
-                    LIDAWAKE_TEST_LID=self.path("lid"), **TIMING)
+                    LIDAWAKE_TEST_LID=self.path("lid"), LIDAWAKE_TEST_SLEPT_FILE=self.path("slept"), **TIMING)
 
     def sleeps(self): return self.calls().count("sleepnow")
 
@@ -718,6 +718,79 @@ def failed_power_on_clears_start_rule():
         os.remove(d.path("fail0"))
         until(lambda: d.state() == "0", 2, "off once 0 works")
         until(lambda: d.sleeps() == 1, 2, "ordinary rule with the power-on sample, not the start rule")
+    finally: d.stop()
+
+
+IGNORED = "sleepnow accepted but the Mac did not sleep"
+
+
+@test
+def followup_awake_retries_once():
+    d = Daemon()
+    try:
+        release_with_lid(d)
+        until(lambda: d.sleeps() == 1, 2, "first request")
+        eq(IGNORED in d.log(), False, "no fault before the follow-up")
+        until(lambda: d.sleeps() == 2, 3, "one retry after the follow-up delay")
+        eq("ERROR " + IGNORED + "; requesting once more" in d.log(), True, "fault before the retry")
+        until(lambda: "ERROR " + IGNORED + "; no more requests" in d.log(), 3, "final fault")
+        time.sleep(2)
+        eq(d.sleeps(), 2, "at most two requests per release")
+    finally: d.stop()
+
+
+@test
+def followup_quiet_when_slept():
+    d = Daemon()
+    try:
+        release_with_lid(d)
+        until(lambda: d.sleeps() == 1, 2, "request")
+        d.write("slept", "10")
+        time.sleep(2.5)
+        eq(d.sleeps(), 1, "no retry")
+        eq(IGNORED in d.log(), False, "no fault")
+    finally: d.stop()
+
+
+@test
+def followup_cancelled_by_hold():
+    d = Daemon()
+    try:
+        release_with_lid(d)
+        until(lambda: d.sleeps() == 1, 2, "request")
+        c = d.client()
+        eq(c.cmd("hold"), "on", "new hold before the follow-up")
+        eq("desk mode false at power on (kept from the pending sleep follow-up)" in d.log(), True, "not desk mode")
+        for _ in range(5):
+            time.sleep(0.5)
+            eq(c.cmd("ping"), "on", "still held")
+        eq(d.sleeps(), 1, "no retry")
+        eq(IGNORED in d.log(), False, "no fault")
+    finally: d.stop()
+
+
+@test
+def followup_nothing_when_lid_opened():
+    d = Daemon()
+    try:
+        release_with_lid(d)
+        until(lambda: d.sleeps() == 1, 2, "request")
+        d.write("lid", "0 1")
+        time.sleep(2.5)
+        eq(d.sleeps(), 1, "no retry")
+        eq(IGNORED in d.log(), False, "no fault")
+    finally: d.stop()
+
+
+@test
+def followup_unreadable_lid_loud():
+    d = Daemon()
+    try:
+        release_with_lid(d)
+        until(lambda: d.sleeps() == 1, 2, "request")
+        d.write("lid", "garbage")
+        until(lambda: "ERROR lid state unreadable; no sleep follow-up" in d.log(), 3, "loud")
+        eq(d.sleeps(), 1, "no retry")
     finally: d.stop()
 
 

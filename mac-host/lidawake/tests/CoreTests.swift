@@ -204,6 +204,8 @@ func testDefaults() {
     expect(c.socketPath == "/var/run/deckwire/lidawake.sock", "socket path")
     expect(c.testStateFile == nil && c.testSensorsFile == nil && c.testLidFile == nil, "no test files by default")
     expect(c.sleepDelay == 5 && DEFAULT_SLEEP_DELAY_S == 5, "lid sleep 5 s after off")
+    expect(c.followUpDelay == 30 && DEFAULT_FOLLOWUP_DELAY_S == 30 && MAX_SLEEP_REQUESTS == 2, "follow-up 30 s, at most two requests")
+    expect(c.testSleptFile == nil, "no slept hook by default")
     expect(c.startSleepDelay == 15 && DEFAULT_START_SLEEP_DELAY_S == 15, "start lid sleep 15 s, above the host's 5 s retry")
 }
 
