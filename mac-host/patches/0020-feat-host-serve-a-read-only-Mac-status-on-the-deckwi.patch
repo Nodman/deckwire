@@ -1,0 +1,945 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Wed, 2 Dec 2026 12:17:26 +0000
+Subject: [PATCH 20/20] feat(host): serve a read-only Mac status on the
+ deckwire cable
+
+The Steam Deck's panel wants to show the Mac's state: battery, load,
+heat, lid. The host now serves it, on macOS only.
+
+- GET /deckwire/v1/status on port 47970
+  (PUNKTFUNK_DECKWIRE_STATUS_PORT, 0 = off). One fixed JSON object, v 1.
+- Only a connection whose two ends are on the deckwire cable /30 is
+  answered. Anything else is closed at once. No other routes.
+- A sampler thread at background QoS refreshes the snapshot every 5 s:
+  battery (IOPS), CPU load (tick deltas), GPU utilisation
+  (IOAccelerator), thermal state, lid (AppleClamshellState), live
+  sessions, host version, patch count.
+- Chip and battery temperature come from the private
+  IOHIDEventSystemClient, in one module that is easy to drop.
+- Every value is null when its source fails.
+---
+ crates/host/punktfunk-host/src/host.rs        |   2 +
+ crates/host/punktfunk-host/src/hostsys.rs     |   2 +
+ .../src/hostsys/deckwire_status.rs            | 886 ++++++++++++++++++
+ 3 files changed, 890 insertions(+)
+ create mode 100644 crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+
+diff --git a/crates/host/punktfunk-host/src/host.rs b/crates/host/punktfunk-host/src/host.rs
+index 281edb0..540c6f2 100644
+--- a/crates/host/punktfunk-host/src/host.rs
++++ b/crates/host/punktfunk-host/src/host.rs
+@@ -382,6 +382,8 @@ pub fn serve(
+             if !pf_paths::seat::role().is_seat_host() {
+                 crate::sleep_watch::spawn();
+             }
++            #[cfg(target_os = "macos")]
++            crate::hostsys::deckwire_status::spawn();
+         }
+         // A Linux seat answers "Return to Gaming Mode" itself, so the box's login is never asked.
+         #[cfg(target_os = "linux")]
+diff --git a/crates/host/punktfunk-host/src/hostsys.rs b/crates/host/punktfunk-host/src/hostsys.rs
+index b4d51a3..b0bbea9 100644
+--- a/crates/host/punktfunk-host/src/hostsys.rs
++++ b/crates/host/punktfunk-host/src/hostsys.rs
+@@ -6,6 +6,8 @@
+ pub(crate) mod app_loop;
+ #[cfg(target_os = "macos")]
+ pub(crate) mod companions;
++#[cfg(target_os = "macos")]
++pub(crate) mod deckwire_status;
+ // Network-facing; same `forbid` as `mod mgmt`.
+ #[forbid(unsafe_code)]
+ pub(crate) mod discovery;
+diff --git a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+new file mode 100644
+index 0000000..fc49272
+--- /dev/null
++++ b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+@@ -0,0 +1,886 @@
++//! deckwire: a read-only status of this Mac for the Steam Deck's panel, served only on the
++//! deckwire cable. `GET /deckwire/v1/status` on port 47970 (`PUNKTFUNK_DECKWIRE_STATUS_PORT`,
++//! 0 = off). A sampler thread at background QoS refreshes a cached snapshot every 5 s; the
++//! server only copies it out. Every value is `null` when its source fails.
++
++use std::ffi::c_void;
++use std::io::{Read, Write};
++use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
++use std::ptr::NonNull;
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
++
++use objc2_core_foundation::{
++    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
++};
++use serde::Serialize;
++
++const DEFAULT_PORT: u16 = 47970;
++const PORT_ENV: &str = "PUNKTFUNK_DECKWIRE_STATUS_PORT";
++const PATH: &str = "/deckwire/v1/status";
++const TICK: Duration = Duration::from_secs(5);
++const IO_TIMEOUT: Duration = Duration::from_secs(2);
++const MAX_REQUEST: usize = 1024;
++/// Patches in the deckwire series this build carries.
++const PATCHES: u32 = 20;
++
++#[derive(Serialize, Default, Debug, Clone, PartialEq)]
++struct Battery {
++    pct: Option<u8>,
++    charging: Option<bool>,
++    on_ac: Option<bool>,
++    minutes_left: Option<u32>,
++}
++
++#[derive(Serialize, Debug, Clone, PartialEq)]
++struct LidAwake {
++    setting: bool,
++    state: &'static str,
++    reason: Option<String>,
++}
++
++#[derive(Serialize, Debug, Clone, PartialEq)]
++struct Status {
++    v: u32,
++    battery: Option<Battery>,
++    cpu_pct: Option<f64>,
++    gpu_pct: Option<f64>,
++    thermal: Option<&'static str>,
++    chip_c: Option<f64>,
++    battery_c: Option<f64>,
++    lid_closed: Option<bool>,
++    lid_awake: LidAwake,
++    sessions: usize,
++    host_version: &'static str,
++    patches: u32,
++}
++
++impl Status {
++    fn empty(sessions: usize) -> Status {
++        Status {
++            v: 1,
++            battery: None,
++            cpu_pct: None,
++            gpu_pct: None,
++            thermal: None,
++            chip_c: None,
++            battery_c: None,
++            lid_closed: None,
++            // A later patch fills this in.
++            lid_awake: LidAwake {
++                setting: false,
++                state: "off",
++                reason: None,
++            },
++            sessions,
++            host_version: env!("CARGO_PKG_VERSION"),
++            patches: PATCHES,
++        }
++    }
++
++    fn json(&self) -> Arc<str> {
++        serde_json::to_string(self)
++            .unwrap_or_else(|_| "{\"v\":1}".into())
++            .into()
++    }
++}
++
++type Snapshot = Arc<Mutex<Arc<str>>>;
++
++/// Start the sampler and the server, unless the port is 0 or taken.
++pub(crate) fn spawn() {
++    let Some(port) = port_from(std::env::var(PORT_ENV).ok().as_deref()) else {
++        tracing::info!("deckwire status endpoint off ({PORT_ENV}=0)");
++        return;
++    };
++    let listener = match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
++        Ok(l) => l,
++        Err(e) => {
++            tracing::warn!(port, error = %e, "deckwire status endpoint did not start");
++            return;
++        }
++    };
++    let snapshot: Snapshot = Arc::new(Mutex::new(Status::empty(0).json()));
++    let sampled = Arc::clone(&snapshot);
++    let started = std::thread::Builder::new()
++        .name("pf-deckwire-sample".into())
++        .spawn(move || sample_loop(sampled))
++        .and_then(|_| {
++            std::thread::Builder::new()
++                .name("pf-deckwire-status".into())
++                .spawn(move || serve(listener, snapshot, cable_pair))
++        });
++    match started {
++        Ok(_) => tracing::info!(
++            port,
++            path = PATH,
++            "deckwire status endpoint on (cable only)"
++        ),
++        Err(e) => tracing::warn!(error = %e, "deckwire status threads did not start"),
++    }
++}
++
++/// The port to serve on: unset or blank is the default, 0 is off.
++fn port_from(env: Option<&str>) -> Option<u16> {
++    match env.map(str::trim).filter(|v| !v.is_empty()) {
++        None => Some(DEFAULT_PORT),
++        Some(v) => match v.parse::<u16>() {
++            Ok(0) => None,
++            Ok(p) => Some(p),
++            Err(_) => {
++                tracing::warn!(value = v, "{PORT_ENV} is not a port; using {DEFAULT_PORT}");
++                Some(DEFAULT_PORT)
++            }
++        },
++    }
++}
++
++/// Both ends are on a deckwire cable network: the request came in over the cable.
++fn cable_pair(local: SocketAddr, peer: SocketAddr) -> bool {
++    let cable = |ip: IpAddr| match ip.to_canonical() {
++        IpAddr::V4(v4) => punktfunk_core::discovery::on_cable_net(v4),
++        IpAddr::V6(_) => false,
++    };
++    cable(local.ip()) && cable(peer.ip())
++}
++
++fn serve(listener: TcpListener, snapshot: Snapshot, allow: fn(SocketAddr, SocketAddr) -> bool) {
++    for conn in listener.incoming() {
++        let Ok(mut s) = conn else {
++            std::thread::sleep(Duration::from_millis(100));
++            continue;
++        };
++        let (Ok(local), Ok(peer)) = (s.local_addr(), s.peer_addr()) else {
++            continue;
++        };
++        if !allow(local, peer) {
++            continue;
++        }
++        let _ = s.set_read_timeout(Some(IO_TIMEOUT));
++        let _ = s.set_write_timeout(Some(IO_TIMEOUT));
++        let head = read_head(&mut s);
++        let body = Arc::clone(&snapshot.lock().unwrap_or_else(|e| e.into_inner()));
++        let _ = s.write_all(&respond(&head, &body));
++    }
++}
++
++/// The request up to its blank line, at most [`MAX_REQUEST`] bytes.
++fn read_head(s: &mut impl Read) -> Vec<u8> {
++    let mut head = Vec::new();
++    let mut buf = [0u8; 256];
++    while head.len() < MAX_REQUEST && !head.windows(4).any(|w| w == b"\r\n\r\n") {
++        match s.read(&mut buf) {
++            Ok(0) | Err(_) => break,
++            Ok(n) => head.extend_from_slice(&buf[..n.min(MAX_REQUEST - head.len())]),
++        }
++    }
++    head
++}
++
++/// The whole response to `head`: the snapshot for `GET` of [`PATH`], an empty error else.
++fn respond(head: &[u8], body: &str) -> Vec<u8> {
++    let line = head
++        .split(|&b| b == b'\r' || b == b'\n')
++        .next()
++        .unwrap_or(&[]);
++    let mut parts = line.split(|&b| b == b' ');
++    let (method, path, version) = (parts.next(), parts.next(), parts.next());
++    let status = match (method, path, version) {
++        (Some(m), Some(p), Some(v)) if v.starts_with(b"HTTP/1.") => {
++            if p != PATH.as_bytes() {
++                "404 Not Found"
++            } else if m != b"GET" {
++                "405 Method Not Allowed"
++            } else {
++                "200 OK"
++            }
++        }
++        _ => "400 Bad Request",
++    };
++    let body = if status.starts_with("200") { body } else { "" };
++    let mut out = format!(
++        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
++         Cache-Control: no-store\r\nConnection: close\r\n",
++        body.len()
++    );
++    if status.starts_with("405") {
++        out.push_str("Allow: GET\r\n");
++    }
++    out.push_str("\r\n");
++    out.push_str(body);
++    out.into_bytes()
++}
++
++// ---------------------------------------------------------------- sampler
++
++fn sample_loop(snapshot: Snapshot) {
++    use libc::qos_class_t::QOS_CLASS_BACKGROUND;
++    // SAFETY: sets only this thread's own QoS class; no pointers.
++    unsafe { libc::pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0) };
++    let mut sampler = Sampler::default();
++    let mut tick = 0u64;
++    loop {
++        tick += 1;
++        let t0 = thread_cpu_time();
++        let status = sampler.sample();
++        let json = status.json();
++        let cost_us = thread_cpu_time().saturating_sub(t0).as_micros() as u64;
++        *snapshot.lock().unwrap_or_else(|e| e.into_inner()) = json;
++        if tick == 3 {
++            tracing::info!(cost_us, "deckwire status sampler: CPU time per tick");
++        } else {
++            tracing::debug!(cost_us, "deckwire status sampled");
++        }
++        std::thread::sleep(TICK);
++    }
++}
++
++fn thread_cpu_time() -> Duration {
++    let mut ts = libc::timespec {
++        tv_sec: 0,
++        tv_nsec: 0,
++    };
++    // SAFETY: `ts` is a live, writable timespec for the call.
++    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } != 0 {
++        return Duration::ZERO;
++    }
++    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
++}
++
++#[derive(Default)]
++struct Sampler {
++    cpu_prev: Option<(u64, u64)>,
++    temps: Option<private_temps::Sensors>,
++}
++
++impl Sampler {
++    fn sample(&mut self) -> Status {
++        let cpu_now = cpu_ticks();
++        let cpu_pct = cpu_now.and_then(|now| cpu_pct(self.cpu_prev?, now));
++        self.cpu_prev = cpu_now.or(self.cpu_prev);
++        let sensors = self.temps.get_or_insert_with(private_temps::Sensors::open);
++        let (chip_c, battery_c) = sensors.read();
++        Status {
++            battery: battery(),
++            cpu_pct,
++            gpu_pct: gpu_pct(),
++            thermal: thermal(),
++            chip_c,
++            battery_c,
++            lid_closed: lid_closed(),
++            ..Status::empty(crate::session_status::count())
++        }
++    }
++}
++
++fn round1(v: f64) -> f64 {
++    (v * 10.0).round() / 10.0
++}
++
++/// Busy and total ticks over all cores.
++#[allow(deprecated)]
++fn cpu_ticks() -> Option<(u64, u64)> {
++    let mut count: libc::natural_t = 0;
++    let mut info: libc::processor_info_array_t = std::ptr::null_mut();
++    let mut len: libc::mach_msg_type_number_t = 0;
++    // SAFETY: the three out-pointers are live locals; the kernel fills them and hands us a
++    // VM region we free below.
++    let rc = unsafe {
++        libc::host_processor_info(
++            libc::mach_host_self(),
++            libc::PROCESSOR_CPU_LOAD_INFO,
++            &mut count,
++            &mut info,
++            &mut len,
++        )
++    };
++    if rc != libc::KERN_SUCCESS || info.is_null() {
++        return None;
++    }
++    // SAFETY: on success `info` points at `len` integers: `count` rows of CPU_STATE_MAX ticks.
++    let ticks = unsafe { std::slice::from_raw_parts(info as *const u32, len as usize) };
++    let (busy, total) = cpu_sum(ticks, count as usize);
++    // SAFETY: frees the region the kernel allocated above, exactly once.
++    unsafe {
++        libc::vm_deallocate(
++            libc::mach_task_self(),
++            info as libc::vm_address_t,
++            len as usize * std::mem::size_of::<libc::integer_t>(),
++        );
++    }
++    Some((busy, total))
++}
++
++/// Busy (user, system, nice) and total ticks of `cpus` rows of
++/// `[user, system, idle, nice]`.
++fn cpu_sum(ticks: &[u32], cpus: usize) -> (u64, u64) {
++    let state = libc::CPU_STATE_MAX as usize;
++    ticks
++        .chunks_exact(state)
++        .take(cpus)
++        .fold((0, 0), |(busy, total), t| {
++            let b = u64::from(t[libc::CPU_STATE_USER as usize])
++                + u64::from(t[libc::CPU_STATE_SYSTEM as usize])
++                + u64::from(t[libc::CPU_STATE_NICE as usize]);
++            (
++                busy + b,
++                total + b + u64::from(t[libc::CPU_STATE_IDLE as usize]),
++            )
++        })
++}
++
++fn cpu_pct(prev: (u64, u64), now: (u64, u64)) -> Option<f64> {
++    let total = now.1.checked_sub(prev.1).filter(|&t| t > 0)?;
++    let busy = now.0.checked_sub(prev.0)?;
++    Some(round1(100.0 * busy as f64 / total as f64).min(100.0))
++}
++
++/// A dictionary value, retained.
++fn dict_value(d: &CFDictionary, key: &str) -> Option<CFRetained<CFType>> {
++    let key = CFString::from_str(key);
++    // SAFETY: `d` and `key` are live CF objects; the value is borrowed from `d` and retained
++    // before `d` can change.
++    let v = unsafe { d.value((&*key as *const CFString).cast()) };
++    // SAFETY: a non-null value from a CF dictionary is a live CF object.
++    NonNull::new(v as *mut CFType).map(|p| unsafe { CFRetained::retain(p) })
++}
++
++fn dict_i64(d: &CFDictionary, key: &str) -> Option<i64> {
++    dict_value(d, key)?.downcast_ref::<CFNumber>()?.as_i64()
++}
++
++fn dict_f64(d: &CFDictionary, key: &str) -> Option<f64> {
++    dict_value(d, key)?.downcast_ref::<CFNumber>()?.as_f64()
++}
++
++fn dict_bool(d: &CFDictionary, key: &str) -> Option<bool> {
++    let v = dict_value(d, key)?;
++    let b = v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool);
++    b.or_else(|| Some(v.downcast_ref::<CFNumber>()?.as_i64()? != 0))
++}
++
++fn dict_string(d: &CFDictionary, key: &str) -> Option<String> {
++    Some(dict_value(d, key)?.downcast_ref::<CFString>()?.to_string())
++}
++
++/// One IOPS power source description, read out.
++#[derive(Default, Debug, Clone, PartialEq)]
++struct PowerSource {
++    kind: Option<String>,
++    current: Option<i64>,
++    max: Option<i64>,
++    charging: Option<bool>,
++    state: Option<String>,
++    to_empty: Option<i64>,
++}
++
++fn battery() -> Option<Battery> {
++    let blob = objc2_io_kit::IOPSCopyPowerSourcesInfo()?;
++    // SAFETY: `blob` is the live info blob the list is read from.
++    let list = unsafe { objc2_io_kit::IOPSCopyPowerSourcesList(Some(&*blob)) }?;
++    (0..list.count()).find_map(|i| {
++        // SAFETY: `i` is inside the array; its items are live power-source handles.
++        let ps = unsafe { list.value_at_index(i) } as *const CFType;
++        // SAFETY: `ps` is non-null (checked) and borrowed from `list`, which outlives the call.
++        let ps = unsafe { ps.as_ref() }?;
++        // SAFETY: `blob` and `ps` come from the same IOPS snapshot.
++        let d = unsafe { objc2_io_kit::IOPSGetPowerSourceDescription(Some(&*blob), Some(ps)) }?;
++        battery_from(&PowerSource {
++            kind: dict_string(&d, "Type"),
++            current: dict_i64(&d, "Current Capacity"),
++            max: dict_i64(&d, "Max Capacity"),
++            charging: dict_bool(&d, "Is Charging"),
++            state: dict_string(&d, "Power Source State"),
++            to_empty: dict_i64(&d, "Time to Empty"),
++        })
++    })
++}
++
++/// The internal battery's fields, or `None` for any other power source.
++fn battery_from(ps: &PowerSource) -> Option<Battery> {
++    if ps.kind.as_deref() != Some("InternalBattery") {
++        return None;
++    }
++    let pct = match (ps.current, ps.max) {
++        (Some(c), Some(m)) if m > 0 => Some((c * 100 / m).clamp(0, 100) as u8),
++        (Some(c), None) => Some(c.clamp(0, 100) as u8),
++        _ => None,
++    };
++    let on_ac = ps.state.as_deref().map(|s| s == "AC Power");
++    // -1 is "still calculating", 0 is "on AC".
++    let minutes_left = ps
++        .to_empty
++        .filter(|&m| m > 0 && on_ac != Some(true))
++        .map(|m| m as u32);
++    Some(Battery {
++        pct,
++        charging: ps.charging,
++        on_ac,
++        minutes_left,
++    })
++}
++
++/// A registry property of the first service of class `class`.
++fn service_property(class: &std::ffi::CStr, key: &str) -> Option<CFRetained<CFType>> {
++    use objc2_io_kit::{kIOMainPortDefault, IOObjectRelease, IORegistryEntryCreateCFProperty};
++    let matching = matching(class)?;
++    // SAFETY: `kIOMainPortDefault` is IOKit's constant default port; the call consumes the
++    // matching dictionary.
++    let service =
++        unsafe { objc2_io_kit::IOServiceGetMatchingService(kIOMainPortDefault, Some(matching)) };
++    if service == 0 {
++        return None;
++    }
++    let key = CFString::from_str(key);
++    // SAFETY: `service` is a live registry entry; the returned property is ours (+1).
++    let v = unsafe { IORegistryEntryCreateCFProperty(service, Some(&key), None, 0) };
++    IOObjectRelease(service);
++    v
++}
++
++/// IOKit's matching dictionary for `class`.
++fn matching(class: &std::ffi::CStr) -> Option<CFRetained<CFDictionary>> {
++    // SAFETY: `class` is a NUL-terminated string for the call.
++    let m = unsafe { objc2_io_kit::IOServiceMatching(class.as_ptr()) }?;
++    // SAFETY: a mutable dictionary is a dictionary.
++    Some(unsafe { CFRetained::cast_unchecked(m) })
++}
++
++fn lid_closed() -> Option<bool> {
++    let v = service_property(c"IOPMrootDomain", "AppleClamshellState")?;
++    v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool)
++}
++
++/// The busiest GPU's "Device Utilization %".
++fn gpu_pct() -> Option<f64> {
++    use objc2_io_kit::{
++        kIOMainPortDefault, IOIteratorNext, IOObjectRelease, IORegistryEntryCreateCFProperty,
++    };
++    let mut iter = 0;
++    // SAFETY: as in `service_property`; `iter` is a live out-pointer.
++    let rc = unsafe {
++        objc2_io_kit::IOServiceGetMatchingServices(
++            kIOMainPortDefault,
++            Some(matching(c"IOAccelerator")?),
++            &mut iter,
++        )
++    };
++    if rc != 0 || iter == 0 {
++        return None;
++    }
++    let key = CFString::from_str("PerformanceStatistics");
++    let mut best: Option<f64> = None;
++    loop {
++        let service = IOIteratorNext(iter);
++        if service == 0 {
++            break;
++        }
++        // SAFETY: `service` is a live registry entry; the returned property is ours (+1).
++        let stats = unsafe { IORegistryEntryCreateCFProperty(service, Some(&key), None, 0) };
++        IOObjectRelease(service);
++        let util = stats
++            .as_ref()
++            .and_then(|s| s.downcast_ref::<CFDictionary>())
++            .and_then(|d| dict_f64(d, "Device Utilization %"));
++        best = match (best, util) {
++            (Some(b), Some(u)) => Some(b.max(u)),
++            (b, u) => b.or(u),
++        };
++    }
++    IOObjectRelease(iter);
++    best.map(round1)
++}
++
++fn thermal() -> Option<&'static str> {
++    let state = objc2::rc::autoreleasepool(|_| {
++        objc2_foundation::NSProcessInfo::processInfo().thermalState()
++    });
++    thermal_name(state.0)
++}
++
++fn thermal_name(state: isize) -> Option<&'static str> {
++    ["nominal", "fair", "serious", "critical"]
++        .get(usize::try_from(state).ok()?)
++        .copied()
++}
++
++/// Highest plausible reading; a sensor that is off reads near -9200.
++fn max_valid(values: impl IntoIterator<Item = f64>) -> Option<f64> {
++    values
++        .into_iter()
++        .filter(|v| (1.0..=150.0).contains(v))
++        .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
++        .map(round1)
++}
++
++/// Chip and battery temperature from the private `IOHIDEventSystemClient`. Not public API:
++/// to drop it, delete this module and read `(None, None)` in [`Sampler::sample`].
++mod private_temps {
++    use super::*;
++
++    #[link(name = "IOKit", kind = "framework")]
++    unsafe extern "C" {
++        fn IOHIDEventSystemClientCreate(allocator: *const c_void) -> *mut CFType;
++        fn IOHIDEventSystemClientSetMatching(
++            client: *mut CFType,
++            matching: *const CFDictionary,
++        ) -> i32;
++        fn IOHIDEventSystemClientCopyServices(client: *mut CFType) -> *mut CFArray;
++        fn IOHIDServiceClientCopyProperty(
++            service: *const CFType,
++            key: *const CFString,
++        ) -> *mut CFType;
++        fn IOHIDServiceClientCopyEvent(
++            service: *const CFType,
++            kind: i64,
++            options: i32,
++            timestamp: i64,
++        ) -> *mut CFType;
++        fn IOHIDEventGetFloatValue(event: *const CFType, field: i32) -> f64;
++    }
++
++    const TEMPERATURE: i64 = 15;
++    const TEMPERATURE_FIELD: i32 = 15 << 16;
++
++    #[derive(Clone, Copy, PartialEq, Debug)]
++    pub(super) enum Kind {
++        Chip,
++        Battery,
++    }
++
++    /// The sensor a product name is, if one we read.
++    pub(super) fn kind_of(product: &str) -> Option<Kind> {
++        if product.starts_with("PMU tdie") {
++            Some(Kind::Chip)
++        } else if product == "gas gauge battery" {
++            Some(Kind::Battery)
++        } else {
++            None
++        }
++    }
++
++    /// The matched sensors, found once; a sweep then reads only these.
++    pub(super) struct Sensors {
++        _client: Option<CFRetained<CFType>>,
++        services: Vec<(Kind, CFRetained<CFType>)>,
++    }
++
++    impl Sensors {
++        pub(super) fn open() -> Sensors {
++            let mut out = Sensors {
++                _client: None,
++                services: Vec::new(),
++            };
++            // SAFETY: NULL is the default allocator; the client is ours (+1).
++            let Some(client) =
++                NonNull::new(unsafe { IOHIDEventSystemClientCreate(std::ptr::null()) })
++            else {
++                return out;
++            };
++            // SAFETY: a +1 CF object, adopted once.
++            let client = unsafe { CFRetained::from_raw(client) };
++            let (page_key, usage_key) = (
++                CFString::from_static_str("PrimaryUsagePage"),
++                CFString::from_static_str("PrimaryUsage"),
++            );
++            let (page, usage) = (CFNumber::new_i32(0xff00), CFNumber::new_i32(5));
++            let matching = CFDictionary::<CFString, CFNumber>::from_slices(
++                &[&*page_key, &*usage_key],
++                &[&*page, &*usage],
++            );
++            let raw = CFRetained::as_ptr(&client).as_ptr();
++            // SAFETY: `raw` is the live client and `matching` a live dictionary for the call.
++            unsafe { IOHIDEventSystemClientSetMatching(raw, matching.as_opaque()) };
++            // SAFETY: the live client; the array is ours (+1) or NULL.
++            let Some(list) = NonNull::new(unsafe { IOHIDEventSystemClientCopyServices(raw) })
++            else {
++                return out;
++            };
++            // SAFETY: a +1 CF array, adopted once.
++            let list = unsafe { CFRetained::from_raw(list) };
++            let product = CFString::from_static_str("Product");
++            for i in 0..list.count() {
++                // SAFETY: `i` is inside the array; its items are live service clients.
++                let item = unsafe { list.value_at_index(i) } as *mut CFType;
++                let Some(item) = NonNull::new(item) else {
++                    continue;
++                };
++                // SAFETY: a live CF object borrowed from `list`, retained to keep it.
++                let service = unsafe { CFRetained::retain(item) };
++                // SAFETY: the live service and key; the property is ours (+1) or NULL.
++                let name =
++                    NonNull::new(unsafe { IOHIDServiceClientCopyProperty(&*service, &*product) })
++                        // SAFETY: a +1 CF object, adopted once.
++                        .map(|p| unsafe { CFRetained::from_raw(p) });
++                let kind = name
++                    .as_ref()
++                    .and_then(|n| n.downcast_ref::<CFString>())
++                    .and_then(|n| kind_of(&n.to_string()));
++                if let Some(kind) = kind {
++                    out.services.push((kind, service));
++                }
++            }
++            out._client = Some(client);
++            out
++        }
++
++        /// (chip, battery) in °C.
++        pub(super) fn read(&self) -> (Option<f64>, Option<f64>) {
++            let reading = |want: Kind| {
++                let values =
++                    self.services
++                        .iter()
++                        .filter(|(k, _)| *k == want)
++                        .filter_map(|(_, s)| {
++                            // SAFETY: a live service client; the event is ours (+1) or NULL.
++                            let e = NonNull::new(unsafe {
++                                IOHIDServiceClientCopyEvent(&**s, TEMPERATURE, 0, 0)
++                            })?;
++                            // SAFETY: a +1 CF object, adopted once.
++                            let e = unsafe { CFRetained::from_raw(e) };
++                            // SAFETY: a live temperature event and its temperature field.
++                            Some(unsafe { IOHIDEventGetFloatValue(&*e, TEMPERATURE_FIELD) })
++                        });
++                max_valid(values.collect::<Vec<_>>())
++            };
++            (reading(Kind::Chip), reading(Kind::Battery))
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::net::{Ipv4Addr, SocketAddrV4};
++
++    fn v4(a: [u8; 4], port: u16) -> SocketAddr {
++        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(a), port))
++    }
++
++    /// The contract the Deck's panel builds against, key for key.
++    #[test]
++    fn the_json_has_the_contract_shape() {
++        let s = Status {
++            battery: Some(Battery {
++                pct: Some(75),
++                charging: Some(false),
++                on_ac: Some(true),
++                minutes_left: None,
++            }),
++            cpu_pct: Some(5.8),
++            gpu_pct: Some(48.0),
++            thermal: Some("nominal"),
++            chip_c: Some(43.5),
++            battery_c: Some(35.1),
++            lid_closed: Some(false),
++            ..Status::empty(1)
++        };
++        let want = format!(
++            "{{\"v\":1,\"battery\":{{\"pct\":75,\"charging\":false,\"on_ac\":true,\
++             \"minutes_left\":null}},\"cpu_pct\":5.8,\"gpu_pct\":48.0,\"thermal\":\"nominal\",\
++             \"chip_c\":43.5,\"battery_c\":35.1,\"lid_closed\":false,\"lid_awake\":\
++             {{\"setting\":false,\"state\":\"off\",\"reason\":null}},\"sessions\":1,\
++             \"host_version\":\"{}\",\"patches\":{PATCHES}}}",
++            env!("CARGO_PKG_VERSION")
++        );
++        assert_eq!(&*s.json(), want);
++        let empty: serde_json::Value = serde_json::from_str(&Status::empty(0).json()).unwrap();
++        for key in [
++            "battery",
++            "cpu_pct",
++            "gpu_pct",
++            "thermal",
++            "chip_c",
++            "battery_c",
++            "lid_closed",
++        ] {
++            assert!(empty[key].is_null(), "{key} fails soft to null");
++        }
++    }
++
++    /// Only a connection with both ends on the cable /30 is served.
++    #[test]
++    fn only_the_cable_is_served() {
++        let (mac, deck) = ([10, 77, 90, 2], [10, 77, 90, 1]);
++        let table = [
++            (mac, deck, true),
++            (deck, mac, true),
++            (mac, [192, 168, 1, 5], false),
++            ([192, 168, 1, 2], deck, false),
++            ([127, 0, 0, 1], [127, 0, 0, 1], false),
++            (mac, [10, 77, 90, 5], false),
++            ([10, 77, 91, 2], deck, false),
++        ];
++        for (local, peer, want) in table {
++            assert_eq!(
++                cable_pair(v4(local, 47970), v4(peer, 40000)),
++                want,
++                "{local:?} {peer:?}"
++            );
++        }
++        let mapped =
++            |a: [u8; 4]| SocketAddr::new(IpAddr::V6(Ipv4Addr::from(a).to_ipv6_mapped()), 1);
++        assert!(cable_pair(mapped(mac), mapped(deck)));
++        let v6 = SocketAddr::new("2001:db8::1".parse().unwrap(), 1);
++        assert!(!cable_pair(v6, v6));
++    }
++
++    #[test]
++    fn the_port_setting() {
++        assert_eq!(port_from(None), Some(DEFAULT_PORT));
++        assert_eq!(port_from(Some(" ")), Some(DEFAULT_PORT));
++        assert_eq!(port_from(Some("0")), None);
++        assert_eq!(port_from(Some("48000")), Some(48000));
++        assert_eq!(port_from(Some("x")), Some(DEFAULT_PORT));
++    }
++
++    /// GET of the one path answers the snapshot; anything else an empty error.
++    #[test]
++    fn only_get_of_the_status_path_answers() {
++        let ok = String::from_utf8(respond(
++            b"GET /deckwire/v1/status HTTP/1.1\r\nHost: x\r\n\r\n",
++            "{}",
++        ))
++        .unwrap();
++        assert!(ok.starts_with("HTTP/1.1 200 OK\r\n"));
++        assert!(ok.ends_with("\r\n\r\n{}") && ok.contains("Content-Length: 2\r\n"));
++        let status = |req: &[u8]| {
++            let r = String::from_utf8(respond(req, "{}")).unwrap();
++            assert!(r.ends_with("\r\n\r\n"), "no body on an error: {r}");
++            r.lines().next().unwrap().to_string()
++        };
++        assert_eq!(status(b"GET / HTTP/1.1\r\n\r\n"), "HTTP/1.1 404 Not Found");
++        assert_eq!(
++            status(b"GET /deckwire/v1/status?x HTTP/1.1\r\n\r\n"),
++            "HTTP/1.1 404 Not Found"
++        );
++        assert_eq!(
++            status(b"POST /deckwire/v1/status HTTP/1.1\r\n\r\n"),
++            "HTTP/1.1 405 Method Not Allowed"
++        );
++        assert_eq!(status(b""), "HTTP/1.1 400 Bad Request");
++        assert_eq!(status(b"\x16\x03\x01garbage"), "HTTP/1.1 400 Bad Request");
++    }
++
++    #[test]
++    fn a_long_request_is_cut() {
++        let long = vec![b'a'; 5000];
++        assert_eq!(read_head(&mut &long[..]).len(), MAX_REQUEST);
++        assert_eq!(read_head(&mut &b"GET / HTTP/1.1\r\n\r\nrest"[..]).len(), 22);
++    }
++
++    /// Missing keys fail soft; only the internal battery counts.
++    #[test]
++    fn battery_parser_with_missing_keys() {
++        let full = PowerSource {
++            kind: Some("InternalBattery".into()),
++            current: Some(75),
++            max: Some(100),
++            charging: Some(true),
++            state: Some("AC Power".into()),
++            to_empty: Some(0),
++        };
++        assert_eq!(
++            battery_from(&full),
++            Some(Battery {
++                pct: Some(75),
++                charging: Some(true),
++                on_ac: Some(true),
++                minutes_left: None,
++            })
++        );
++        let on_battery = PowerSource {
++            state: Some("Battery Power".into()),
++            to_empty: Some(312),
++            charging: Some(false),
++            ..full.clone()
++        };
++        assert_eq!(battery_from(&on_battery).unwrap().minutes_left, Some(312));
++        assert_eq!(
++            battery_from(&PowerSource {
++                to_empty: Some(-1),
++                ..on_battery
++            })
++            .unwrap()
++            .minutes_left,
++            None
++        );
++        let bare = PowerSource {
++            kind: Some("InternalBattery".into()),
++            ..PowerSource::default()
++        };
++        assert_eq!(battery_from(&bare), Some(Battery::default()));
++        assert_eq!(battery_from(&PowerSource::default()), None);
++        assert_eq!(
++            battery_from(&PowerSource {
++                kind: Some("UPS".into()),
++                ..full
++            }),
++            None
++        );
++    }
++
++    #[test]
++    fn cpu_and_sensor_parsers() {
++        // Two cores of [user, system, idle, nice].
++        assert_eq!(cpu_sum(&[10, 5, 80, 5, 20, 0, 70, 10, 99], 2), (50, 200));
++        assert_eq!(cpu_sum(&[1, 1], 1), (0, 0), "a short buffer reads nothing");
++        assert_eq!(cpu_pct((50, 200), (80, 400)), Some(15.0));
++        assert_eq!(cpu_pct((50, 200), (50, 200)), None, "no time passed");
++        assert_eq!(cpu_pct((50, 200), (40, 300)), None, "a counter went back");
++        assert_eq!(max_valid([38.7, 39.62, -9201.1, 0.0, 400.0]), Some(39.6));
++        assert_eq!(max_valid([-9201.1]), None);
++        assert_eq!(max_valid([]), None);
++        assert_eq!(thermal_name(0), Some("nominal"));
++        assert_eq!(thermal_name(3), Some("critical"));
++        assert_eq!(thermal_name(4), None);
++        assert_eq!(thermal_name(-1), None);
++        use private_temps::{kind_of, Kind};
++        assert_eq!(kind_of("PMU tdie14"), Some(Kind::Chip));
++        assert_eq!(kind_of("PMU tdev3"), None);
++        assert_eq!(kind_of("gas gauge battery"), Some(Kind::Battery));
++        assert_eq!(kind_of("NAND CH0 temp"), None);
++    }
++
++    /// A loopback round trip through the real server, with the cable filter swapped out.
++    #[test]
++    fn the_server_answers_and_the_filter_closes() {
++        let roundtrip = |allow: fn(SocketAddr, SocketAddr) -> bool| {
++            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
++            let port = listener.local_addr().unwrap().port();
++            let snap: Snapshot = Arc::new(Mutex::new("{\"v\":1}".into()));
++            std::thread::spawn(move || serve(listener, snap, allow));
++            let mut c = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
++            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
++            let _ = c.write_all(b"GET /deckwire/v1/status HTTP/1.1\r\n\r\n");
++            let mut out = String::new();
++            let _ = c.read_to_string(&mut out);
++            out
++        };
++        let served = roundtrip(|_, _| true);
++        assert!(served.starts_with("HTTP/1.1 200 OK") && served.ends_with("{\"v\":1}"));
++        assert_eq!(
++            roundtrip(cable_pair),
++            "",
++            "loopback is not the cable: closed unanswered"
++        );
++    }
++
++    /// Run on a Mac: `cargo test -p punktfunk-host --bin punktfunk-host deckwire_status -- --ignored --nocapture`.
++    #[test]
++    #[ignore = "reads this Mac's sensors"]
++    fn samples_this_mac() {
++        let mut s = Sampler::default();
++        for i in 0..3 {
++            let t0 = thread_cpu_time();
++            let w0 = std::time::Instant::now();
++            let json = s.sample().json();
++            println!(
++                "tick {i}: cpu {} us, wall {} us: {json}",
++                thread_cpu_time().saturating_sub(t0).as_micros(),
++                w0.elapsed().as_micros()
++            );
++            std::thread::sleep(Duration::from_secs(1));
++        }
++    }
++}
