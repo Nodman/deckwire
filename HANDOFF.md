@@ -147,14 +147,14 @@ it work on the Deck and Mac; **CI**; **unit** = tests on the build Mac only; **n
 
 ### What is installed where, right now
 
-- **Mac, `~/Applications/deckwire-dev/Punktfunk Host.app`:** patches 1 to 21 (binary sha256 starts
-  `e03bfb95`, plus the new web console payload). Installed at about 13:10 UTC on 2 December and
+- **Mac, `~/Applications/deckwire-dev/Punktfunk Host.app`:** patches 1 to 21 (unsigned binary sha256
+  starts `2a6b987c`, branch commit 6efd05f, plus the new web console payload). Installed at about 13:10 UTC on 2 December and
   **not started yet**: the owner left before starting it. Nothing of patches 20 and 21 has run in
   the installed host. The lid-closed setting is off; `pmset -g | grep SleepDisabled` is 0.
 - **Mac, helper:** **not installed.**
 - **Deck:** plugin 0.3.0 running. The plugin 0.4.0 zip is in `~/Downloads/deckwire.zip` (sha256
   starts `b42d05a4`), **not installed**.
-- **Durable local copies (not in git):** `~/deckwire-phase0/host-builds/`: `punktfunk-host-21b`
+- **Durable local copies (not in git):** `~/deckwire-phase0/host-builds/`: `punktfunk-host-21c`
   (the installed binary), `web-21/` (web console payload), `punktfunk-host-19`,
   `backup-patch19.app` (the previous working app), `signing/host.ent` and `signing/bun.ent`,
   `design-lid-status.md` (design report for the two features below). Plugin zips:
@@ -168,20 +168,20 @@ to `main`; `patch-21`, `lid-awake` and `mac-status` are pushed as branches.
 
 | Part | Branch (worktree) | Commit | Level |
 |---|---|---|---|
-| Patch 20: read-only Mac status, `GET /deckwire/v1/status` on port 47970, cable peers only | inside `patch-21` (`~/repos/deckwire-patch21`) | 2a04ce5 | unit; the reader ran on this Mac |
+| Patch 20: read-only Mac status, `GET /deckwire/v1/status` on port 47970, cable peers only | inside `patch-21` (`~/repos/deckwire-patch21`) | 6efd05f | unit; the reader ran on this Mac |
 | Plugin 0.4.0: "Mac" section, toasts at 30% and 10% Mac battery, heat, lid-awake states | `mac-status` (`~/repos/deckwire-macstatus`) | ee901dc | unit; CI green (run 46881107937) |
 | Helper `deckwire-lidawake`: root LaunchDaemon in `mac-host/lidawake/` | `lid-awake` (`~/repos/deckwire-lidawake`) | b985e04 | unit 87, e2e 30 with a fake `pmset`; nothing ran as root |
-| Patch 21: the host holds the helper during a native session; toggle in the web console (Settings, System); real `lid_awake` state in the status JSON | `patch-21` | 2a04ce5 | unit; the client ran against the helper's test build |
+| Patch 21: the host holds the helper during a native session; toggle in the web console (Settings, System); real `lid_awake` state in the status JSON | `patch-21` | 6efd05f | unit; the client ran against the helper's test build |
 
 - **Owner's decisions:** Deck toasts at 30% and 10% Mac battery. The helper stops at 5% battery
   (20 s warning first) and at thermal "serious" (at "critical" at once). The switch is a toggle in
   the host's settings page, off by default. Nothing on the Deck may change the Mac.
 - **Reviews:** an independent agent reviewed the helper (4 should-fix, all fixed in b985e04) and
   patch 21 (3 should-fix: a wedged stream thread kept the hold, toggle off mid-session, a Sleep
-  race; all fixed in 2a04ce5). **A narrow re-check of the 2a04ce5 fixes was requested; its answer
-  had not arrived when this was written.** One point to confirm in it: after all holding sessions
-  are stopping, a later live session starts a fresh hold (the agent's deviation, for quick
-  reconnects). If the answer is lost, ask for the re-check again before lid-closed play is used.
+  race; all fixed in 2a04ce5). A re-check of those fixes confirmed them and found that GameStream
+  (Moonlight) sessions still took a hold with no wedge protection; fixed in 6efd05f: only native
+  and browser sessions hold. That last commit (4 small changes) is unit-tested and not re-reviewed.
+  The reviewer's verdict for 2a04ce5: safe for a supervised test with the native client.
 - **Fail-safe summary:** sleep is allowed again at stream end and at host quit or crash (at once),
   host hang (30 s), Deck gone (about 8 s, QUIC idle), helper crash or reboot (on restart). Known
   residual risks are listed in `mac-host/lidawake/README.md`.
@@ -203,7 +203,7 @@ to `main`; `patch-21`, `lid-awake` and `mac-status` are pushed as branches.
    `sudo ./install.sh`, type `yes`. Then the manual tests in that folder's README: value 0 after
    install; a `nc -U` hold gives 1; closing gives 0; `kill -9` of the helper while held gives 0
    after the restart; peer test 11. Later: the reboot test and the battery floor test.
-5. **Lid-closed play:** only after the re-check answer. Toggle on in the web console, stream with
+5. **Lid-closed play:** toggle on in the web console, stream with
    the lid open: log `lid-awake: state state=on`, `SleepDisabled` 1, status JSON `"state":"on"`.
    End the stream: 0 at once. `kill -9` the host mid-stream: 0 at once. Toggle off mid-stream: 0
    within 10 s. "Sleep host" from the Deck during a stream: the Mac sleeps. Pull the cable with
@@ -221,9 +221,13 @@ to `main`; `patch-21`, `lid-awake` and `mac-status` are pushed as branches.
   **Not built.** Candidates: `SMAppService.daemon` with the helper inside the app bundle, or the
   host running the installer through an authorization prompt. The design report explains why the
   script came first (the app is re-signed often during development).
-- My reading of the owner's words: no command-line steps for the user. Ask the owner whether they
-  also mean the helper should not sit idle in the background. It could be started on demand by
-  launchd, but something must still reset the setting at boot.
+- The owner's picture (2 December): toggle in the host, password once, then the helper acts only
+  around a stream. They asked why the helper runs from boot. Answer given: `disablesleep` is
+  stored on disk, so after a hard power loss during a stream it stays 1; something with root must
+  set 0 at boot. Proposed and awaiting the owner's answer: make the helper on-demand (launchd
+  starts it at boot for a moment to set 0, and when the host connects; it exits when idle), built
+  together with the host-installs-the-helper step. First device tests use today's always-running
+  version.
 - The same wish applies to the Mac's cable MTU (`STATUS.md` product item 17) and to the
   lid-closed switch (item 18): handled by the host, not by commands.
 
