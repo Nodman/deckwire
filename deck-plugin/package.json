@@ -1,6 +1,6 @@
 {
     "name": "deckwire",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "Steam Deck as a wired controller, mouse and network link for a Mac over one USB-C cable. Fork of Deck as Controller 0.6.8.",
     "type": "module",
     "scripts": {

@@ -38,6 +38,7 @@ MODES = {
     "shared": ["--functions", "ncm,dualsense", "--shared"],  # USB DualSense beside Steam
 }
 DEFAULT_MODE = "network"
+LARGE_ARGS = ["--mtu", str(gadget_mod.MTU_MAX)]  # "Large packets": combines with every mode
 DEFAULT_ARGS = " ".join(MODES[DEFAULT_MODE])
 HANDOVER_MAX_AGE = 120.0  # seconds: an update's _uninstall to the new version's _main
 UNINSTALL_BUDGET = 4.0  # seconds for all of _uninstall (Decky kills at 5)
@@ -174,8 +175,23 @@ def mode_args(mode: str, keep_back: bool = False) -> list[str]:
     return args
 
 
+def _without(args: list[str], flag: str) -> list[str]:
+    """args without `flag` and its value."""
+    out = list(args)
+    if flag in out[:-1]:
+        i = out.index(flag)
+        del out[i:i + 2]
+    return out
+
+
+def with_large(args: list[str], large: bool) -> list[str]:
+    """args with "Large packets" on or off, the rest kept."""
+    return _without(args, "--mtu") + (LARGE_ARGS if large else [])
+
+
 def describe_args(args: list[str]) -> dict:
-    """What `up ARGS` does, for the panel: mode network, shared or custom (anything else)."""
+    """What `up ARGS` does, for the panel: mode network, shared or custom (anything else),
+    and whether "Large packets" (any --mtu) is on."""
     def value(flag):
         return args[args.index(flag) + 1] if flag in args[:-1] else None
     mask = value("--mask") or ""
@@ -183,12 +199,10 @@ def describe_args(args: list[str]) -> dict:
         keep_back = set(parse_mask(mask)) >= set(BACK_BUTTONS.split(","))
     except ValueError:
         keep_back = False
-    base = list(args)
-    if "--mask" in base[:-1]:
-        i = base.index("--mask")
-        del base[i:i + 2]
+    base = _without(_without(args, "--mask"), "--mtu")
     mode = next((m for m, a in MODES.items() if a == base), "custom")
-    return {"mode": mode, "keep_back": keep_back, "mask": mask, "args": " ".join(args)}
+    return {"mode": mode, "keep_back": keep_back, "mask": mask,
+            "large": value("--mtu") is not None, "args": " ".join(args)}
 
 
 def load_cli(source: str):
@@ -595,8 +609,19 @@ class Cable:
         return self.unit()
 
     def set_mode(self, mode: str, keep_back: bool = False) -> dict:
-        args = mode_args(mode, keep_back)
         cfg = self.config()
+        large = describe_args(cfg["args"])["large"]
+        return self._set_args(with_large(mode_args(mode, keep_back), large), cfg)
+
+    def set_large(self, on: bool) -> dict:
+        """"Large packets" on or off; the mode (even a custom one) stays."""
+        cfg = self.config()
+        if describe_args(cfg["args"])["large"] == bool(on):
+            return self.unit()
+        return self._set_args(with_large(cfg["args"], on), cfg)
+
+    def _set_args(self, args: list[str], cfg: dict) -> dict:
+        """Write the config; restart the cable if it runs and the args changed."""
         if cfg["exists"] and cfg["args"] == args:
             return self.unit()
         boot = cfg["boot"] if cfg["boot"] is not None else self.boot_wanted()

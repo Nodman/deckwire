@@ -123,6 +123,7 @@ def test_mode_change_while_on_restarts_with_new_args(env):
                                                                       ("start", UNIT_NAME)]
     s = cable.status()
     assert s["running"] == {"mode": "shared", "keep_back": True, "mask": "l4,r4,l5,r5",
+                            "large": False,
                             "args": "--functions ncm,dualsense --shared --mask l4,r4,l5,r5"}
     fake.calls.clear()
     cable.set_mode("shared", keep_back=True)  # the same again: nothing
@@ -134,6 +135,48 @@ def test_mode_change_while_off_only_writes_the_config(env):
     cable.set_mode("shared")
     assert fake.verbs() == [] and not os.path.exists(p.unit_file)
     assert cable.status()["config"]["mode"] == "shared"
+
+
+def test_large_packets_combine_with_every_mode(env):
+    cable, fake, p, _ = env
+    config = lambda: service.parse_config(open(p.config_file).read())  # noqa: E731
+    cable.set_large(True)  # off: only the config
+    assert fake.verbs() == []
+    assert config() == ["--functions", "ncm", "--mtu", "7986"]
+    c = cable.status()["config"]
+    assert (c["mode"], c["large"]) == ("network", True)  # not "custom"
+    cable.set_mode("shared", keep_back=True)  # a mode pick keeps it
+    assert config() == ["--functions", "ncm,dualsense", "--shared", "--mask", "l4,r4,l5,r5",
+                        "--mtu", "7986"]
+    c = cable.status()["config"]
+    assert (c["mode"], c["keep_back"], c["large"]) == ("shared", True, True)
+    cable.set_large(False)  # and the switch keeps the mode
+    assert config() == ["--functions", "ncm,dualsense", "--shared", "--mask", "l4,r4,l5,r5"]
+    cable.set_mode("network")
+    assert cable.status()["config"]["large"] is False
+
+
+def test_large_packets_change_while_on_restarts(env):
+    cable, fake, _, _ = env
+    cable.turn_on()
+    fake.calls.clear()
+    cable.set_large(True)
+    assert [v for v in fake.verbs() if v[0] in ("stop", "start")] == [("stop", UNIT_NAME),
+                                                                      ("start", UNIT_NAME)]
+    r = cable.status()["running"]
+    assert (r["mode"], r["large"], r["args"]) == ("network", True, "--functions ncm --mtu 7986")
+    fake.calls.clear()
+    cable.set_large(True)  # the same again: nothing
+    assert fake.verbs() == []
+
+
+def test_large_packets_keep_a_custom_mode(env):
+    cable, _, p, _ = env
+    service.write_file(p.config_file, service.config_text("--functions ncm --speed high-speed"))
+    cable.set_large(True)
+    assert service.parse_config(open(p.config_file).read()) == [
+        "--functions", "ncm", "--speed", "high-speed", "--mtu", "7986"]
+    assert cable.status()["config"]["mode"] == "custom"
 
 
 def write_script_install(cable: Cable, fake: FakeSystemd, args: str = "--functions ncm"):
@@ -345,6 +388,14 @@ def test_describe_and_mode_args():
     assert d["mode"] == "shared" and d["keep_back"] is True
     assert service.describe_args(["--functions", "ncm,dualsense", "--shared",
                                   "--mask", "l4"])["keep_back"] is False
+    d = service.describe_args(["--functions", "ncm,dualsense", "--shared", "--mtu", "7986",
+                               "--mask", "l4,r4,l5,r5"])
+    assert (d["mode"], d["keep_back"], d["large"]) == ("shared", True, True)
+    assert service.describe_args(["--functions", "ncm"])["large"] is False
+    assert service.LARGE_ARGS == ["--mtu", "7986"]
+    assert service.with_large(["--functions", "ncm", "--mtu", "4000"], True) == \
+        ["--functions", "ncm", "--mtu", "7986"]
+    assert service.with_large(["--mtu", "7986", "--functions", "ncm"], False) == ["--functions", "ncm"]
 
 
 def test_config_keeps_the_boot_key():

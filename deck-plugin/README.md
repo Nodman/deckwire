@@ -41,12 +41,25 @@ has exited on its own (for example, refused because a console `up` owns the cabl
 | **Start with the Deck** | Saved in `cable.env` (`DECKWIRE_START_WITH_DECK`). The unit is enabled only while the cable is on **and** this is on; the panel says so ("Starts with the Deck only while the switch above is on"). Off means off: a switched-off cable stays off after a restart. Default off. |
 | **Controller** | **Network only (controller over the stream)**, default: `--functions ncm`; the Punktfunk client forwards the pad as a virtual DualSense Edge (host with the HID virtual device entitlement). **USB controller shared with Steam**: `--functions ncm,dualsense --shared`, the fallback for a host without it. Changing it while on restarts the cable (asks first). |
 | **Keep the back buttons for Steam** | Shared mode only: adds `--mask l4,r4,l5,r5`. |
-| Status | Cable plugged in or not, USB speed, Mac address leased, firewall opened, the controller mode the running process really got (`/proc/<pid>/cmdline`), received Mbit/s on the cable and on Wi-Fi. |
+| **Large packets** | Adds `--mtu 7986` (see [Large packets](#large-packets)). Works with every mode: a mode pick keeps it, the switch keeps the mode. Changing it while on restarts the cable (asks first). Default off. |
+| Status | Cable plugged in or not, USB speed, Mac address leased, firewall opened, the active MTU (with Large packets on; a warning if the kernel kept another), the controller mode the running process really got (`/proc/<pid>/cmdline`), received Mbit/s on the cable and on Wi-Fi. |
 | Warnings | The daemon's hints from `/run/deckwire/link.json` ("Allow accessory", "replug", USB 2 cable, no DHCP request), why a start fails (last journal line), Deck as Controller or another gadget on the port, a cable started by hand or by the old `deckwire-gadget.service` (with a **Stop it** button), and "Wi-Fi busy, cable idle" while a cable is up (STATUS item 15). New warnings also come as toasts while the panel is closed. |
 | **Update waiting** | The running cable uses older code than the plugin. **Restart the cable** brings the copy up to date. A running unit's files are never changed. |
 
 Everything shown is read from `systemctl show`, `/proc`, sysfs and `/run/deckwire`, never from
 what the panel last asked for. The panel polls once a second only while it is open.
+
+### Large packets
+
+The switch runs the cable at MTU 7986 instead of 1500: fewer, bigger packets. Device-verified
+2 December 2026.
+
+- **One-time setup on the Mac.** The Mac ignores the MTU in DHCP (option 26). Find the cable's
+  interface: the one with address 10.77.90.2 (`ifconfig | grep -B4 10.77.90.2`, e.g. `en7`).
+  Then run `sudo networksetup -setMTU <cable interface> 7986`. macOS keeps it across replugs.
+- **Measured** (Punktfunk; it sends jumbo shards from the second session on): send time p50
+  4.0 → 2.2 ms (with `PUNKTFUNK_DELIVERY=burst` on the host), p99 11.2 → 4.2 ms, no loss.
+- **Switch off, Mac still at 7986:** harmless. The Mac falls back to 1500 by itself.
 
 **Taking over an install by `scripts/deckwire-service.py`:** the panel shows it as it is (on,
 started at boot, its mode, "update waiting" if its copy is older). Nothing is stopped or rewritten
@@ -349,14 +362,14 @@ sudo bin/deckwire-gadget usb-mode [status|on|off] [--backup-dir DIR]
   [Sharing the controller with Steam](#sharing-the-controller-with-steam)). ⋯ is SteamOS's
   then, so stop it with `down`. `--pad-mode` does nothing with it. `--mask l4,r4` keeps the
   named buttons from the Mac (with `--shared` only).
-- `--mtu N` (1280-7986) is an **experiment, not device-verified**. Without it nothing changes (MTU
+- `--mtu N` (1280-7986), device-verified 2 December 2026 (the panel's **Large packets** uses 7986).
+  Without it nothing changes (MTU
   1500). With it, `up` writes `max_segment_size` = N + 14 to the NCM function before it is linked
   (Linux 6.8+ f_ncm; the kernel caps it at 8000 and refuses it later), sets `usb0` to MTU N, and
-  sends N to the Mac as DHCP option 26. If the kernel lacks or refuses the attribute, it logs one
-  warning and the link runs at 1500. `status --json` shows `net.mtu_asked` and `net.mtu` (active).
-  Whether macOS then allows an MTU above 1500 on the cable is unknown. In the service, put it in
-  `DECKWIRE_UP_ARGS` (e.g. `--functions ncm --mtu 7986`); the panel then shows a custom mode, and
-  choosing a mode there drops the flag.
+  sends N to the Mac as DHCP option 26 (macOS ignores it). If the kernel lacks or refuses the
+  attribute, it logs one warning and the link runs at 1500. `status --json` shows `net.mtu_asked`
+  and `net.mtu` (active). The Mac's MTU range then goes up to N; set it once with `networksetup`
+  (see [Large packets](#large-packets)).
 - **Known gap:** `up --grab` killed with SIGKILL (or by the out-of-memory killer) can't clean up: the
   Deck's controls stay away from Steam and the gadget stays bound (checked with dummy_hcd). Recover
   with `sudo bin/deckwire-gadget down` (or a plugin reload, or a reboot).
@@ -687,6 +700,15 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
     the panel shows "Started outside the plugin"; the switch refuses with a message; **Stop it** ends it. ___
 19. Uninstall: `S` → not-found or inactive/disabled; `ls /etc/deckwire /var/lib/deckwire` → missing;
     `pgrep -af deckwire-gadget` → nothing. ___
+
+**Large packets** (the Mac set once to 7986, see [Large packets](#large-packets))
+
+20. Cable on, **Large packets** on, confirm. Link back; Status shows "Large packets: MTU 7986";
+    `cat /etc/deckwire/cable.env` ends with `--mtu 7986`; mode unchanged. ___
+21. With it on, switch the mode to "USB controller shared with Steam" and back: `--mtu 7986`
+    stays in `cable.env`; the mode never shows "Custom". ___
+22. **Large packets** off: link back at 1500 (`ip link show usb0`); the Mac falls back to 1500
+    and the stream works. ___
 
 ## Device test checklist
 
