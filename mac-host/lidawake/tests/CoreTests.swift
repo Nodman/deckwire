@@ -161,14 +161,27 @@ func testCriticalSkipsGrace() {
 }
 
 func testShouldSleep() {
-    let closed = Lid(closed: true, causesSleep: true)
-    expect(shouldSleep(held: false, readback: false, lid: closed), "off, lid closed: sleep")
-    expect(!shouldSleep(held: false, readback: false, lid: Lid(closed: false, causesSleep: true)), "lid open: no sleep")
-    expect(!shouldSleep(held: false, readback: false, lid: Lid(closed: true, causesSleep: false)), "external display: no sleep")
-    expect(!shouldSleep(held: true, readback: false, lid: closed), "new hold: no sleep")
-    expect(!shouldSleep(held: false, readback: true, lid: closed), "still disabled: no sleep")
-    expect(!shouldSleep(held: false, readback: nil, lid: closed), "read-back unknown: no sleep")
-    expect(!shouldSleep(held: false, readback: false, lid: nil), "lid unknown: no sleep")
+    let closedYes = Lid(closed: true, causesSleep: true)
+    let closedNo = Lid(closed: true, causesSleep: false)
+    // Power-on sample decides; the live flag is ignored.
+    expect(shouldSleep(held: false, readback: false, lid: closedYes, desk: false), "not desk, lid closed: sleep")
+    expect(shouldSleep(held: false, readback: false, lid: closedNo, desk: false), "not desk, live flag No (AC): still sleep")
+    expect(!shouldSleep(held: false, readback: false, lid: closedYes, desk: true), "desk mode: no sleep")
+    expect(!shouldSleep(held: false, readback: false, lid: Lid(closed: false, causesSleep: true), desk: false), "lid open: no sleep")
+    expect(!shouldSleep(held: true, readback: false, lid: closedYes, desk: false), "held: no sleep")
+    expect(!shouldSleep(held: false, readback: true, lid: closedYes, desk: false), "still disabled: no sleep")
+    expect(!shouldSleep(held: false, readback: nil, lid: closedYes, desk: false), "read-back unknown: no sleep")
+    expect(!shouldSleep(held: false, readback: false, lid: nil, desk: false), "lid unknown: no sleep")
+    // Start path: no sample, live flag.
+    expect(shouldSleep(held: false, readback: false, lid: closedYes, desk: nil), "start, live Yes: sleep")
+    expect(!shouldSleep(held: false, readback: false, lid: closedNo, desk: nil), "start, live No: no sleep")
+}
+
+func testDeskMode() {
+    expect(!deskMode(Lid(closed: false, causesSleep: true)), "lid open, Yes: not desk")
+    expect(deskMode(Lid(closed: true, causesSleep: true)), "lid already closed at power on: desk")
+    expect(deskMode(Lid(closed: false, causesSleep: false)), "lid open, No (external display on AC): desk")
+    expect(!deskMode(nil), "unreadable: not desk")
 }
 
 func testSleepnowResult() {
@@ -312,6 +325,7 @@ enum Tests {
         testStopWhileHeld()
         testCriticalSkipsGrace()
         testShouldSleep()
+        testDeskMode()
         testSleepnowResult()
         testDefaults()
         testReleaseArgs()

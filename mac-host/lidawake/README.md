@@ -53,11 +53,20 @@ Lid sleep:
   host that reconnects after a helper restart mid-stream cancels it. If the start reset fails, the
   first later off uses this rule, unless power was turned on in between (then it is an ordinary
   off).
+- `AppleClamshellCausesSleep` is not trustworthy after the lid closed under our hold: on AC it
+  reads No and stays No, with no external display (macOS shows a placeholder display while awake
+  with the lid closed). With the lid open it is right. So the daemon samples it at power on:
+  - At each power on (before setting 1) it reads the lid. Desk mode = lid already closed (real
+    clamshell mode: awake with the lid closed and `SleepDisabled` 0), or CausesSleep No (external
+    display on AC). Unreadable counts as not desk mode: the bag case matters more.
+  - Later holds while power is on do not sample again. The next power on does.
 - It runs `pmset sleepnow` (5 s timeout) only if: no hold is active again, `SleepDisabled` reads
-  back 0, the lid is closed, and CausesSleep is Yes. CausesSleep No means an external display
-  (clamshell mode): no sleep.
+  back 0, the lid is closed, and the power-on sample was not desk mode. The live CausesSleep is
+  logged but not used.
+- Start path (a crash left 1, no sample): it uses the live CausesSleep instead.
 - The 5 s delay lets the Deck reconnect after a quick session restart without the Mac sleeping.
-- Log: `lid closed: requesting sleep (power off: <why>)`. Skips with the lid closed are logged;
+- Log: `desk mode <true|false> at power on (lid closed=… causesSleep=…)`, and
+  `lid closed: requesting sleep (power off: <why>; deskMode=… causesSleep=…)`. Skips with the lid closed are logged;
   loudly (fault) when the lid state or `SleepDisabled` cannot be read. A `sleepnow` with no exit
   code (killed after 5 s, or not started) is a note only if the Mac slept meanwhile (monotonic
   clock ran over 1 s ahead of `CLOCK_UPTIME_RAW`); otherwise a fault. A hold active again at the
@@ -177,8 +186,10 @@ Example:
   (after the 5 s timeout); off failure → retried; off with unreadable read-back → accepted once;
   outside changes corrected; bad and long lines; a line split across writes; a client that does
   not read is dropped; an accept flood does not stop the checks; connection limit; socket mode 0600;
-  lid sleep: closed lid → `sleepnow` only after 0; lid open, or opened during the delay → none;
-  external display → none; lid unreadable → none, loud; new hold within the delay → none; a hold
+  lid sleep: lid open at power on, closed at the check → `sleepnow` only after 0, also when the live
+  flag reads No (the AC case); lid closed at power on → none; external display at power on → none;
+  lid unreadable at power on → sleep; a new power on samples again, a later hold does not; start
+  path uses the live flag; lid open, or opened during the delay → none; lid unreadable → none, loud; new hold within the delay → none; a hold
   that comes and goes → one sleep; a refused hold does not block it; battery stop, thermal stop
   and ping timeout → sleep; SIGTERM → none; no read-back 0 → none, loud; `sleepnow` failure loud,
   `sleepnow` hang without a sleep loud; hold active again → note only; failed start reset, then a
@@ -234,13 +245,15 @@ Terminal A holds, terminal B checks. Run the steps in order.
      `sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.deckwire.lidawake.plist`.
 10. Lid. Hold in A, on battery, close the lid for 2 minutes, open: A printed all the time
     (`pmset -g log | grep -iE 'sleep|wake'` shows no sleep).
-11. Lid sleep, with no third-party power tool running (quit AlDente and the like):
-    - Stream from the Deck on battery, close the lid, end the stream on the Deck.
+11. Lid sleep, with no third-party power tool running (quit AlDente and the like). Must pass both
+    on AC and on battery:
+    - Start the stream with the lid open and no external display. Close the lid. End the stream
+      on the Deck.
     - The Mac sleeps within about 40 s. Check after wake:
-      `pmset -g log | grep -E ' Sleep |Clamshell'` and the daemon log line
-      `lid closed: requesting sleep`.
-    - With an external display and the lid closed: the Mac stays awake, the log says
-      `causesSleep=false`.
+      `pmset -g log | grep -E ' Sleep |Clamshell'` and the daemon log lines
+      `desk mode false at power on` and `lid closed: requesting sleep`.
+    - Desk check, on AC: external display attached and the lid closed before the stream starts.
+      End the stream: the Mac stays awake, the log says `deskMode=true`.
 12. Peer-uid check. File mode 0600 already blocks other users, so open the file first:
     - `sudo chmod 666 /var/run/deckwire/lidawake.sock`
     - `echo ping | sudo -u nobody nc -U /var/run/deckwire/lidawake.sock` → `refused not-allowed`
@@ -287,6 +300,10 @@ Paths where `disablesleep` could stay 1, or the Mac could stay awake with the li
   daemon sets 0 but requests no sleep, so the Mac stays awake until the lid is opened and closed
   again. Do not update or uninstall during a lid-closed stream.
 - A Deck that reconnects later than 5 s after the off finds the Mac asleep. Intended.
+- Desk mode is sampled once, at power on. Known cost: a desk user who closes the lid during a
+  stream (external display, AC), or attaches a display mid-stream, gets a sleep at stream end.
+- Start path on AC: no sample, so the live CausesSleep is used. On AC it may read No after the lid
+  closed, and the Mac stays awake. Accepted: a Mac on a charger is rarely in a bag.
 - Start path, what is left:
   - A crash or power loss left 1, then boot with the lid closed on a desk: if the external
     display is not up 15 s after the daemon starts, the Mac is put to sleep once.

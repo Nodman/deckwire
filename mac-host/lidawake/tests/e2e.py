@@ -521,9 +521,12 @@ def accept_flood_keeps_checks_running():
     finally: d.stop()
 
 
-def release_with_lid(d):
+def release_with_lid(d, at_hold="0 1", at_release="1 1"):
+    """Power on with the lid as at_hold, then set the lid to at_release and release."""
+    d.write("lid", at_hold)
     c = d.client()
     eq(c.cmd("hold"), "on", "hold")
+    d.write("lid", at_release)
     c.close()
     until(lambda: d.state() == "0", 1, "off")
 
@@ -534,8 +537,10 @@ def lid_closed_release_sleeps():
     try:
         time.sleep(0.9)
         eq(d.sleeps(), 0, "no sleep at start when it was 0")
+        d.write("lid", "0 1")
         c = d.client()
         eq(c.cmd("hold"), "on", "hold")
+        d.write("lid", "1 1")
         time.sleep(0.5)
         eq(d.sleeps(), 0, "no sleep while held")
         t = time.time()
@@ -544,7 +549,7 @@ def lid_closed_release_sleeps():
         took = time.time() - t
         eq(0.25 < took < 1.0, True, f"after the 300 ms delay ({took:.2f} s)")
         eq(d.calls()[-2:], ["-a disablesleep 0", "sleepnow"], "only after setting 0")
-        eq("lid closed: requesting sleep (power off: no hold)" in d.log(), True, "logged with reason")
+        eq("lid closed: requesting sleep (power off: no hold; deskMode=false causesSleep=true)" in d.log(), True, "logged with reason")
     finally: d.stop()
 
 
@@ -583,7 +588,7 @@ def start_reconnect_cancels_sleep():
 def lid_open_no_sleep():
     d = Daemon(lid="0 1")
     try:
-        release_with_lid(d)
+        release_with_lid(d, at_release="0 1")
         time.sleep(0.6)
         eq(d.sleeps(), 0, "no sleep with the lid open")
     finally: d.stop()
@@ -601,21 +606,89 @@ def lid_opened_during_delay_no_sleep():
 
 
 @test
-def lid_closed_external_display_no_sleep():
-    d = Daemon(lid="1 0")
+def sample_wins_over_live_flag():
+    d = Daemon()
     try:
-        release_with_lid(d)
+        release_with_lid(d, at_hold="0 1", at_release="1 0")
+        until(lambda: d.sleeps() == 1, 2, "AC case: live flag No after close, still sleep")
+        eq("deskMode=false causesSleep=false" in d.log(), True, "both values logged")
+    finally: d.stop()
+
+
+@test
+def lid_closed_at_hold_no_sleep():
+    d = Daemon()
+    try:
+        release_with_lid(d, at_hold="1 1", at_release="1 1")
         time.sleep(0.6)
-        eq(d.sleeps(), 0, "clamshell mode: no sleep")
-        eq("causesSleep=false" in d.log(), True, "logged")
+        eq(d.sleeps(), 0, "real clamshell mode: no sleep")
+        eq("lid closed, no sleep request: deskMode=true" in d.log(), True, "logged")
+    finally: d.stop()
+
+
+@test
+def external_display_at_hold_no_sleep():
+    d = Daemon()
+    try:
+        release_with_lid(d, at_hold="0 0", at_release="1 1")
+        time.sleep(0.6)
+        eq(d.sleeps(), 0, "external display on AC at hold: no sleep, even if live flag says Yes")
+    finally: d.stop()
+
+
+@test
+def unreadable_at_hold_counts_as_not_desk():
+    d = Daemon()
+    try:
+        release_with_lid(d, at_hold="garbage", at_release="1 0")
+        until(lambda: d.sleeps() == 1, 2, "bag case wins")
+        eq("desk mode false at power on (lid unreadable)" in d.log(), True, "logged")
+    finally: d.stop()
+
+
+@test
+def new_power_on_resamples():
+    d = Daemon()
+    try:
+        release_with_lid(d, at_hold="0 0", at_release="1 1")
+        time.sleep(0.6)
+        eq(d.sleeps(), 0, "first stream: desk mode")
+        release_with_lid(d, at_hold="0 1", at_release="1 0")
+        until(lambda: d.sleeps() == 1, 2, "second stream sampled again: not desk")
+    finally: d.stop()
+
+
+@test
+def later_hold_does_not_resample():
+    d = Daemon(lid="0 1")
+    try:
+        a = d.client()
+        eq(a.cmd("hold"), "on", "first hold samples: not desk")
+        d.write("lid", "0 0")
+        b = d.client()
+        eq(b.cmd("hold"), "on", "second hold while on")
+        d.write("lid", "1 1")
+        a.close(); b.close()
+        until(lambda: d.sleeps() == 1, 2, "first sample kept")
+        eq(d.log().count("desk mode"), 1, "sampled once")
+    finally: d.stop()
+
+
+@test
+def start_path_uses_live_flag():
+    d = Daemon(lid="1 0", state="1")
+    try:
+        time.sleep(1.3)
+        eq(d.sleeps(), 0, "start, live No: no sleep (residual on AC)")
+        eq("lid closed, no sleep request: deskMode=none causesSleep=false" in d.log(), True, "logged")
     finally: d.stop()
 
 
 @test
 def lid_unreadable_no_sleep_loud():
-    d = Daemon(lid="garbage")
+    d = Daemon()
     try:
-        release_with_lid(d)
+        release_with_lid(d, at_release="garbage")
         until(lambda: "ERROR lid state unreadable; no sleep request" in d.log(), 2, "loud log")
         eq(d.sleeps(), 0, "no sleep")
     finally: d.stop()
@@ -660,10 +733,11 @@ def refused_hold_in_delay_still_sleeps():
 
 @test
 def battery_stop_with_lid_closed_sleeps():
-    d = Daemon(lid="1 1", sensors="battery 50 0")
+    d = Daemon(lid="0 1", sensors="battery 50 0")
     try:
         c = d.client()
         eq(c.cmd("hold"), "on", "hold")
+        d.write("lid", "1 1")
         d.write("sensors", "battery 3 0")
         eq(c.read(), "stopping battery 1 3% floor 5%", "stopping")
         eq(d.sleeps(), 0, "no sleep during the grace")
@@ -675,10 +749,11 @@ def battery_stop_with_lid_closed_sleeps():
 
 @test
 def thermal_stop_with_lid_closed_sleeps():
-    d = Daemon(lid="1 1")
+    d = Daemon(lid="0 1")
     try:
         c = d.client()
         eq(c.cmd("hold"), "on", "hold")
+        d.write("lid", "1 1")
         d.write("sensors", "ac 80 3")
         eq(c.read(), "off thermal critical", "stop")
         until(lambda: d.sleeps() == 1, 2, "sleep after the stop")
@@ -687,10 +762,11 @@ def thermal_stop_with_lid_closed_sleeps():
 
 @test
 def ping_timeout_with_lid_closed_sleeps():
-    d = Daemon(lid="1 1")
+    d = Daemon(lid="0 1")
     try:
         c = d.client()
         eq(c.cmd("hold"), "on", "hold")
+        d.write("lid", "1 1")
         eq(c.read(timeout=3), "off timeout no ping", "timeout")
         until(lambda: d.sleeps() == 1, 2, "sleep after the timeout")
     finally: d.stop()
@@ -698,10 +774,11 @@ def ping_timeout_with_lid_closed_sleeps():
 
 @test
 def sigterm_no_sleep():
-    d = Daemon(lid="1 1")
+    d = Daemon(lid="0 1")
     try:
         c = d.client()
         eq(c.cmd("hold"), "on", "hold")
+        d.write("lid", "1 1")
         d.p.send_signal(signal.SIGTERM)
         eq(d.p.wait(timeout=5), 0, "exit")
         eq(d.state(), "0", "off")
@@ -711,10 +788,11 @@ def sigterm_no_sleep():
 
 @test
 def no_sleep_without_readback_0():
-    d = Daemon(lid="1 1")
+    d = Daemon(lid="0 1")
     try:
         c = d.client()
         eq(c.cmd("hold"), "on", "hold")
+        d.write("lid", "1 1")
         d.write("garble0", "")
         c.close()
         until(lambda: "readback=unknown" in d.log(), 5, "skip logged")
@@ -746,11 +824,12 @@ def sleepnow_hang_without_sleep_is_loud():
 
 @test
 def start_reset_failed_then_real_stream_sleeps():
-    d = Daemon(lid="1 1", state="0", fail0=True)
+    d = Daemon(lid="0 1", state="0", fail0=True)
     try:
         until(lambda: "power off at start failed" in d.log(), 3, "start reset failed")
         c = d.client()
         eq(c.cmd("hold"), "on", "hold before any off succeeded")
+        d.write("lid", "1 1")
         os.remove(d.path("fail0"))
         c.close()
         until(lambda: d.state() == "0", 2, "off")
@@ -760,9 +839,9 @@ def start_reset_failed_then_real_stream_sleeps():
 
 @test
 def held_again_not_loud():
-    d = Daemon(lid="garbage")
+    d = Daemon()
     try:
-        release_with_lid(d)
+        release_with_lid(d, at_release="garbage")
         b = d.client()
         eq(b.cmd("hold"), "on", "hold within the delay")
         until(lambda: "no sleep request: a hold is active again" in d.log(), 2, "plain note")

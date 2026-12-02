@@ -56,9 +56,19 @@ struct Lid: Equatable {
     var causesSleep: Bool
 }
 
+// Sampled at power on. causesSleep can read No on AC once the lid closed under our hold.
+// Unreadable counts as not desk mode: the bag case matters more.
+func deskMode(_ lid: Lid?) -> Bool {
+    guard let lid else { return false }
+    return lid.closed || !lid.causesSleep
+}
+
 // macOS does not re-check a closed lid when disablesleep goes back to 0.
-func shouldSleep(held: Bool, readback: Bool?, lid: Lid?) -> Bool {
-    !held && readback == false && lid?.closed == true && lid?.causesSleep == true
+// desk is the power-on sample; nil (start path) falls back to the live flag.
+func shouldSleep(held: Bool, readback: Bool?, lid: Lid?, desk: Bool?) -> Bool {
+    guard !held, readback == false, let lid, lid.closed else { return false }
+    if let desk { return !desk }
+    return lid.causesSleep
 }
 
 // nil exit code is normal only if the Mac slept while pmset ran.
@@ -374,7 +384,8 @@ final class Daemon {
     var kq: Int32 = -1
     var bufs: [Int32: [UInt8]] = [:]
     var nextCheck = 0.0
-    var sleepDue: (at: Double, why: String)?
+    var sleepDue: (at: Double, why: String, desk: Bool?)?
+    var desk: Bool?  // sampled at power on, used by the next off
 
     init(cfg: Config) {
         self.cfg = cfg
@@ -591,6 +602,9 @@ final class Daemon {
 
     func applyPower() {
         if core.wantOn && applied != true {
+            let lid = power.lid()
+            desk = deskMode(lid)
+            note("desk mode \(desk!) at power on (lid \(lid.map { "closed=\($0.closed) causesSleep=\($0.causesSleep)" } ?? "unreadable"))")
             if power.set(true) {
                 applied = true
                 startWasOn = nil  // the next off is an ordinary off
@@ -637,10 +651,11 @@ final class Daemon {
         if let wasOn = startWasOn {
             startWasOn = nil
             // Only when a crash left it on, and later than the host's reconnect.
-            sleepDue = wasOn ? (monotonicNow() + cfg.startSleepDelay, "start, was on") : nil
+            sleepDue = wasOn ? (monotonicNow() + cfg.startSleepDelay, "start, was on", nil) : nil
             return
         }
-        sleepDue = (monotonicNow() + cfg.sleepDelay, why)
+        sleepDue = (monotonicNow() + cfg.sleepDelay, why, desk)
+        desk = nil
     }
 
     // Delayed, so a quick reconnect cancels it.
@@ -651,14 +666,15 @@ final class Daemon {
         if held { note("no sleep request: a hold is active again"); return }
         guard let lid = power.lid() else { loud("lid state unreadable; no sleep request"); return }
         let rb = power.read()
-        guard shouldSleep(held: held, readback: rb, lid: lid) else {
+        let vals = "deskMode=\(due.desk.map(String.init) ?? "none") causesSleep=\(lid.causesSleep)"
+        guard shouldSleep(held: held, readback: rb, lid: lid, desk: due.desk) else {
             if lid.closed {
-                let msg = "lid closed, no sleep request: causesSleep=\(lid.causesSleep) readback=\(rb.map { $0 ? "1" : "0" } ?? "unknown")"
+                let msg = "lid closed, no sleep request: \(vals) readback=\(rb.map { $0 ? "1" : "0" } ?? "unknown")"
                 if rb == nil { loud(msg) } else { note(msg) }
             }
             return
         }
-        note("lid closed: requesting sleep (power off: \(due.why))")
+        note("lid closed: requesting sleep (power off: \(due.why); \(vals))")
         let m0 = monotonicNow(), u0 = uptimeNow()
         let rc = runCommand(cfg.pmset, ["sleepnow"], timeout: COMMAND_TIMEOUT_S)
         let slept = (monotonicNow() - m0) - (uptimeNow() - u0) > 1
