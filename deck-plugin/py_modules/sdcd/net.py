@@ -73,10 +73,14 @@ class UsbNet:
             return
         self._nmcli("general", "reload", "conf")
 
-    def up(self, ifname: str):
-        """Give the interface the Deck's address and bring it up."""
+    def up(self, ifname: str, mtu: int | None = None):
+        """Give the interface the Deck's address (and `mtu`, if given) and bring it up."""
         self.ifname = ifname
         self._nmcli("device", "set", ifname, "managed", "no")
+        if mtu:
+            code, out = self.run("ip", "link", "set", "dev", ifname, "mtu", str(mtu))
+            if code:
+                log.warning("couldn't set %s's MTU to %d: %s", ifname, mtu, out)
         for args in (("ip", "addr", "flush", "dev", ifname),
                      ("ip", "addr", "add", f"{self.deck_ip}/{self.prefix}", "dev", ifname),
                      ("ip", "link", "set", ifname, "up")):
@@ -118,7 +122,9 @@ class UsbNet:
         return self._read("carrier") == "1"
 
     def status(self) -> dict:
+        mtu = self._read("mtu")
         return {"ifname": self.ifname, "carrier": self.carrier(),
+                "mtu": int(mtu) if mtu and mtu.isdigit() else None,
                 "operstate": self._read("operstate"),
                 "deck_ip": self.deck_ip, "mac_ip": self.mac_ip, "prefix": self.prefix,
                 "firewall": dict(self.firewall.state)}

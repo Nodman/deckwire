@@ -52,8 +52,15 @@ def test_up_flags(cli):
     assert cli.parse_args(["up", "--functions", "dualsense", "--grab", "--pad-mode", "mouse"]).grab
 
 
+def test_up_mtu(cli):
+    assert cli.parse_args(["up"]).mtu is None
+    assert cli.parse_args(["up", "--mtu", "7986"]).mtu == 7986
+
+
 @pytest.mark.parametrize("argv", [["up", "--functions", "rndis"], ["up", "--speed", "full-speed"],
-                                  ["up", "--identity", "apple"], ["sideways"], []])
+                                  ["up", "--identity", "apple"], ["sideways"], [],
+                                  ["up", "--mtu", "7987"], ["up", "--mtu", "1279"],
+                                  ["up", "--mtu", "jumbo"]])
 def test_bad_arguments_exit_2(cli, argv):
     with pytest.raises(SystemExit) as e:
         cli.parse_args(argv)

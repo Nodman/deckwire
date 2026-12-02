@@ -59,6 +59,27 @@ def test_usbnet_up_and_down(tmp_path):
     assert run.calls == []
 
 
+def test_usbnet_up_with_mtu(tmp_path, caplog):
+    os.makedirs(tmp_path / "class/net/usb0")
+    (tmp_path / "class/net/usb0/mtu").write_text("7986\n")
+    run = Runner()
+    n = net.UsbNet("0a:bb:cc:dd:ee:ff", run=run, sysfs=str(tmp_path), nm_conf_dir=str(tmp_path))
+    n.up("usb0", mtu=7986)
+    assert run.calls[1:5] == [
+        ("ip", "link", "set", "dev", "usb0", "mtu", "7986"),
+        ("ip", "addr", "flush", "dev", "usb0"),
+        ("ip", "addr", "add", "10.77.90.1/30", "dev", "usb0"),
+        ("ip", "link", "set", "usb0", "up"),
+    ]
+    assert n.status()["mtu"] == 7986
+    # refused: one warning, the link still comes up
+    run = Runner(fail={("ip", "link", "set", "dev"): (2, "Error: mtu greater than device maximum.")})
+    n = net.UsbNet("0a:bb:cc:dd:ee:ff", run=run, sysfs=str(tmp_path), nm_conf_dir=str(tmp_path))
+    n.up("usb0", mtu=7986)
+    assert ("ip", "link", "set", "usb0", "up") in run.calls
+    assert "couldn't set usb0's MTU to 7986" in caplog.text
+
+
 def test_usbnet_without_networkmanager_still_works(tmp_path):
     run = Runner(fail={("nmcli",): (127, "nmcli: not found")})
     n = net.UsbNet("0a:bb:cc:dd:ee:ff", run=run, sysfs=str(tmp_path), nm_conf_dir=str(tmp_path / "nm"))
@@ -110,8 +131,8 @@ def stack_env(tmp_path):
     run = Runner()
     nm_dir = str(tmp_path / "nm")
 
-    def make(functions="ncm,dualsense,mousekbd", use_net=True, commands=None):
-        spec = g.build_spec(functions, "super-speed-plus", "sony", EDGE, "SERIAL", "FVAA1")
+    def make(functions="ncm,dualsense,mousekbd", use_net=True, commands=None, mtu=None):
+        spec = g.build_spec(functions, "super-speed-plus", "sony", EDGE, "SERIAL", "FVAA1", mtu=mtu)
         usbnet = net.UsbNet(spec.dev_mac, run=commands or run, sysfs=sysfs, nm_conf_dir=nm_dir)
         changes = []
         stack = wired.WiredStack(spec, net=use_net, gadget=gadget, usbnet=usbnet,
@@ -499,6 +520,47 @@ def test_stop_removes_the_gadget_before_releasing_networkmanager(stack_env):
     stack.usbnet.run = watching
     stack.stop()
     assert seen == [False]
+
+
+def test_stack_mtu(stack_env):
+    fs, sysfs, run, _, make, _ = stack_env
+    with open(os.path.join(sysfs, "class/net/usb0/mtu"), "w") as f:
+        f.write("7986\n")  # what the kernel sets at bind from max_segment_size
+    stack, _ = make(mtu=7986)
+    stack.start()
+    assert ("ip", "link", "set", "dev", "usb0", "mtu", "7986") in run.calls
+    assert FakeDhcp.instances[-1].server.mtu == 7986
+    net_status = stack.status()["net"]
+    assert (net_status["mtu_asked"], net_status["mtu"]) == (7986, 7986)
+    stack.stop()
+
+
+def test_stack_mtu_refused_carries_on_at_1500(stack_env):
+    fs, sysfs, run, _, make, _ = stack_env
+    with open(os.path.join(sysfs, "class/net/usb0/mtu"), "w") as f:
+        f.write("1500\n")
+    real_write = fs.write
+
+    def write(path, value):
+        if path.endswith("max_segment_size"):
+            raise OSError(22, "Invalid argument")
+        real_write(path, value)
+    fs.write = write
+    stack, _ = make(mtu=7986)
+    stack.start()
+    assert not any("mtu" in call for call in run.calls)
+    assert FakeDhcp.instances[-1].server.mtu is None
+    net_status = stack.status()["net"]
+    assert (net_status["mtu_asked"], net_status["mtu"]) == (7986, 1500)
+    stack.stop()
+
+
+def test_mtu_option_reaches_the_spec(tmp_path):
+    spec = wired.spec_from_options({"usb_functions": "ncm", "usb_mtu": 4000}, EDGE, bytes(6),
+                                   sysfs=str(tmp_path))
+    assert spec.mtu == 4000
+    assert wired.spec_from_options({"usb_functions": "ncm", "usb_mtu": 0}, EDGE, bytes(6),
+                                   sysfs=str(tmp_path)).mtu is None
 
 
 def test_failed_build_is_removed(stack_env):

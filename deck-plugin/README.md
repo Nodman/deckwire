@@ -331,7 +331,7 @@ does not keep it), run it as `sudo python3 bin/deckwire-gadget …`.
 sudo bin/deckwire-gadget up [--functions ncm,dualsense,mousekbd] \
      [--speed high-speed|super-speed|super-speed-plus] [--identity sony|neutral] \
      [--net | --no-net] [--grab | --shared [--mask l4,r4,l5,r5]] [--pad-mode touchpad|mouse] \
-     [--profile dualsense|dualsense_edge]
+     [--profile dualsense|dualsense_edge] [--mtu N]
 sudo bin/deckwire-gadget status [--json]
 sudo bin/deckwire-gadget down
 sudo bin/deckwire-gadget usb-mode [status|on|off] [--backup-dir DIR]
@@ -349,6 +349,14 @@ sudo bin/deckwire-gadget usb-mode [status|on|off] [--backup-dir DIR]
   [Sharing the controller with Steam](#sharing-the-controller-with-steam)). ⋯ is SteamOS's
   then, so stop it with `down`. `--pad-mode` does nothing with it. `--mask l4,r4` keeps the
   named buttons from the Mac (with `--shared` only).
+- `--mtu N` (1280-7986) is an **experiment, not device-verified**. Without it nothing changes (MTU
+  1500). With it, `up` writes `max_segment_size` = N + 14 to the NCM function before it is linked
+  (Linux 6.8+ f_ncm; the kernel caps it at 8000 and refuses it later), sets `usb0` to MTU N, and
+  sends N to the Mac as DHCP option 26. If the kernel lacks or refuses the attribute, it logs one
+  warning and the link runs at 1500. `status --json` shows `net.mtu_asked` and `net.mtu` (active).
+  Whether macOS then allows an MTU above 1500 on the cable is unknown. In the service, put it in
+  `DECKWIRE_UP_ARGS` (e.g. `--functions ncm --mtu 7986`); the panel then shows a custom mode, and
+  choosing a mode there drops the flag.
 - **Known gap:** `up --grab` killed with SIGKILL (or by the out-of-memory killer) can't clean up: the
   Deck's controls stay away from Steam and the gadget stays bound (checked with dummy_hcd). Recover
   with `sudo bin/deckwire-gadget down` (or a plugin reload, or a reboot).

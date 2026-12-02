@@ -195,7 +195,8 @@ def spec_from_options(options: dict, profile, bt_mac: bytes,
     return gadget_mod.build_spec(options.get("usb_functions", ",".join(gadget_mod.FUNCTIONS)),
                                  options.get("usb_speed", gadget_mod.DEFAULT_SPEED),
                                  options.get("usb_identity", gadget_mod.DEFAULT_IDENTITY),
-                                 profile, serial, seed, pairing_mac=bt_mac)
+                                 profile, serial, seed, pairing_mac=bt_mac,
+                                 mtu=options.get("usb_mtu") or None)
 
 
 class WiredStack:
@@ -285,8 +286,8 @@ class WiredStack:
         ifname = self.gadget.wait_for(self.gadget.ncm_ifname, timeout=5)
         if not ifname:
             raise RuntimeError("the USB network interface didn't appear")
-        self.usbnet.up(ifname)
-        self.leases = LeaseServer(DECK_IP, MAC_IP, PREFIX)
+        self.usbnet.up(ifname, mtu=self.gadget.ncm_mtu)
+        self.leases = LeaseServer(DECK_IP, MAC_IP, PREFIX, mtu=self.gadget.ncm_mtu)
         self.dhcp = self.dhcp_service(ifname, self.leases, on_change=self._changed)
         self.dhcp.start()
 
@@ -452,7 +453,7 @@ class WiredStack:
         net = None
         if self.net_enabled:
             lease = self.leases.lease() if self.leases else {}
-            net = {**self.usbnet.status(), "up": self.carrier,
+            net = {**self.usbnet.status(), "mtu_asked": self.spec.mtu, "up": self.carrier,
                    "leased": bool(lease.get("client_ip")),
                    "client_mac": lease.get("client_mac")}
             net["warning"] = self._net_warning(net)

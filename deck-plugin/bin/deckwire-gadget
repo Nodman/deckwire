@@ -3,7 +3,7 @@
 
   deckwire-gadget up [--functions ncm,dualsense,mousekbd] [--speed super-speed-plus]
                      [--identity sony|neutral] [--net | --no-net] [--grab | --shared]
-                     [--mask BUTTONS] [--pad-mode MODE]
+                     [--mask BUTTONS] [--pad-mode MODE] [--mtu N]
   deckwire-gadget down
   deckwire-gadget status [--json]
   deckwire-gadget usb-mode [status|on|off]
@@ -57,6 +57,13 @@ def _functions(value: str) -> str:
         raise argparse.ArgumentTypeError(str(e))
 
 
+def _mtu(value: str) -> int:
+    try:
+        return gadget_mod.check_mtu(value)
+    except gadget_mod.GadgetError as e:
+        raise argparse.ArgumentTypeError(str(e))
+
+
 def _mask(value: str) -> str:
     try:
         return ",".join(parse_mask(value))
@@ -89,6 +96,9 @@ def parse_args(argv):
                     help="with --shared: buttons kept from the computer, e.g. l4,r4,l5,r5")
     up.add_argument("--pad-mode", choices=MODES, default=DEFAULT_OPTIONS["pad_mode"],
                     help="with --grab: trackpads as the DualSense touchpad or as a mouse")
+    up.add_argument("--mtu", type=_mtu, default=None,
+                    help=f"experiment: MTU of the USB network link "
+                         f"({gadget_mod.MTU_MIN}-{gadget_mod.MTU_MAX}; default: the kernel's 1500)")
     up.add_argument("--profile", choices=[x["id"] for x in profile_list() if x["usb"]],
                     default=DEFAULT_OPTIONS["profile"], help="DualSense type (default: %(default)s)")
     dn = sub.add_parser("down", help="stop `up` and remove the gadget and its network setup")
@@ -138,7 +148,7 @@ def cmd_up(args) -> int:
                "usb_functions": args.functions, "usb_speed": args.speed,
                "usb_identity": args.identity, "usb_net": args.net, "pad_mode": args.pad_mode,
                "controller_access": "shared" if args.shared else "grab",
-               "controller_mask": args.mask}
+               "controller_mask": args.mask, "usb_mtu": args.mtu or 0}
     if args.grab or args.shared:
         return _up_with_controller(options)
     return _up_gadget_only(options)
@@ -260,6 +270,8 @@ def cmd_status(args) -> int:
         print(f"network: {net.get('ifname')} {'up' if net.get('up') else 'down'}; "
               f"Deck {net.get('deck_ip')}, Mac {net.get('mac_ip')} "
               f"({'leased to ' + net['client_mac'] if net.get('leased') else 'not leased yet'})")
+        if net.get("mtu_asked"):
+            print(f"MTU: {net.get('mtu') or 'unknown'} (asked for {net['mtu_asked']})")
         fw = net.get("firewall") or {}
         if fw.get("firewalld") == "running":
             print(f"firewall: {net.get('ifname')} in zone {fw.get('zone') or 'none'}"

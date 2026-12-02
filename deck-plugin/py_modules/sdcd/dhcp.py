@@ -39,7 +39,7 @@ DISCOVER, OFFER, REQUEST, DECLINE, ACK, NAK, RELEASE, INFORM = 1, 2, 3, 4, 5, 6,
 MESSAGE_NAMES = {DISCOVER: "DISCOVER", OFFER: "OFFER", REQUEST: "REQUEST", DECLINE: "DECLINE",
                  ACK: "ACK", NAK: "NAK", RELEASE: "RELEASE", INFORM: "INFORM"}
 
-OPT_PAD, OPT_SUBNET_MASK, OPT_HOSTNAME = 0, 1, 12
+OPT_PAD, OPT_SUBNET_MASK, OPT_HOSTNAME, OPT_INTERFACE_MTU = 0, 1, 12, 26
 OPT_REQUESTED_IP, OPT_LEASE_TIME, OPT_MESSAGE_TYPE, OPT_SERVER_ID = 50, 51, 53, 54
 OPT_PARAM_LIST, OPT_MESSAGE, OPT_RENEWAL, OPT_REBINDING, OPT_CLIENT_ID = 55, 56, 58, 59, 61
 OPT_END = 255
@@ -155,7 +155,8 @@ class LeaseServer:
     """The DHCP logic for one interface and one client address."""
 
     def __init__(self, server_ip: str, client_ip: str, prefix: int,
-                 lease_seconds: int = LEASE_SECONDS, ifindex: int | None = None):
+                 lease_seconds: int = LEASE_SECONDS, ifindex: int | None = None,
+                 mtu: int | None = None):
         network = ipaddress.ip_network(f"{server_ip}/{prefix}", strict=False)
         if ipaddress.ip_address(client_ip) not in network:
             raise ValueError(f"{client_ip} is not in {network}")
@@ -163,6 +164,7 @@ class LeaseServer:
         self.netmask = str(network.netmask)
         self.lease_seconds = lease_seconds
         self.ifindex = ifindex
+        self.mtu = mtu  # sent as option 26 when set; None: the client keeps its default
         self.requests = 0  # DHCP requests received on the interface: are any arriving at all?
         self.reset()
 
@@ -250,6 +252,8 @@ class LeaseServer:
             options[OPT_MESSAGE] = b"wrong address for this link"
         else:
             options[OPT_SUBNET_MASK] = _ip(self.netmask)
+            if self.mtu:
+                options[OPT_INTERFACE_MTU] = struct.pack("!H", self.mtu)
             if kind != ACK or yiaddr != ZERO:  # an INFORM reply carries no lease times
                 options[OPT_LEASE_TIME] = _u32(self.lease_seconds)
                 options[OPT_RENEWAL] = _u32(self.lease_seconds // 2)
