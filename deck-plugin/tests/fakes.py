@@ -1,11 +1,9 @@
-"""Test doubles: a configfs that behaves like the kernel's, and a raw Deck report builder."""
+"""Test doubles: a configfs that behaves like the kernel's, another owner of the cable, sysfs."""
 import errno
 import fcntl
 import os
-import struct
 import sys
 
-from sdcd.deck import _H, _L, DeckInput
 from sdcd.gadget import Fs
 
 F_GETPATH = 50  # macOS fcntl
@@ -207,23 +205,22 @@ class FakeConfigfs(Fs):
 
 
 class OtherOwner:
-    """Another live process that owns the cable: it really holds the claim (the flock), as the
-    plugin's daemon or a running `deckwire-gadget up` would. Use as a context manager; kill()
+    """Another live process that owns the cable: it really holds the claim (the flock), as a
+    running `deckwire-gadget up` would. Use as a context manager; kill()
     ends it as abruptly as SIGKILL or the OOM killer would."""
 
     CODE = ("import signal, sys, time; sys.path.insert(0, sys.argv[1]); from sdcd import wired; "
-            "sys.argv[5] == '1' and signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-            "wired.claim(sys.argv[2], sys.argv[3], sys.argv[4] == '1'); print('ready', flush=True); "
+            "sys.argv[4] == '1' and signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "wired.claim(sys.argv[2], sys.argv[3]); print('ready', flush=True); "
             "time.sleep(60)")
 
-    def __init__(self, owner_file: str, who: str = "deckwire-gadget", controller: bool = False,
-                 ignore_term: bool = False):
+    def __init__(self, owner_file: str, who: str = "deckwire-gadget", ignore_term: bool = False):
         import subprocess
         import sys
         here = os.path.dirname(os.path.abspath(__file__))
         self.proc = subprocess.Popen(
             [sys.executable, "-c", self.CODE, os.path.join(here, "..", "py_modules"), owner_file,
-             who, "1" if controller else "0", "1" if ignore_term else "0"],
+             who, "1" if ignore_term else "0"],
             stdout=subprocess.PIPE, text=True)
         if self.proc.stdout.readline().strip() != "ready":
             self.kill()
@@ -258,19 +255,3 @@ def make_sysfs(root: str, udc: str | None = "dwc3.1.auto", state: str = "not att
 def set_udc(sysfs: str, name: str, value: str, udc: str = "dwc3.1.auto"):
     with open(os.path.join(sysfs, "class/udc", udc, name), "w") as f:
         f.write(value + "\n")
-
-
-def raw_report(**fields) -> bytes:
-    """A 64-byte Deck 0x09 state report (the inverse of DeckInput.parse)."""
-    d = DeckInput(**fields)
-    data = bytearray(64)
-    data[0], data[2] = 0x01, 0x09
-    bl = sum(m for k, m in _L.items() if getattr(d, k))
-    bh = sum(m for k, m in _H.items() if getattr(d, k))
-    struct.pack_into("<II", data, 8, bl, bh)
-    struct.pack_into("<4h", data, 16, d.lpad_x, d.lpad_y, d.rpad_x, d.rpad_y)
-    struct.pack_into("<6h", data, 24, d.ax, d.ay, d.az, d.gx, d.gy, d.gz)
-    struct.pack_into("<HH", data, 44, d.lt, d.rt)
-    struct.pack_into("<4h", data, 48, d.lx, d.ly, d.rx, d.ry)
-    struct.pack_into("<HH", data, 56, d.lpad_pressure, d.rpad_pressure)
-    return bytes(data)

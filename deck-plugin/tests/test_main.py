@@ -94,8 +94,6 @@ def test_large_packets_switch(world):
         p = await load(main)
         s = await p.set_large(True)
         assert s["config"]["large"] is True and s["config"]["mode"] == "network"
-        s = await p.set_mode("shared", False)
-        assert s["config"]["large"] is True and s["config"]["mode"] == "shared"
         assert (await p.check_link())["lines"] == ["The cable is off."]
         await unload(p)
     run(scenario())

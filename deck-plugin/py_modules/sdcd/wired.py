@@ -1,12 +1,11 @@
-"""Wired mode's USB side, without the controller: the gadget, the network and its DHCP server.
+"""The cable: the USB gadget, the network and its DHCP server.
 
-Used by the daemon (Decky) and by bin/deckwire-gadget (Desktop Mode). Needs no D-Bus.
+Run by bin/deckwire-gadget `up` (the system unit deckwire-cable.service). Needs no D-Bus.
 
 Only one process owns the cable at a time. Ownership is an exclusive flock() on the lock file
 next to OWNER_FILE, held for the owner's lifetime: the kernel drops it when the process exits
 or is killed, so there is no stale-owner guessing and no window in which two starters both
-decide the cable is free. OWNER_FILE (pid, the pid's start time, who it is and whether it
-holds the controller) is only information for `status` and messages, written after the lock
+decide the cable is free. OWNER_FILE (pid, the pid's start time, who it is) is only information for `status` and messages, written after the lock
 is taken. restore() takes the same lock while it cleans up, so it can never remove a new
 owner's files. The owner writes its status to STATE_FILE, so `deckwire-gadget status` can show
 the DHCP lease from another process.
@@ -28,7 +27,6 @@ log = logging.getLogger("sdcd.wired")
 STATE_DIR = "/run/deckwire"
 STATE_FILE = os.path.join(STATE_DIR, "link.json")
 OWNER_FILE = os.path.join(STATE_DIR, "owner.json")
-PLUGIN_WHO = "the deckwire plugin"  # the Decky plugin's daemon, as owner.json names it
 CLAIM_WAIT = 3.0  # seconds a starter waits for a lock held by a clean-up (restore) to go
 
 CLI = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
@@ -128,11 +126,11 @@ def read_owner(owner_file: str | None = None) -> dict | None:
 def live_owner(owner_file: str | None = None) -> dict | None:
     """The cable's owner if one is alive (it holds the lock), else None. The details come
     from OWNER_FILE; while an owner is between taking the lock and writing that file (or a
-    clean-up holds the lock) they are {"pid": None, "who": None, "controller": False}."""
+    clean-up holds the lock) they are {"pid": None, "who": None}."""
     owner_file = owner_file or OWNER_FILE
     with _held_lock:
         if owner_file in _held:  # this process
-            return read_owner(owner_file) or {"pid": os.getpid(), "who": None, "controller": False}
+            return read_owner(owner_file) or {"pid": os.getpid(), "who": None}
     try:
         fd = os.open(lock_file(owner_file), os.O_RDWR | os.O_CLOEXEC)
     except OSError:
@@ -142,13 +140,13 @@ def live_owner(owner_file: str | None = None) -> dict | None:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except OSError:
         info = read_owner(owner_file)
-        return info if info else {"pid": None, "who": None, "controller": False}
+        return info if info else {"pid": None, "who": None}
     finally:
         os.close(fd)  # also drops the shared lock
     return None
 
 
-def claim(owner_file: str, who: str, controller: bool, wait: float | None = None):
+def claim(owner_file: str, who: str, wait: float | None = None):
     """Become the cable's owner, or raise CableBusy naming the live one. Waits up to `wait`
     seconds (CLAIM_WAIT), so a clean-up holding the lock for a moment doesn't refuse a starter."""
     with _held_lock:
@@ -159,8 +157,7 @@ def claim(owner_file: str, who: str, controller: bool, wait: float | None = None
         other = read_owner(owner_file) or {}
         raise CableBusy(f"the cable is in use by {other.get('who') or 'deckwire'} "
                         f"(pid {other.get('pid') or 'unknown'})")
-    info = {"pid": os.getpid(), "start": _start_time(os.getpid()), "who": who,
-            "controller": controller}
+    info = {"pid": os.getpid(), "start": _start_time(os.getpid()), "who": who}
     try:
         tmp = f"{owner_file}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
@@ -187,16 +184,23 @@ def unclaim(owner_file: str):
     os.close(fd)
 
 
-def spec_from_options(options: dict, profile, bt_mac: bytes,
-                      sysfs: str = gadget_mod.SYSFS) -> gadget_mod.GadgetSpec:
+def bt_address(sysfs: str = gadget_mod.SYSFS) -> bytes:
+    """The Deck's Bluetooth address: the cable's USB serial number comes from it."""
+    try:
+        with open(os.path.join(sysfs, "class/bluetooth/hci0/address")) as f:
+            return bytes.fromhex(f.read().strip().replace(":", ""))
+    except (OSError, ValueError):
+        return bytes(6)
+
+
+def cable_spec(bt_mac: bytes, speed: str = gadget_mod.DEFAULT_SPEED, mtu: int | None = None,
+               sysfs: str = gadget_mod.SYSFS) -> gadget_mod.GadgetSpec:
+    """The cable's gadget. Serial and MACs come from the Deck, so the Mac sees the same device
+    every time (tests/test_identity.py)."""
     from .usb import usb_serial
     serial = usb_serial(bt_mac)
     seed = gadget_mod.deck_serial(sysfs, fallback=serial)
-    return gadget_mod.build_spec(options.get("usb_functions", ",".join(gadget_mod.FUNCTIONS)),
-                                 options.get("usb_speed", gadget_mod.DEFAULT_SPEED),
-                                 options.get("usb_identity", gadget_mod.DEFAULT_IDENTITY),
-                                 profile, serial, seed, pairing_mac=bt_mac,
-                                 mtu=options.get("usb_mtu") or None)
+    return gadget_mod.build_spec(speed, serial, seed, mtu=mtu or None)
 
 
 class WiredStack:
@@ -204,18 +208,17 @@ class WiredStack:
                  gadget: gadget_mod.Gadget | None = None, usbnet: UsbNet | None = None,
                  state_file: str | None = STATE_FILE, sysfs: str = gadget_mod.SYSFS,
                  on_change=None, dhcp_service=DhcpService, owner_file: str | None = None,
-                 who: str = "deckwire", controller: bool = False, preload=None):
+                 who: str = "deckwire"):
         self.spec = spec
         self.owner_file = owner_file or OWNER_FILE
-        self.who, self.controller = who, controller
+        self.who = who
         self.gadget = gadget or gadget_mod.Gadget(sysfs=sysfs)
         self.sysfs = sysfs
-        self.net_enabled = net and "ncm" in spec.functions
+        self.net_enabled = net
         self.usbnet = usbnet or UsbNet(spec.dev_mac, sysfs=sysfs)
         self.state_file = state_file
         self.on_change = on_change
         self.dhcp_service = dhcp_service
-        self.preload = preload or gadget_mod.preload_get_reports  # ioctl; tests record instead
         self.udc: str | None = None
         self.leases: LeaseServer | None = None
         self.dhcp: DhcpService | None = None
@@ -240,7 +243,7 @@ class WiredStack:
     def start(self):
         """Claim the cable, build and bind the gadget, bring up the network. On any failure
         everything done so far is undone before the exception propagates."""
-        claim(self.owner_file, self.who, self.controller)  # raises CableBusy
+        claim(self.owner_file, self.who)  # raises CableBusy
         self.claimed = True
         try:
             udc = gadget_mod.udc_name(self.sysfs)
@@ -253,34 +256,12 @@ class WiredStack:
                 self.usbnet.prepare()
             self.gadget.bind(udc)
             self.udc = udc
-            self.preload_reports()
             if self.net_enabled:
                 self._start_net()
         except Exception:
             self.stop()
             raise
         self._changed()
-
-    def preload_reports(self):
-        """Right after binding, before anything else: the host is enumerating already and
-        asks for the DualSense's feature reports at once; f_hid holds each request for 2.5 s
-        waiting for userspace, then answers zeros, which Linux's hid-playstation rejects (the
-        controller never appears). Loading them here serves the daemon and `deckwire-gadget
-        up` alike; the answers stay with the function, whoever has /dev/hidgN open."""
-        for function, reports in self.spec.get_reports.items():
-            if function not in self.spec.functions or not reports:
-                continue
-            path = self.hidg_path(function)
-            fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-            try:
-                self.preload(fd, reports)
-            except OSError as e:
-                if function == "dualsense":
-                    raise RuntimeError(f"this kernel can't preload the DualSense's feature "
-                                       f"reports (GADGET_HID_WRITE_GET_REPORT, Linux 6.12+): {e}")
-                log.warning("couldn't preload GET_REPORT answers for %s: %s", function, e)
-            finally:
-                os.close(fd)
 
     def _start_net(self):
         ifname = self.gadget.wait_for(self.gadget.ncm_ifname, timeout=5)
@@ -433,15 +414,6 @@ class WiredStack:
         if self.on_change:
             self.on_change()
 
-    # ---- the HID device nodes ------------------------------------------------------
-
-    def hidg_path(self, function: str, timeout: float = 5.0) -> str:
-        """/dev/hidgN of a HID function, once udev has created it."""
-        path = self.gadget.hidg_path(function)
-        if not self.gadget.wait_for(lambda: os.path.exists(path), timeout=timeout):
-            raise RuntimeError(f"{path} ({function}) didn't appear")
-        return path
-
     def host_connected(self) -> bool:
         """A host has enumerated and configured the gadget."""
         return gadget_mod.udc_attr(self.udc, "state", self.sysfs) == "configured"
@@ -502,7 +474,7 @@ class WiredStack:
                 "use DHCP.")
 
     def write_state(self):
-        """Called from several threads (the USB loop, the DHCP server, the daemon): one at a
+        """Called from several threads (the USB loop, the DHCP server): one at a
         time, never after stop() has removed the file, and always through a temp file of this
         process so a reader never sees half a file."""
         status = self.status()
@@ -536,25 +508,18 @@ def read_state(state_file: str | None = None) -> dict | None:
 
 
 def restore(state_file: str | None = None, owner_file: str | None = None,
-            gadget: gadget_mod.Gadget | None = None, usbnet: UsbNet | None = None,
-            rebind=None) -> bool:
-    """Remove what a wired-mode process that's gone left behind (after a crash too): gadget,
-    NetworkManager file, state. Holds the cable's lock while it does, so a live owner is left
-    alone and a new one can't claim half way through. `rebind` (give the Deck controller back
-    to usbhid) is called first, unless a live owner holds the controller.
-    Returns whether it cleaned up."""
+            gadget: gadget_mod.Gadget | None = None, usbnet: UsbNet | None = None) -> bool:
+    """Remove what a cable process that's gone left behind (after a crash too): gadget,
+    NetworkManager file, firewall change, state. Holds the cable's lock while it does, so a live
+    owner is left alone and a new one can't claim half way through. Returns whether it cleaned up."""
     state_file, owner_file = state_file or STATE_FILE, owner_file or OWNER_FILE
     fd = _lock(owner_file, 1.0)
     if fd is None:
         owner = read_owner(owner_file) or {}
         log.info("the cable is in use by %s (pid %s); leaving it alone",
                  owner.get("who") or "deckwire", owner.get("pid"))
-        if rebind and not owner.get("controller"):
-            rebind()
         return False
     try:
-        if rebind:
-            rebind()
         try:
             (gadget or gadget_mod.Gadget()).teardown()
         except OSError:

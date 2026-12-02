@@ -1,26 +1,22 @@
 #!/usr/bin/env python3
-"""deckwire-gadget: the deckwire USB gadget from a root shell, without Decky (Desktop Mode).
+"""deckwire-gadget: the deckwire cable (USB network gadget) from a root shell or a system unit.
 
-  deckwire-gadget up [--functions ncm,dualsense,mousekbd] [--speed super-speed-plus]
-                     [--identity sony|neutral] [--net | --no-net] [--grab | --shared]
-                     [--mask BUTTONS] [--pad-mode MODE] [--mtu N]
-  deckwire-gadget down
+  deckwire-gadget up [--speed super-speed-plus] [--net | --no-net] [--mtu N]
+  deckwire-gadget down [--only-pid PID]
   deckwire-gadget status [--json]
   deckwire-gadget usb-mode [status|on|off]
 
-`up` builds and binds the gadget (and with --net, the default, gives the USB network
-interface its address and serves DHCP to the Mac), then stays in the foreground until
-Ctrl-C, SIGTERM or `deckwire-gadget down`, and removes everything when it ends. It never
-takes the Deck's controller unless --grab is given, so gadget-only runs (enumeration and
-link-speed tests) leave the Deck's controls alone. With --grab it runs the full daemon:
-the Deck controller drives the DualSense and mouse functions while a computer is attached
-(hold ⋯ for 2 seconds to stop, as in the plugin). With --shared it runs the full daemon
-too, but reads the controller beside Steam: sticks, buttons and triggers go to the
-DualSense; trackpads, STEAM and ⋯ stay with SteamOS. Stop it with `deckwire-gadget down`.
+`up` builds and binds the gadget (one CDC-NCM network function; with --net, the default, it
+gives the interface its address and serves DHCP to the Mac), then stays in the foreground
+until Ctrl-C, SIGTERM or `deckwire-gadget down`, and removes everything when it ends.
 
-`down` stops a running `up` and removes whatever is left (gadget, network config), and
-gives the controller back to Steam. `status` prints the link state. `usb-mode` shows or
-sets USB device mode (BIOS USB Dual Role Device) for the next boot, as the plugin's switch.
+`down` stops a running `up` and removes whatever is left (gadget, network config, firewall
+change). `status` prints the link state. `usb-mode` shows or sets USB device mode (BIOS USB
+Dual Role Device) for the next boot, as the plugin's switch.
+
+Until 0.6.0 `up` also had a USB controller and a mouse/keyboard. Their flags (--functions,
+--identity, --grab, --shared, --mask, --pad-mode, --profile) are still accepted and ignored,
+so a stored older cable.env starts the network-only cable instead of failing.
 
 Exit codes: 0 ok, 1 failed, 2 bad arguments.
 """
@@ -37,24 +33,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 
 from sdcd import gadget as gadget_mod  # noqa: E402
 from sdcd import wired  # noqa: E402
-from sdcd.deck import parse_mask  # noqa: E402
-from sdcd.options import DEFAULT_OPTIONS  # noqa: E402
-from sdcd.pointer import MODES  # noqa: E402
-from sdcd.profiles import get_profile, profile_list  # noqa: E402
 
-# Closing Konsole or losing ssh sends SIGHUP: it must clean up like SIGTERM, or the Deck's
-# controls stay unbound (with --grab) and the gadget, address and NM file stay behind.
+# Closing Konsole or losing ssh sends SIGHUP: it must clean up like SIGTERM, or the gadget,
+# address and NM file stay behind.
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-SETTINGS_DIR = os.path.join(wired.STATE_DIR, "settings")
 DOWN_WAIT = 10.0  # seconds `down` waits for the owner to stop
+# Flags of the removed controller modes: (flag, takes a value)
+OLD_FLAGS = (("--functions", True), ("--identity", True), ("--grab", False), ("--shared", False),
+             ("--mask", True), ("--pad-mode", True), ("--profile", True))
 log = logging.getLogger("deckwire-gadget")
-
-
-def _functions(value: str) -> str:
-    try:
-        return ",".join(gadget_mod.parse_functions(value))
-    except gadget_mod.GadgetError as e:
-        raise argparse.ArgumentTypeError(str(e))
 
 
 def _mtu(value: str) -> int:
@@ -64,59 +51,44 @@ def _mtu(value: str) -> int:
         raise argparse.ArgumentTypeError(str(e))
 
 
-def _mask(value: str) -> str:
-    try:
-        return ",".join(parse_mask(value))
-    except ValueError as e:
-        raise argparse.ArgumentTypeError(str(e))
-
-
 def parse_args(argv):
     p = argparse.ArgumentParser(prog="deckwire-gadget", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
     up = sub.add_parser("up", help="build the gadget and serve it until stopped")
-    up.add_argument("--functions", type=_functions, default=DEFAULT_OPTIONS["usb_functions"],
-                    help="any of ncm,dualsense,mousekbd (default: all three)")
     up.add_argument("--speed", choices=tuple(gadget_mod.SPEEDS), default=gadget_mod.DEFAULT_SPEED,
                     help="max_speed of the gadget (default: %(default)s)")
-    up.add_argument("--identity", choices=gadget_mod.IDENTITIES, default=gadget_mod.DEFAULT_IDENTITY,
-                    help="sony: the DualSense's VID/PID (as Deck as Controller); "
-                         "neutral: 1d6b:0104 (default: %(default)s)")
     up.add_argument("--net", dest="net", action="store_true", default=True,
                     help="configure the USB network interface and serve DHCP to the Mac (default)")
     up.add_argument("--no-net", dest="net", action="store_false",
                     help="leave the network interface unconfigured")
-    controller = up.add_mutually_exclusive_group()
-    controller.add_argument("--grab", action="store_true",
-                            help="take the Deck controller while a computer is attached")
-    controller.add_argument("--shared", action="store_true",
-                            help="send sticks, buttons and triggers while a computer is attached, "
-                                 "and leave the trackpads, STEAM and ⋯ to Steam")
-    up.add_argument("--mask", type=_mask, default="",
-                    help="with --shared: buttons kept from the computer, e.g. l4,r4,l5,r5")
-    up.add_argument("--pad-mode", choices=MODES, default=DEFAULT_OPTIONS["pad_mode"],
-                    help="with --grab: trackpads as the DualSense touchpad or as a mouse")
     up.add_argument("--mtu", type=_mtu, default=None,
-                    help=f"experiment: MTU of the USB network link "
+                    help=f"MTU of the USB network link "
                          f"({gadget_mod.MTU_MIN}-{gadget_mod.MTU_MAX}; default: the kernel's 1500)")
-    up.add_argument("--profile", choices=[x["id"] for x in profile_list() if x["usb"]],
-                    default=DEFAULT_OPTIONS["profile"], help="DualSense type (default: %(default)s)")
+    for flag, value in OLD_FLAGS:
+        up.add_argument(flag, dest="old_" + flag[2:].replace("-", "_"), help=argparse.SUPPRESS,
+                        **({"default": None} if value else {"action": "store_true"}))
     dn = sub.add_parser("down", help="stop `up` and remove the gadget and its network setup")
     dn.add_argument("--only-pid", nargs="?", const="", metavar="PID",
                     help="stop the cable's owner only if it is this process; empty: stop no "
                          "owner, only clean up (the unit's ExecStop passes $MAINPID)")
-    dn.add_argument("--keep-plugin", action="store_true",
-                    help="leave the cable alone while the Decky plugin owns it (for the service)")
+    dn.add_argument("--keep-plugin", action="store_true", help=argparse.SUPPRESS)  # before 0.6.0
     st = sub.add_parser("status", help="show the gadget and link state")
     st.add_argument("--json", action="store_true", help="print JSON")
     um = sub.add_parser("usb-mode", help="show or set USB device mode for the next boot")
     um.add_argument("action", nargs="?", choices=("status", "on", "off"), default="status")
     um.add_argument("--backup-dir", help="where the original AmdSetup variable is kept "
                                          "(default: the plugin's Decky settings dir)")
-    args = p.parse_args(argv)
-    if args.command == "up" and args.mask and not args.shared:
-        p.error("--mask needs --shared")
-    return args
+    return p.parse_args(argv)
+
+
+def ignored_flags(args) -> list[str]:
+    """The old controller flags given to `up`, as typed (with values)."""
+    out = []
+    for flag, value in OLD_FLAGS:
+        v = getattr(args, "old_" + flag[2:].replace("-", "_"), None)
+        if v and (flag, v) not in (("--functions", "ncm"), ("--identity", "sony")):
+            out.append(f"{flag} {v}" if value else flag)
+    return out
 
 
 def _out(obj):
@@ -127,44 +99,27 @@ def _out(obj):
         pass
 
 
-def _bt_mac() -> bytes:
-    try:
-        with open("/sys/class/bluetooth/hci0/address") as f:
-            return bytes.fromhex(f.read().strip().replace(":", ""))
-    except (OSError, ValueError):
-        return bytes(6)
-
-
 def cmd_up(args) -> int:
     if os.geteuid() != 0:
         print("deckwire-gadget: run as root (sudo)", file=sys.stderr)
         return 1
+    old = ignored_flags(args)
+    if old:
+        log.warning("ignored (network only since 0.6.0): %s", " ".join(old))
     owner = wired.live_owner()
     if owner:
         print(f"deckwire-gadget: the cable is in use by {owner.get('who')} (pid {owner['pid']}); "
               "run `deckwire-gadget down` first", file=sys.stderr)
         return 1
-    options = {**DEFAULT_OPTIONS, "connection": "usb", "profile": args.profile,
-               "usb_functions": args.functions, "usb_speed": args.speed,
-               "usb_identity": args.identity, "usb_net": args.net, "pad_mode": args.pad_mode,
-               "controller_access": "shared" if args.shared else "grab",
-               "controller_mask": args.mask, "usb_mtu": args.mtu or 0}
-    if args.grab or args.shared:
-        return _up_with_controller(options)
-    return _up_gadget_only(options)
-
-
-def _up_gadget_only(options: dict) -> int:
     stop = threading.Event()
     for sig in STOP_SIGNALS:  # before anything is built, so a signal during start() is kept
         signal.signal(sig, lambda *_: stop.set())
     try:
-        spec = wired.spec_from_options(options, get_profile(options["profile"]), _bt_mac())
+        spec = wired.cable_spec(wired.bt_address(), args.speed, args.mtu)
     except gadget_mod.GadgetError as e:
         print(f"deckwire-gadget: {e}", file=sys.stderr)
         return 2
-    stack = wired.WiredStack(spec, net=options["usb_net"], who="deckwire-gadget",
-                             controller=False)
+    stack = wired.WiredStack(spec, net=args.net, who="deckwire-gadget")
     try:
         try:
             stack.start()  # undoes its own partial work if it fails
@@ -190,30 +145,15 @@ def _up_gadget_only(options: dict) -> int:
     return 0
 
 
-def _up_with_controller(options: dict) -> int:
-    try:
-        from sdcd.daemon import Daemon
-    except ModuleNotFoundError as e:
-        print(f"deckwire-gadget: --grab and --shared need the system Python's {e.name!r} module",
-              file=sys.stderr)
-        return 1
-    daemon = Daemon(SETTINGS_DIR, options, commands=False, grab=True)
-    daemon.run()  # handles STOP_SIGNALS itself; prints state events as JSON lines
-    return 1 if daemon.stop_reason.startswith("error") else 0
-
-
 def cmd_down(args) -> int:
     if os.geteuid() != 0:
         print("deckwire-gadget: run as root (sudo)", file=sys.stderr)
         return 1
-    owner = wired.live_owner()  # `up`, or the plugin's daemon
+    owner = wired.live_owner()
     deadline = time.monotonic() + DOWN_WAIT
     while owner and owner.get("pid") is None and time.monotonic() < deadline:
         time.sleep(0.1)  # it is between taking the cable and saying who it is
         owner = wired.live_owner()
-    if getattr(args, "keep_plugin", False) and owner and owner.get("who") == wired.PLUGIN_WHO:
-        log.info("the Decky plugin owns the cable; leaving it alone")
-        return 0
     only = getattr(args, "only_pid", None)
     if only is not None and owner and str(owner.get("pid")) != only:
         # systemd runs ExecStop also after `up` exited on its own (e.g. refused because a
@@ -236,13 +176,7 @@ def cmd_down(args) -> int:
                       "leaving its gadget alone", file=sys.stderr)
                 return 1
             time.sleep(0.1)
-    from sdcd import deck
-    # whatever a crashed owner left behind, and the controller back to usbhid (unless a new
-    # owner that holds it has started meanwhile, or Deck as Controller holds it)
-    other = wired.foreign_controller()
-    if other:
-        log.info("%s is in use; leaving the Deck's controller alone", other)
-    wired.restore(rebind=None if other else deck.rebind_all)
+    wired.restore()  # whatever a crashed owner left behind
     return 0
 
 

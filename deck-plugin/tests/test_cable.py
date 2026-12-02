@@ -66,19 +66,14 @@ def test_turn_on_installs_and_starts_network_only(env):
     assert not fake.units[UNIT_NAME]["enabled"]  # "Start with the Deck" is off by default
 
 
-@pytest.mark.parametrize("mode,keep_back,boot,crash",
-                         list(itertools.product(("network", "shared"), (False, True),
-                                                (False, True), (False, True))))
-def test_off_means_off(env, mode, keep_back, boot, crash):
+@pytest.mark.parametrize("large,boot,crash", list(itertools.product((False, True), (False, True),
+                                                                   (False, True))))
+def test_off_means_off(env, large, boot, crash):
     """Whatever ran and however it ended: after turn_off the unit is stopped and disabled,
     no process of ours, no gadget, firewall change undone, no files, no DHCP (it lives in
     the process)."""
     cable, fake, p, _ = env
-    if keep_back and mode != "shared":
-        with pytest.raises(CableError):
-            cable.set_mode(mode, keep_back)
-        return
-    cable.set_mode(mode, keep_back)
+    cable.set_large(large)
     cable.set_boot(boot)
     cable.turn_on()
     assert fake.units[UNIT_NAME]["enabled"] is boot
@@ -114,27 +109,25 @@ def test_start_with_the_deck_only_while_on(env):
     assert fake.units[UNIT_NAME]["enabled"]
 
 
-def test_mode_change_while_on_restarts_with_new_args(env):
+def test_large_change_while_on_restarts_with_new_args(env):
     cable, fake, _, _ = env
     cable.turn_on()
     fake.calls.clear()
-    cable.set_mode("shared", keep_back=True)
+    cable.set_large(True)
     assert [v for v in fake.verbs() if v[0] in ("stop", "start")] == [("stop", UNIT_NAME),
                                                                       ("start", UNIT_NAME)]
-    s = cable.status()
-    assert s["running"] == {"mode": "shared", "keep_back": True, "mask": "l4,r4,l5,r5",
-                            "large": False,
-                            "args": "--functions ncm,dualsense --shared --mask l4,r4,l5,r5"}
+    assert cable.status()["running"] == {"mode": "network", "large": True,
+                                         "args": "--functions ncm --mtu 7986"}
     fake.calls.clear()
-    cable.set_mode("shared", keep_back=True)  # the same again: nothing
+    cable.set_large(True)  # the same again: nothing
     assert fake.verbs() == []
 
 
-def test_mode_change_while_off_only_writes_the_config(env):
+def test_large_change_while_off_only_writes_the_config(env):
     cable, fake, p, _ = env
-    cable.set_mode("shared")
+    cable.set_large(True)
     assert fake.verbs() == [] and not os.path.exists(p.unit_file)
-    assert cable.status()["config"]["mode"] == "shared"
+    assert cable.status()["config"]["large"] is True
 
 
 def test_large_packets_switch_on_network_only(env):
@@ -195,7 +188,7 @@ def test_load_leaves_a_running_old_mode_running(env):
     write_script_install(cable, fake, "--functions ncm,dualsense --shared")
     assert "network only" in cable.on_load()
     s = cable.status()
-    assert s["running"]["mode"] == "shared" and s["config"]["mode"] == "network"
+    assert s["running"]["mode"] == "custom" and s["config"]["mode"] == "network"
     assert fake.verbs() == [] and fake.units[UNIT_NAME]["enabled"]
     cable.restart()  # the panel's restart
     assert cable.status()["running"]["mode"] == "network"
@@ -346,7 +339,7 @@ def test_update_restores_what_ran_as_network_only(env, tmp_path):
         "--functions ncm,dualsense --shared --mask l4,r4,l5,r5 --mtu 7986", False))
     cable.set_boot(True)
     cable.turn_on()
-    assert cable.status()["running"]["mode"] == "shared"
+    assert cable.status()["running"]["mode"] == "custom"
     assert cable.on_uninstall() == []
     assert is_off(cable, fake)
     assert not os.path.exists(p.unit_file) and not os.path.exists(p.var_dir)
@@ -362,7 +355,7 @@ def test_update_restores_what_ran_as_network_only(env, tmp_path):
 
 def test_update_of_a_cable_that_was_off_stays_off(env):
     cable, fake, p, now = env
-    cable.set_mode("shared")
+    service.write_file(p.config_file, service.config_text("--functions ncm,dualsense --shared"))
     cable.turn_on()
     cable.turn_off()
     cable.on_uninstall()
@@ -399,20 +392,13 @@ def test_uninstall_of_nothing(env):
     assert cable.on_uninstall() == [] and not os.path.exists(p.handover_file)
 
 
-def test_describe_and_mode_args():
-    assert service.mode_args("network") == ["--functions", "ncm"]
-    assert service.mode_args("shared", True)[-2:] == ["--mask", "l4,r4,l5,r5"]
-    with pytest.raises(CableError):
-        service.mode_args("bluetooth")
-    assert service.describe_args(["--functions", "ncm"])["mode"] == "network"
+def test_describe_args():
+    assert service.describe_args(["--functions", "ncm"]) == {
+        "mode": "network", "large": False, "args": "--functions ncm"}
+    assert service.describe_args(["--functions", "ncm", "--mtu", "7986"])["mode"] == "network"
     assert service.describe_args(["--functions", "ncm", "--speed", "high-speed"])["mode"] == "custom"
-    d = service.describe_args(["--functions", "ncm,dualsense", "--shared", "--mask", "r5,l4,l5,r4"])
-    assert d["mode"] == "shared" and d["keep_back"] is True
-    assert service.describe_args(["--functions", "ncm,dualsense", "--shared",
-                                  "--mask", "l4"])["keep_back"] is False
-    d = service.describe_args(["--functions", "ncm,dualsense", "--shared", "--mtu", "7986",
-                               "--mask", "l4,r4,l5,r5"])
-    assert (d["mode"], d["keep_back"], d["large"]) == ("shared", True, True)
+    d = service.describe_args(["--functions", "ncm,dualsense", "--shared", "--mtu", "7986"])
+    assert (d["mode"], d["large"]) == ("custom", True)  # a mode from before 0.5.1
     assert service.describe_args(["--functions", "ncm"])["large"] is False
     assert service.LARGE_ARGS == ["--mtu", "7986"]
     assert service.with_large(["--functions", "ncm", "--mtu", "4000"], True) == \

@@ -22,8 +22,8 @@ import { MacCard, MacReading, QuietLine } from "./card";
 // Everything shown is read by the backend from the unit and /run/deckwire
 // (py_modules/sdcd/service.py), never from what the panel last asked for.
 
-type Mode = "network" | "shared" | "custom";
-type Args = { mode: Mode; keep_back: boolean; mask: string; large: boolean; args: string };
+type Mode = "network" | "custom";
+type Args = { mode: Mode; large: boolean; args: string };
 type Unit = {
     installed: boolean;
     active: string;

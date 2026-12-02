@@ -22,7 +22,6 @@ from dataclasses import dataclass
 
 from . import gadget as gadget_mod
 from . import wired
-from .deck import parse_mask
 from .net import NM_CONF_DIR, NM_CONF_NAME
 
 log = logging.getLogger("sdcd.service")
@@ -33,14 +32,9 @@ OLD_UNIT = "deckwire-gadget.service"
 PYTHON = "/usr/bin/python3"
 ARGS_KEY = "DECKWIRE_UP_ARGS"
 BOOT_KEY = "DECKWIRE_START_WITH_DECK"
-BACK_BUTTONS = "l4,r4,l5,r5"
-MODES = {
-    "network": ["--functions", "ncm"],  # the controller goes over the Punktfunk stream
-    "shared": ["--functions", "ncm,dualsense", "--shared"],  # USB DualSense beside Steam
-}
-DEFAULT_MODE = "network"
-LARGE_ARGS = ["--mtu", str(gadget_mod.MTU_MAX)]  # "Large packets": combines with every mode
-DEFAULT_ARGS = " ".join(MODES[DEFAULT_MODE])
+NETWORK_ARGS = ["--functions", "ncm"]  # the pad and the mouse go over the Punktfunk stream
+LARGE_ARGS = ["--mtu", str(gadget_mod.MTU_MAX)]  # "Large packets"
+DEFAULT_ARGS = " ".join(NETWORK_ARGS)
 HANDOVER_MAX_AGE = 120.0  # seconds: an update's _uninstall to the new version's _main
 UNINSTALL_BUDGET = 4.0  # seconds for all of _uninstall (Decky kills at 5)
 STOP_WAIT = 45.0  # seconds to wait for a stopping unit: ExecStop and the main process each get 20
@@ -117,7 +111,7 @@ After=firewalld.service NetworkManager.service
 Type=simple
 EnvironmentFile={config_file}
 ExecStart={cli} up ${ARGS_KEY}
-ExecStop={cli} down --keep-plugin --only-pid $MAINPID
+ExecStop={cli} down --only-pid $MAINPID
 # A refused start (USB mode off, another owner of the cable) is retried.
 Restart=on-failure
 RestartSec=10
@@ -165,17 +159,6 @@ def parse_boot(text: str) -> bool | None:
     return {"1": True, "0": False}.get(value)
 
 
-def mode_args(mode: str, keep_back: bool = False) -> list[str]:
-    if mode not in MODES:
-        raise CableError(f"unknown mode {mode!r}")
-    args = list(MODES[mode])
-    if keep_back:
-        if mode != "shared":
-            raise CableError("the back buttons can only be kept in the USB controller mode")
-        args += ["--mask", BACK_BUTTONS]
-    return args
-
-
 def _without(args: list[str], flag: str) -> list[str]:
     """args without `flag` and its value."""
     out = list(args)
@@ -192,28 +175,19 @@ def with_large(args: list[str], large: bool) -> list[str]:
 
 def network_args(large: bool) -> list[str]:
     """The only cable the panel offers since 0.5.1: network, plus "Large packets"."""
-    return with_large(list(MODES["network"]), large)
+    return with_large(list(NETWORK_ARGS), large)
 
 
 def migrated_args(args: list[str]) -> list[str]:
-    """Any stored args (an older mode, custom flags) as network only; Large packets kept."""
+    """Any stored args (a mode before 0.5.1, custom flags) as network only; Large packets kept."""
     return network_args(describe_args(args)["large"])
 
 
 def describe_args(args: list[str]) -> dict:
-    """What `up ARGS` does, for the panel: mode network, shared or custom (anything else),
-    and whether "Large packets" (any --mtu) is on."""
-    def value(flag):
-        return args[args.index(flag) + 1] if flag in args[:-1] else None
-    mask = value("--mask") or ""
-    try:
-        keep_back = set(parse_mask(mask)) >= set(BACK_BUTTONS.split(","))
-    except ValueError:
-        keep_back = False
-    base = _without(_without(args, "--mask"), "--mtu")
-    mode = next((m for m, a in MODES.items() if a == base), "custom")
-    return {"mode": mode, "keep_back": keep_back, "mask": mask,
-            "large": value("--mtu") is not None, "args": " ".join(args)}
+    """What `up ARGS` does, for the panel: "network", or "custom" (anything else, e.g. a mode
+    from before 0.5.1 still running), and whether "Large packets" (any --mtu) is on."""
+    mode = "network" if _without(args, "--mtu") == NETWORK_ARGS else "custom"
+    return {"mode": mode, "large": "--mtu" in args[:-1], "args": " ".join(args)}
 
 
 def load_cli(source: str):
@@ -653,11 +627,6 @@ class Cable:
         elif unit["installed"] and unit["enabled"]:  # off means off, whoever stopped it
             self._check(self.systemctl("disable", UNIT_NAME), "setting the start with the Deck")
         return self.unit()
-
-    def set_mode(self, mode: str, keep_back: bool = False) -> dict:
-        cfg = self.config()
-        large = describe_args(cfg["args"])["large"]
-        return self._set_args(with_large(mode_args(mode, keep_back), large), cfg)
 
     def set_large(self, on: bool) -> dict:
         """"Large packets" on or off; the cable is network only."""

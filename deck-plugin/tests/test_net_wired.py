@@ -8,9 +8,7 @@ import pytest
 from fakes import FakeConfigfs, OtherOwner, make_sysfs, set_udc
 from sdcd import gadget as g
 from sdcd import net, wired
-from sdcd.profiles import get_profile
 
-EDGE = get_profile("dualsense_edge")
 
 
 class Runner:
@@ -131,14 +129,13 @@ def stack_env(tmp_path):
     run = Runner()
     nm_dir = str(tmp_path / "nm")
 
-    def make(functions="ncm,dualsense,mousekbd", use_net=True, commands=None, mtu=None):
-        spec = g.build_spec(functions, "super-speed-plus", "sony", EDGE, "SERIAL", "FVAA1", mtu=mtu)
+    def make(use_net=True, commands=None, mtu=None):
+        spec = g.build_spec("super-speed-plus", "SERIAL", "FVAA1", mtu=mtu)
         usbnet = net.UsbNet(spec.dev_mac, run=commands or run, sysfs=sysfs, nm_conf_dir=nm_dir)
         changes = []
         stack = wired.WiredStack(spec, net=use_net, gadget=gadget, usbnet=usbnet,
                                  state_file=str(tmp_path / "run/link.json"), sysfs=sysfs,
-                                 on_change=lambda: changes.append(1), dhcp_service=FakeDhcp,
-                                 preload=fs.preload)
+                                 on_change=lambda: changes.append(1), dhcp_service=FakeDhcp)
         return stack, changes
     return fs, sysfs, run, nm_dir, make, tmp_path
 
@@ -160,45 +157,13 @@ def test_stack_start_order_and_status(stack_env):
     status = stack.status()
     assert status["udc_state"] == "not attached" and status["speed"] == "UNKNOWN"
     assert status["udc_max_speed"] == "super-speed-plus"
-    assert status["gadget"]["functions"] == ["ncm", "dualsense", "mousekbd"]
+    assert status["gadget"]["functions"] == ["ncm"]
     assert status["net"]["ifname"] == "usb0" and status["net"]["up"] is False
     assert status["net"]["deck_ip"] == "10.77.90.1" and status["net"]["leased"] is False
     with open(tmp_path / "run/link.json") as f:
         saved = json.load(f)
     assert saved["pid"] == os.getpid() and saved["net"]["mac_ip"] == "10.77.90.2"
     assert changes
-
-
-def test_stack_preloads_get_report_answers_right_after_binding(stack_env):
-    """Hosts read the DualSense's feature reports while enumerating; f_hid answers zeros after
-    2.5 s unless they were loaded (Linux's hid-playstation then rejects the controller: seen
-    with dummy_hcd). Loaded by the stack itself, so `deckwire-gadget up` does it too."""
-    fs, _, _, _, make, _ = stack_env
-    order = []
-    stack, _ = make()
-    real_preload = stack.preload
-    stack.preload = lambda fd, reports: (order.append(("preload", len(fs.log))),
-                                         real_preload(fd, reports))
-    stack.start()
-    ds = os.path.basename(stack.gadget.hidg_path("dualsense"))
-    mk = os.path.basename(stack.gadget.hidg_path("mousekbd"))
-    assert fs.preloaded[ds] == {rid: EDGE.feature_report(rid, bytes(6)) for rid in (0x05, 0x09, 0x20)}
-    assert fs.preloaded[mk] == {0x10: bytes([0x10]) + bytes(9), 0x11: bytes([0x11]) + bytes(8)}
-    bind = next(i for i, e in enumerate(fs.log) if e[:2] == ("write", "deckwire/UDC"))
-    assert order and all(at > bind for _, at in order)
-
-
-def test_stack_refuses_a_kernel_without_get_report_preloading(stack_env):
-    fs, _, _, nm_dir, make, _ = stack_env
-    stack, _ = make()
-
-    def enotty(fd, reports):
-        raise OSError(25, "Inappropriate ioctl for device")
-    stack.preload = enotty
-    with pytest.raises(RuntimeError, match="Linux 6.12"):
-        stack.start()
-    assert os.listdir(fs.gadgets) == []
-    assert not os.path.exists(os.path.join(nm_dir, net.NM_CONF_NAME))
 
 
 def test_state_file_not_rewritten_after_stop(stack_env):
@@ -264,18 +229,10 @@ def test_stack_without_net(stack_env):
     assert "ncm" in stack.gadget.linked_functions()  # the function is there, just unconfigured
 
 
-def test_stack_gadget_only_controller(stack_env):
-    _, _, run, _, make, _ = stack_env
-    stack, _ = make("dualsense")
-    stack.start()
-    assert run.calls == [] and stack.status()["net"] is None
-    assert stack.gadget.linked_functions() == ["dualsense"]
-
-
 def test_stack_needs_usb_mode(tmp_path):
     fs = FakeConfigfs(str(tmp_path / "config"))
     sysfs = make_sysfs(str(tmp_path / "sys"), udc=None)
-    spec = g.build_spec("ncm", "high-speed", "neutral", EDGE, "S", "S")
+    spec = g.build_spec("high-speed", "S", "S")
     stack = wired.WiredStack(spec, gadget=g.Gadget(configfs=fs.configfs, sysfs=sysfs, fs=fs),
                              usbnet=net.UsbNet(spec.dev_mac, run=Runner(), sysfs=sysfs,
                                                nm_conf_dir=str(tmp_path)),
@@ -312,17 +269,17 @@ def test_stack_interface_never_appears(stack_env, monkeypatch):
 
 # ---- ownership: one process owns the cable; nobody tears down a live owner's gadget -------
 
-def write_owner(path, pid, start, who="deckwire-gadget", controller=False):
+def write_owner(path, pid, start, who="deckwire-gadget"):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        json.dump({"pid": pid, "start": start, "who": who, "controller": controller}, f)
+        json.dump({"pid": pid, "start": start, "who": who}, f)
 
 
 def test_claim_refuses_a_live_owner(tmp_path):
     owner = str(tmp_path / "run/owner.json")
     with OtherOwner(owner) as other:
         with pytest.raises(wired.CableBusy, match=f"deckwire-gadget \\(pid {other.pid}\\)"):
-            wired.claim(owner, "the deckwire plugin", True, wait=0.2)
+            wired.claim(owner, "another deckwire-gadget", wait=0.2)
         assert wired.live_owner(owner)["pid"] == other.pid
     # the kernel dropped the lock with the process: nothing stale to guess about
     assert wired.live_owner(owner) is None
@@ -331,11 +288,11 @@ def test_claim_refuses_a_live_owner(tmp_path):
 def test_a_killed_owner_frees_the_cable(tmp_path):
     """SIGKILL / OOM killer: the owner file stays behind, the lock doesn't."""
     owner = str(tmp_path / "run/owner.json")
-    other = OtherOwner(owner, "the deckwire plugin", controller=True)
+    other = OtherOwner(owner, "deckwire-gadget")
     other.kill()
     assert wired.read_owner(owner)["pid"] == other.pid  # left behind
     assert wired.live_owner(owner) is None
-    wired.claim(owner, "me", False, wait=0)
+    wired.claim(owner, "me", wait=0)
     assert wired.read_owner(owner)["pid"] == os.getpid()
     wired.unclaim(owner)
     assert not os.path.exists(owner)
@@ -346,7 +303,7 @@ def test_owner_file_alone_is_not_an_owner(tmp_path):
     owner = str(tmp_path / "run/owner.json")
     write_owner(owner, os.getppid(), wired._start_time(os.getppid()))
     assert wired.live_owner(owner) is None
-    wired.claim(owner, "me", False, wait=0)
+    wired.claim(owner, "me", wait=0)
     assert wired.live_owner(owner)["who"] == "me"
     wired.unclaim(owner)
 
@@ -372,12 +329,12 @@ def test_claim_is_atomic_between_two_starters(tmp_path, monkeypatch):
             b_done.wait(5)
         return real_dump(obj, f, *a, **k)
     monkeypatch.setattr(wired.json, "dump", slow_dump)
-    ta = threading.Thread(target=lambda: wired.claim(owner, "A", True), name="A")
+    ta = threading.Thread(target=lambda: wired.claim(owner, "A"), name="A")
     ta.start()
     assert a_created.wait(5)
     try:
         with pytest.raises(wired.CableBusy):
-            wired.claim(owner, "B", True, wait=0.2)
+            wired.claim(owner, "B", wait=0.2)
         assert wired.live_owner(owner) is not None  # A, mid-claim
     finally:
         b_done.set()
@@ -406,13 +363,13 @@ def test_two_starters_after_a_crash(tmp_path, monkeypatch):
 
     def b():
         try:
-            wired.claim(owner, "B", True, wait=0.2)
+            wired.claim(owner, "B", wait=0.2)
         except wired.CableBusy as e:
             errors.append(e)
     tb = threading.Thread(target=b, name="B")
     tb.start()
     assert b_looked.wait(5)
-    wired.claim(owner, "A", True, wait=0)
+    wired.claim(owner, "A", wait=0)
     a_done.set()
     tb.join()
     assert errors, "B claimed too"
@@ -443,30 +400,15 @@ def test_restore_leaves_a_live_owner_alone(stack_env):
     wired.unclaim(owner)
     stack.claimed = False
     usbnet = net.UsbNet("", run=run, sysfs=sysfs, nm_conf_dir=nm_dir)
-    rebinds = []
-    with OtherOwner(owner, "deckwire-gadget", controller=True):
-        assert wired.restore(str(tmp_path / "run/link.json"), owner, stack.gadget, usbnet,
-                             rebind=lambda: rebinds.append(1)) is False
+    with OtherOwner(owner, "deckwire-gadget"):
+        assert wired.restore(str(tmp_path / "run/link.json"), owner, stack.gadget, usbnet) is False
         assert os.listdir(fs.gadgets) == ["deckwire"]
         assert os.path.exists(os.path.join(nm_dir, net.NM_CONF_NAME))
-        assert rebinds == []  # that owner holds the controller
     # once that owner is gone, restore cleans up what it left
-    assert wired.restore(str(tmp_path / "run/link.json"), owner, stack.gadget, usbnet,
-                         rebind=lambda: rebinds.append(1)) is True
-    assert rebinds == [1]
+    assert wired.restore(str(tmp_path / "run/link.json"), owner, stack.gadget, usbnet) is True
     assert os.listdir(fs.gadgets) == []
     assert not os.path.exists(os.path.join(nm_dir, net.NM_CONF_NAME))
     assert not os.path.exists(owner)
-
-
-def test_restore_rebinds_while_an_owner_without_the_controller_runs(tmp_path):
-    owner = str(tmp_path / "run/owner.json")
-    usbnet = net.UsbNet("", run=lambda *a: (0, ""), nm_conf_dir=str(tmp_path / "nm"))
-    rebinds = []
-    with OtherOwner(owner, "deckwire-gadget", controller=False):
-        assert wired.restore(str(tmp_path / "s.json"), owner, NoGadget(), usbnet,
-                             rebind=lambda: rebinds.append(1)) is False
-    assert rebinds == [1]
 
 
 class NoGadget:
@@ -475,7 +417,7 @@ class NoGadget:
 
 
 def test_restore_never_removes_a_new_owners_claim(tmp_path):
-    """Review R3: `down && up` while the plugin's post-exit --restore runs. restore holds the
+    """Review R3: `down && up` while a clean-up runs. restore holds the
     cable while it cleans, so the new owner waits for it instead of losing its files."""
     owner = str(tmp_path / "run/owner.json")
     usbnet = net.UsbNet("", run=lambda *a: (0, ""), nm_conf_dir=str(tmp_path / "nm"))
@@ -484,13 +426,13 @@ def test_restore_never_removes_a_new_owners_claim(tmp_path):
     class Gadget:
         def teardown(self):
             try:  # the new `up` tries to claim half way through the clean-up
-                wired.claim(owner, "deckwire-gadget", False, wait=0)
+                wired.claim(owner, "deckwire-gadget", wait=0)
             except wired.CableBusy:
                 refused.append(1)
             return False
     assert wired.restore(str(tmp_path / "s.json"), owner, Gadget(), usbnet) is True
     assert refused == [1]
-    wired.claim(owner, "deckwire-gadget", False, wait=0)  # and right after, it can
+    wired.claim(owner, "deckwire-gadget", wait=0)  # and right after, it can
     assert wired.read_owner(owner)["who"] == "deckwire-gadget"
     wired.unclaim(owner)
 
@@ -500,7 +442,7 @@ def test_claim_waits_for_a_short_clean_up(tmp_path):
     fd = wired._try_lock(owner)  # a restore() in progress
     t = threading.Timer(0.3, os.close, (fd,))
     t.start()
-    wired.claim(owner, "me", False, wait=3)
+    wired.claim(owner, "me", wait=3)
     t.join()
     wired.unclaim(owner)
 
@@ -555,12 +497,9 @@ def test_stack_mtu_refused_carries_on_at_1500(stack_env):
     stack.stop()
 
 
-def test_mtu_option_reaches_the_spec(tmp_path):
-    spec = wired.spec_from_options({"usb_functions": "ncm", "usb_mtu": 4000}, EDGE, bytes(6),
-                                   sysfs=str(tmp_path))
-    assert spec.mtu == 4000
-    assert wired.spec_from_options({"usb_functions": "ncm", "usb_mtu": 0}, EDGE, bytes(6),
-                                   sysfs=str(tmp_path)).mtu is None
+def test_mtu_reaches_the_spec(tmp_path):
+    assert wired.cable_spec(bytes(6), mtu=4000, sysfs=str(tmp_path)).mtu == 4000
+    assert wired.cable_spec(bytes(6), mtu=0, sysfs=str(tmp_path)).mtu is None
 
 
 def test_failed_build_is_removed(stack_env):

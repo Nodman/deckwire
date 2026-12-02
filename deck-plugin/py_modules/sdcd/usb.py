@@ -1,4 +1,4 @@
-"""Wired mode: the Deck as a USB controller (USB gadget) instead of Bluetooth.
+"""USB mode (the DRD switch, from Deck as Controller) and the gadget's serial number.
 
 The Deck's USB-C port can only act as a USB device when the BIOS option "USB Dual
 Role Device" is DRD. That option's form value (variable `Setup`) is write-protected,
@@ -9,14 +9,9 @@ specific to each BIOS version, so only known versions can be switched from here.
 import fcntl
 import logging
 import os
-import select
 import shutil
 import struct
-import threading
 from pathlib import Path
-from typing import Callable
-
-from .profiles import Profile
 
 log = logging.getLogger("sdcd.usb")
 
@@ -114,16 +109,7 @@ def set_drd(enabled: bool, backup_dir: str) -> dict:
     return {**status, "backup": backup}
 
 
-# ---- the DualSense function ------------------------------------------------
-# The gadget itself is built by gadget.py (deckwire: a composite of network, DualSense and
-# mouse/keyboard); this part talks to the DualSense function's /dev/hidgN.
-
-REPORT_LENGTH = 64
-# f_hid (Linux 6.12+): preload GET_REPORT answers. struct usb_hidg_report is report_id u8,
-# userspace_req u8 (0 = answer every future request), length u16, data[64], pad[4].
-GADGET_HID_WRITE_GET_REPORT = 0x40000000 | (72 << 16) | (ord("g") << 8) | 0x42
-FEATURE_REPORTS = (0x05, 0x09, 0x20)
-
+# ---- the gadget's serial number -------------------------------------------------
 
 def usb_serial(mac: bytes) -> str:
     if any(mac):
@@ -136,113 +122,3 @@ def usb_serial(mac: bytes) -> str:
     except OSError:
         pass
     return "DECKWIRE"
-
-
-def host_connected() -> bool:
-    """A host has enumerated and configured the gadget."""
-    name = udc_name()
-    try:
-        return name is not None and (UDC / name / "state").read_text().strip() == "configured"
-    except OSError:
-        return False
-
-
-def open_hidg(path: str, profile: Profile, mac: bytes) -> int:
-    """Open the DualSense function's /dev/hidgN and preload its feature reports."""
-    fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-    try:
-        for report_id in FEATURE_REPORTS:
-            data = profile.feature_report(report_id, mac)
-            if data:
-                fcntl.ioctl(fd, GADGET_HID_WRITE_GET_REPORT,
-                            struct.pack("<BBH64s4x", report_id, 0, len(data), data))
-    except BaseException:
-        os.close(fd)  # e.g. ENOTTY on a kernel without the ioctl: don't leak the fd
-        raise
-    return fd
-
-
-class Link:
-    """The USB host, with the same interface as hid.Link. run() blocks until it goes away.
-
-    fd is the DualSense function's /dev/hidgN, or None when the gadget has no DualSense
-    (then the session only lasts as long as the host stays connected)."""
-
-    address = "usb"
-    unplugged = False
-    closed_by_host = False
-
-    def __init__(self, fd: int | None, profile: Profile, get_report: Callable[[], bytes],
-                 on_rumble: Callable[[int, int, float | None], None]):
-        self.fd, self.profile = fd, profile
-        self.get_report, self.on_rumble = get_report, on_rumble
-        self.alive = threading.Event()
-        self.alive.set()
-        self.new_input = threading.Condition()
-        self.sent = self.skipped = 0
-
-    def notify_input(self):
-        with self.new_input:
-            self.new_input.notify()
-
-    def close(self):
-        self.alive.clear()
-        self.notify_input()
-
-    def send_extra(self, report: bytes):
-        pass  # the USB types have no side reports
-
-    def run(self):
-        if self.fd is None:
-            try:
-                while self.alive.is_set() and host_connected():
-                    with self.new_input:
-                        self.new_input.wait(timeout=0.5)
-            finally:
-                self.close()
-            return
-        rx = threading.Thread(target=self._rx_loop, daemon=True, name="usb-rx")
-        rx.start()
-        try:
-            self._send_loop()
-        finally:
-            self.close()
-            rx.join(timeout=1)  # done with the fd before the daemon may close it
-
-    def _send_loop(self):
-        # USB has no queue to keep short: the host polls every 1 ms and f_hid holds one
-        # report, so send each new Deck report (and the IMU at least every report_interval).
-        while self.alive.is_set():
-            with self.new_input:
-                self.new_input.wait(timeout=self.profile.report_interval)
-            if not self.alive.is_set():
-                break
-            _, writable, _ = select.select([], [self.fd], [], 0.5)
-            if not writable:
-                self.skipped += 1
-                if not host_connected():
-                    break
-                continue
-            try:
-                os.write(self.fd, self.profile.usb_report(self.get_report()))
-                self.sent += 1
-            except BlockingIOError:
-                self.skipped += 1
-            except OSError as e:  # host gone (cable out, host asleep)
-                log.info("USB host went away: %s", e)
-                break
-
-    def _rx_loop(self):
-        while self.alive.is_set():
-            readable, _, _ = select.select([self.fd], [], [], 0.2)
-            if not readable:
-                continue
-            try:
-                msg = os.read(self.fd, REPORT_LENGTH)
-            except BlockingIOError:
-                continue
-            except OSError:
-                break
-            rumble = self.profile.parse_usb_rumble(msg)
-            if rumble:
-                self.on_rumble(*rumble)
