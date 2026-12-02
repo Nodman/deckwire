@@ -1,0 +1,323 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Wed, 2 Dec 2026 11:50:50 +0000
+Subject: [PATCH 19/19] feat(host): start the first session on a proven jumbo
+ path big
+
+A jumbo verdict lived only in memory and was earned only by a
+streaming session's watch. So the first session after a host start,
+or after 6 hours, started at the 1500-byte shard. PyroWave cannot
+re-key mid-stream, so that whole session stayed small.
+
+A path with no verdict, on a jumbo adapter, now waits for this
+connection's own MTU discovery before Welcome. It starts big only
+when the acked MTU reaches the full jumbo goal. A search stopped part
+way proves nothing. A remembered verdict still needs its live
+re-proof, as before.
+
+The wait ends at the goal, after 200 ms without growth, or at 1 s.
+On a direct cable discovery reaches the goal in tens of
+milliseconds. Only paths toward a jumbo adapter wait.
+
+A session toward a jumbo adapter that starts at the standard shard
+now logs one INFO line with the reason.
+---
+ .../punktfunk-host/src/native/wire_mtu.rs     | 215 ++++++++++++++++--
+ 1 file changed, 201 insertions(+), 14 deletions(-)
+
+diff --git a/crates/host/punktfunk-host/src/native/wire_mtu.rs b/crates/host/punktfunk-host/src/native/wire_mtu.rs
+index 52e0399..f7e5a9a 100644
+--- a/crates/host/punktfunk-host/src/native/wire_mtu.rs
++++ b/crates/host/punktfunk-host/src/native/wire_mtu.rs
+@@ -11,7 +11,8 @@
+ //! settle; the next handshake clamps. Jumbo follows this host's adapter toward
+ //! the client and grows only to what the path proved. It starts the next session
+ //! at that size only after a live re-proof — PyroWave cannot re-key mid-stream.
+-//! Evidence: [`jumbo_session_start`]. The watch lives as long as the connection:
++//! A path with no verdict yet waits briefly for this connection's own discovery to
++//! reach the full jumbo goal ([`first_session_budget`]). Evidence: [`jumbo_session_start`]. The watch lives as long as the connection:
+ //! a client that moves to a new address is re-measured.
+ 
+ use std::collections::HashMap;
+@@ -86,6 +87,13 @@ const JUMBO_VERDICT_TTL: std::time::Duration = std::time::Duration::from_secs(6
+ const JUMBO_PROOF_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+ const JUMBO_PROOF_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+ 
++/// Cap on the wait of a path with no verdict, on a jumbo adapter only. A direct cable
++/// reaches the goal in tens of milliseconds.
++const JUMBO_FIRST_WAIT: Duration = Duration::from_secs(1);
++/// That wait ends early once discovery has not grown for this long: a peer that stops
++/// at 1500 costs this, not the cap.
++const JUMBO_FIRST_STALL: Duration = Duration::from_millis(200);
++
+ /// Proven-jumbo paths. Same lifetime as [`learned`]: in-memory, re-earned
+ /// after a host restart.
+ fn jumbo_verdicts() -> &'static Mutex<HashMap<PathKey, JumboVerdict>> {
+@@ -116,6 +124,8 @@ struct JumboStart {
+     /// [`learned`] clamp for this peer. Contradictory evidence vetoes the
+     /// grow — the two memories are keyed differently and the safe one wins.
+     clamped_udp_budget: Option<u16>,
++    /// `proven_udp_budget` is this connection's own discovery, not a prior session's.
++    live_only: bool,
+ }
+ 
+ /// The settle that proves `peer`'s path carries full-size video. An IPv6 search stops short
+@@ -172,8 +182,9 @@ fn jumbo_session_start(i: JumboStart, peer: IpAddr) -> Option<usize> {
+ }
+ 
+ /// Shard payload for a new session on `conn`, under the session's `PUNKTFUNK_WIRE_MTU`
+-/// (`env`). Async only for the bounded [`JUMBO_PROOF_WAIT`], entered only on a path a
+-/// previous session already proved jumbo.
++/// (`env`). Async only for a bounded wait on this connection's MTU discovery: a path a
++/// previous session proved waits up to [`JUMBO_PROOF_WAIT`] for the re-proof; a jumbo adapter
++/// with no verdict yet waits up to [`JUMBO_FIRST_WAIT`] for the full goal.
+ pub(super) async fn negotiated_shard_payload(
+     conn: &super::link::SessionLink,
+     client_ceiling: u16,
+@@ -189,20 +200,19 @@ pub(super) async fn negotiated_shard_payload(
+         live_udp_mtu: conn.current_mtu(),
+         proven_udp_budget,
+         clamped_udp_budget: learned_budget,
++        live_only: false,
+     };
++    let t0 = std::time::Instant::now();
++    // A clamp means a path below 1500: nothing to wait for.
++    let first_goal = jumbo_target(target_wire_mtu, client_ceiling, u16::MAX, peer)
++        .filter(|_| proven_udp_budget.is_none() && learned_budget.is_none())
++        .map(|t| sealed_datagram_bytes(t) as u16);
+     let awaited_proof = proven_udp_budget
+         .and_then(|b| jumbo_target(target_wire_mtu, client_ceiling, b, peer))
+         .map(|t| sealed_datagram_bytes(t) as u16);
+     if let Some(sealed) = awaited_proof {
+         if jumbo.live_udp_mtu < sealed {
+-            let t0 = std::time::Instant::now();
+-            while t0.elapsed() < JUMBO_PROOF_WAIT {
+-                tokio::time::sleep(JUMBO_PROOF_POLL).await;
+-                jumbo.live_udp_mtu = conn.current_mtu();
+-                if jumbo.live_udp_mtu >= sealed {
+-                    break;
+-                }
+-            }
++            jumbo.live_udp_mtu = await_live_mtu(conn, sealed, JUMBO_PROOF_WAIT, None).await;
+             tracing::debug!(
+                 peer = %peer,
+                 waited_ms = t0.elapsed().as_millis() as u64,
+@@ -211,8 +221,88 @@ pub(super) async fn negotiated_shard_payload(
+                 "wire MTU: waited for this connection to re-prove its jumbo path"
+             );
+         }
++    } else if let Some(goal) = first_goal {
++        if jumbo.live_udp_mtu < goal {
++            jumbo.live_udp_mtu =
++                await_live_mtu(conn, goal, JUMBO_FIRST_WAIT, Some(JUMBO_FIRST_STALL)).await;
++        }
++        jumbo.proven_udp_budget = first_session_budget(jumbo.live_udp_mtu, goal);
++        jumbo.live_only = jumbo.proven_udp_budget.is_some();
+     }
+-    resolve(env, learned_budget, jumbo, peer)
++    let shard = resolve(env, learned_budget, jumbo, peer);
++    if let Some(why) = small_start_reason(jumbo, shard, peer) {
++        tracing::info!(
++            peer = %peer,
++            shard_payload = shard,
++            adapter_wire_mtu = target_wire_mtu,
++            live_udp_mtu = jumbo.live_udp_mtu,
++            waited_ms = t0.elapsed().as_millis() as u64,
++            why,
++            "wire MTU: session starts at the standard shard although the adapter toward this \
++             client is jumbo"
++        );
++    }
++    shard
++}
++
++/// Poll `conn`'s discovered MTU until it reaches `goal` or `cap` passes, or, with `stall`,
++/// until it has not grown for that long. Returns the last value.
++async fn await_live_mtu(
++    conn: &super::link::SessionLink,
++    goal: u16,
++    cap: Duration,
++    stall: Option<Duration>,
++) -> u16 {
++    let t0 = std::time::Instant::now();
++    let (mut live, mut grew) = (conn.current_mtu(), t0);
++    while keep_waiting(t0.elapsed(), grew.elapsed(), live, goal, cap, stall) {
++        tokio::time::sleep(JUMBO_PROOF_POLL).await;
++        let now = conn.current_mtu();
++        if now > live {
++            (live, grew) = (now, std::time::Instant::now());
++        }
++    }
++    live
++}
++
++/// [`await_live_mtu`]'s stop rule.
++fn keep_waiting(
++    elapsed: Duration,
++    since_growth: Duration,
++    live: u16,
++    goal: u16,
++    cap: Duration,
++    stall: Option<Duration>,
++) -> bool {
++    live < goal && elapsed < cap && stall.is_none_or(|s| since_growth < s)
++}
++
++/// A first session's proof: this connection's acked MTU, but only at the full jumbo goal.
++/// A search stopped part way, or a peer that stops at 1500, proves nothing here; the
++/// watcher's settle files the verdict for the next session.
++fn first_session_budget(live_udp_mtu: u16, goal: u16) -> Option<u16> {
++    (live_udp_mtu >= goal).then_some(live_udp_mtu)
++}
++
++/// Why a session toward a jumbo adapter starts at the standard shard; `None` when it does
++/// not, or when no jumbo adapter is involved.
++fn small_start_reason(i: JumboStart, shard: usize, peer: IpAddr) -> Option<&'static str> {
++    i.target_wire_mtu?;
++    if shard > mtu1500_shard_payload_for(peer) {
++        return None;
++    }
++    Some(
++        if jumbo_target(i.target_wire_mtu, i.client_ceiling, u16::MAX, peer).is_none() {
++            "the client takes no shard above the standard one"
++        } else if i.clamped_udp_budget.is_some() {
++            "an earlier session measured this path below 1500"
++        } else if i.proven_udp_budget.is_some() {
++            "this connection did not re-prove the remembered jumbo path in time"
++        } else {
++            "this connection's MTU discovery did not reach the jumbo size in time; the client's \
++             adapter may stop at 1500 (the next session uses what this one measures)"
++        },
++    )
+ }
+ 
+ /// Redeemable jumbo verdict: same operator target, inside the TTL. A miss
+@@ -246,8 +336,12 @@ fn resolve(
+             default,
+             live_udp_mtu = jumbo.live_udp_mtu,
+             proven_udp_budget = jumbo.proven_udp_budget,
+-            "wire MTU: session starts at the jumbo shard — this path proved it in a previous \
+-             session and re-proved it live on this connection (~6× fewer datagrams per frame)"
++            "wire MTU: session starts at the jumbo shard — {} (~6× fewer datagrams per frame)",
++            if jumbo.live_only {
++                "this connection's MTU discovery reached the jumbo size before the session began"
++            } else {
++                "this path proved it in a previous session and re-proved it live on this connection"
++            }
+         );
+         return p;
+     }
+@@ -646,6 +740,7 @@ mod tests {
+         live_udp_mtu: 0,
+         proven_udp_budget: None,
+         clamped_udp_budget: None,
++        live_only: false,
+     };
+     fn proven_jumbo() -> JumboStart {
+         JumboStart {
+@@ -654,6 +749,7 @@ mod tests {
+             live_udp_mtu: 8972,
+             proven_udp_budget: Some(8972),
+             clamped_udp_budget: None,
++            live_only: false,
+         }
+     }
+ 
+@@ -751,6 +847,97 @@ mod tests {
+         assert_eq!(jumbo_session_start(weak_memory, V4), None);
+     }
+ 
++    /// The wait stops at the goal, at the cap, or after a stall; without a stall rule only the
++    /// goal and the cap stop it.
++    #[test]
++    fn the_first_wait_stops_at_goal_cap_or_stall() {
++        let ms = Duration::from_millis;
++        let (cap, stall) = (ms(1000), Some(ms(200)));
++        let table = [
++            (ms(0), ms(0), 1200, true),
++            (ms(40), ms(5), 4000, true),
++            (ms(45), ms(0), 7958, false),
++            (ms(300), ms(199), 1472, true),
++            (ms(300), ms(200), 1472, false),
++            (ms(1000), ms(0), 7000, false),
++        ];
++        for (elapsed, since, live, want) in table {
++            assert_eq!(
++                keep_waiting(elapsed, since, live, 7958, cap, stall),
++                want,
++                "{elapsed:?} {since:?} {live}"
++            );
++        }
++        assert!(keep_waiting(ms(299), ms(299), 1472, 7958, ms(300), None));
++        assert!(!keep_waiting(ms(300), ms(0), 1472, 7958, ms(300), None));
++    }
++
++    /// A first session takes its own discovery as proof only at the full goal.
++    #[test]
++    fn a_first_session_needs_the_full_goal() {
++        assert_eq!(first_session_budget(7958, 7958), Some(7958));
++        assert_eq!(first_session_budget(8000, 7958), Some(8000));
++        assert_eq!(first_session_budget(7957, 7958), None);
++        assert_eq!(first_session_budget(1472, 7958), None);
++    }
++
++    /// The Deck cable: adapter MTU 7986, discovery acks 7958, the session starts at 7912
++    /// (7986 − 28 − 46). The same numbers as a second session with a verdict.
++    #[test]
++    fn a_first_session_on_a_proven_live_path_starts_jumbo() {
++        let ceiling = punktfunk_core::config::max_shard_payload() as u16;
++        let goal = jumbo_target(Some(7986), ceiling, u16::MAX, V4).map(sealed_datagram_bytes);
++        assert_eq!(goal, Some(7958));
++        let first = JumboStart {
++            target_wire_mtu: Some(7986),
++            client_ceiling: ceiling,
++            live_udp_mtu: 7958,
++            proven_udp_budget: first_session_budget(7958, 7958),
++            clamped_udp_budget: None,
++            live_only: true,
++        };
++        assert_eq!(resolve(None, None, first, V4), 7912);
++        let short = JumboStart {
++            live_udp_mtu: 4000,
++            proven_udp_budget: first_session_budget(4000, 7958),
++            ..first
++        };
++        assert_eq!(
++            resolve(None, None, short, V4),
++            mtu1500_shard_payload_for(V4)
++        );
++    }
++
++    /// The INFO reason names the first thing that kept a jumbo adapter's session small.
++    #[test]
++    fn a_small_start_on_a_jumbo_adapter_says_why() {
++        let small = mtu1500_shard_payload_for(V4);
++        let base = JumboStart {
++            proven_udp_budget: None,
++            live_udp_mtu: 1472,
++            ..proven_jumbo()
++        };
++        assert_eq!(small_start_reason(NO_JUMBO, small, V4), None);
++        assert_eq!(small_start_reason(proven_jumbo(), 8926, V4), None);
++        let reason = |i| small_start_reason(i, small, V4).unwrap();
++        assert!(reason(JumboStart {
++            client_ceiling: 0,
++            ..base
++        })
++        .contains("client takes no"));
++        assert!(reason(JumboStart {
++            clamped_udp_budget: Some(1280),
++            ..base
++        })
++        .contains("below 1500"));
++        assert!(reason(JumboStart {
++            proven_udp_budget: Some(8972),
++            ..base
++        })
++        .contains("re-prove"));
++        assert!(reason(base).contains("did not reach the jumbo size"));
++    }
++
+     /// Clamp is keyed by peer, verdict by route. On disagreement, small wins.
+     #[test]
+     fn a_constrained_path_clamp_vetoes_the_grow() {
