@@ -176,6 +176,9 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
 - **CI is green in this repository for patches 1 to 15** (d662d73): `deckwire mac-host` run
   46744614126 (jobs native, host, gates), `deckwire mac tools` and `deckwire gadget` (unit, package,
   VM integration). First hosted macOS run since patch 9; the repository move did not break the workflows.
+- **CI is green for patches 16 to 18** (fe519fd): `deckwire mac-host` run 46802004334, jobs native,
+  host, gates. The run before failed in gates only: patch 16's commit subject was 76 characters,
+  upstream's limit is 72. Subject shortened; code unchanged. `deckwire mac tools` green (run 46757733927).
 - **Patch 16 (pad choice on macOS): unit-tested, built, installed in `deckwire-dev`; not yet run.**
 - **A virtual Xbox Elite can carry four paddles in GameController: measured on the Mac** with a signed
   probe (`phase0/test5-elite`, output in `~/deckwire-phase0/elite-probe.txt`). Six variants; only

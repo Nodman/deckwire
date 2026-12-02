@@ -141,7 +141,7 @@ All of this ran on the real Deck over the cable, in Game Mode. Log lines and num
   The USB shared-controller mode (`--shared`, `--mask`) works and stays as the fallback without the
   entitlement.
 - **The owner starts streams from Punktfunk's own UI** and does not want a one-click shortcut.
-- **CI:** green in this repository at d662d73 for all three workflows; patches 1 to 15 are CI-run.
+- **CI:** green for all 18 patches at fe519fd (`deckwire mac-host` run 46802004334). Patches 16 to 18 are CI-run, not yet run on the Deck.
 
 ## Next steps, in order
 
