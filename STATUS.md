@@ -235,6 +235,11 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   - **Plugin 0.5.1, unit level:** controller modes removed from the panel, cable always network
     only, stored modes migrated on load. Not on the Deck. Planned 0.6.0: remove the inherited
     controller, mouse and Bluetooth code (about 5,200 lines), keep the USB identity.
+  - **Built overnight on 3 December (reviewed, CI green, not on a device):** helper 344a7e7
+    (follow-up after an accepted `sleepnow`, one retry, then a fault); host patch 22 (lid-closed
+    switch in the menu bar panel, mac-host run 46988216513); plugin 0.6.0 (controller, mouse and
+    Bluetooth code removed, -7,891 lines, USB identity pinned by a test, gadget run 46989588317
+    with 30 kernel tests). Patches 20 and 21 passed CI for the first time (run 46984231621).
   - **Seen:** after a cable pull the Deck client probes the host over Wi-Fi every 10 s (no
     session, no hold); one short dark wake of the Mac followed. For 8 s the host sent jumbo
     packets on the Wi-Fi path ("Message too long"), then the session ended.

@@ -149,6 +149,54 @@ the owner at the Mac:
    logs a final fault. If the log shows that, the helper needs another way to request sleep
    (IOPMSleepSystem).
 
+### Built overnight on 3 December (owner asleep; nothing installed, nothing merged)
+
+All of it is reviewed and green in CI, and **none of it has run on a device**.
+
+| What | Branch (worktree) | Head | Review | CI |
+|---|---|---|---|---|
+| Helper: follow-up after an accepted `sleepnow` | `lid-awake` | 344a7e7 | correct, nothing missing | helper has no CI job; `./test.sh` unit 113, e2e 64 |
+| Patches 20 and 21 in CI for the first time | `patch-21` | 2e64a90 | (earlier) | mac-host run 46984231621 green |
+| **Patch 22:** lid-closed switch in the host's menu bar panel | `patch-22` (`~/repos/deckwire-patch22`) | 9516ea5 | no must-fix; 4 points fixed | mac-host run 46988216513 green |
+| Plugin 0.5.x: Node 22 fix for the panel tests | `mac-status` | 28e2e28 | | gadget run 46986779747 green |
+| **Plugin 0.6.0:** inherited controller, mouse, Bluetooth code removed | `plugin-060` (`~/repos/deckwire-plugin060`) | cc345f2 | no must-fix, no should-fix | gadget run 46989588317 green (30 kernel tests) |
+
+- **Patch 22** (the owner asked for it: the web console path is too long). A switch "Stay awake
+  with the lid closed while streaming" under "Start at Login" in the status item's panel. On
+  needs a confirm box with the warning; off is immediate. A line under it shows "Starts with the
+  next stream", "Active: ...", "Refused: ...", "Stopped: ...", or that the helper is not
+  installed (then the switch is greyed, off still works). Same setting and API call as the web
+  console. `/api/v1/status` gained `lid_awake`, sent on the admin lane only.
+  - Staged, signed app: `~/deckwire-phase0/host-builds/app-22/Punktfunk Host.app` (verify with
+    `codesign --verify --strict --deep`). Loose files next to it: `punktfunk-host-22` (sha256
+    starts `e2a776a6`), `libPunktfunkHostUI-22.dylib` (`1a33a092`),
+    `PunktfunkHostUI_PunktfunkHostUI-22.bundle` (the new strings). Web payload unchanged.
+  - Swap: the owner quits the host; copy `app-22/Punktfunk Host.app` over
+    `~/Applications/deckwire-dev/Punktfunk Host.app` (keep `backup-patch19.app` and make a copy
+    of the patch-21 app first); the owner starts it. Check the menu switch, the confirm box, sync
+    with the web console, the state line during a stream.
+- **Plugin 0.6.0.** 57 files, +623 / -7,891 lines. Kept: ncm gadget, DHCP, firewall, lock,
+  restore, service, Mac status, panel, USB mode switch, the check for the original Deck as
+  Controller plugin, the credit. The USB identity is pinned write by write
+  (`tests/test_identity.py`; the reviewer re-ran the old builder and got the same log). Old
+  controller flags in a stored `cable.env` are accepted and ignored; the unit has
+  `RestartPreventExitStatus=2`; switching the cable on rewrites `cable.env` to network only.
+  - Zip: `~/deckwire-phase0/plugin/v060/deckwire.zip`, sha256 starts `701b363e`. **Not on the
+    Deck** (it was asleep). It can be installed directly over 0.5.0; 0.5.1 can be skipped.
+  - Device tests: plugin README, panel tests 32 to 38. The important ones: the cable comes back
+    by itself after the update; the Mac does not ask "Allow accessory" again and shows no new
+    network service; `systemctl cat deckwire-cable` shows `down --only-pid $MAINPID`;
+    `cable.env` reads `--functions ncm --mtu 7986`.
+
+**Morning order with the owner:**
+1. The helper lid test above (install 344a7e7, AlDente quit, AC then battery).
+2. Host swap to patch 22; check the menu switch.
+3. Copy the 0.6.0 zip to the Deck's `~/Downloads`, the owner installs it; tests 32 to 38.
+4. When all pass: merge `patch-22` (contains 20 and 21), `lid-awake`, `plugin-060` (contains
+   `mac-status`) into `main`, push, CI, record in `STATUS.md`.
+5. Then the product step the owner deferred until after the tests: the host installs the helper
+   itself (no terminal), with the helper started on demand.
+
 ### What happened on 2 December, evening (all device level unless said)
 
 - **Host with patches 1 to 21** runs (`~/Applications/deckwire-dev/Punktfunk Host.app`, binary
