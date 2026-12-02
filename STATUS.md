@@ -321,6 +321,7 @@ Add to this list as soon as a workaround is typed into a console.
 | 17 | 2026-12-02 | Jumbo frames need two hand steps: `--mtu 7986` on the gadget (not in the panel) and `sudo ifconfig <cable if> mtu 7986` on the Mac after every plug; the Mac ignores DHCP option 26. | The panel offers the MTU; the Mac side sets its cable MTU by itself (host app or a one-time `networksetup -setMTU`), or the product documents the one-time step. |
 | 18 | 2026-12-02 | Playing with the MacBook's lid closed on battery needs `sudo pmset -a disablesleep 1` by hand, and `0` afterwards; forgetting the second leaves the Mac awake in a bag. | A host option "stay awake with the lid closed while a client streams": on at session start, off at session end, host quit and crash. Needs a privileged helper. |
 | 19 | 2026-12-02 | The lid-awake helper is installed with `sudo ./install.sh` in a terminal. The owner accepts that for testing only. | The host installs the helper itself: first toggle-on shows the warning and the macOS password dialog. No terminal step anywhere in the product. |
+| 20 | 2026-12-02 | After lid-closed play ends with the lid still closed, the Mac stays awake: macOS does not re-check the lid when `disablesleep` goes back to 0. | The helper requests sleep itself on every release when the lid is closed and no external screen is attached. |
 
 ## Where the CI evidence lives
 
@@ -340,4 +341,3 @@ was already acknowledged. Fixed in a89bc39 (reset on link down). Not yet confirm
 "T1 expires in 11h 59min"; the check now accepts about 12 h (cb876bc) and passed in run 46538500130.
 The text networkd really printed in the failing runs was not captured. The `deckwire mac tools` run
 46522159038 failed because GitHub gave its macOS jobs no runner; the re-run passed.
-| 20 | 2026-12-02 | After lid-closed play ends with the lid still closed, the Mac stays awake: macOS does not re-check the lid when `disablesleep` goes back to 0. | The helper requests sleep itself on every release when the lid is closed and no external screen is attached. |
