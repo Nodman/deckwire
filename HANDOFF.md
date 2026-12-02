@@ -150,8 +150,8 @@ and waiting for a hardware test; nothing from the improvement list is applied.
 
 1. **Test the pad patches (ready, in `~/Applications/deckwire-dev`, patches 1 to 18):**
    - 16: client set to "DualSense" still gives back buttons in WoW (it becomes an Edge).
-   - 17: client set to "Xbox Elite": back buttons arrive as paddles 1 to 4 (R4, R5, L4, L5), rumble
-     works. Checked on the Mac with a signed probe (`phase0/test5-elite`), not through a stream.
+   - 17: DONE, device-verified 2 December. Back buttons and rumble work in WoW. The client picker
+     has no Elite entry; use the client preset "Cable Elite" (`"gamepad":"xboxelite"`).
    - 18: only a log line. `pf_inject=debug` is on in `host.env` (old file:
      `host.env.before-inject-debug`). If a click is missed again, grep the host log for
      "mouse button edge swallowed". Likely cause of the one miss so far: after an overlay or the

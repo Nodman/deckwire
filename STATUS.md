@@ -190,6 +190,11 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   arrives as AC Back, rumble reaches the pad (35 output reports). Default Xbox pad 0B13 (variant 7):
   10 of 10 buttons, Options ok. Mapping R4, R5, L4, L5 to `paddleButton1…4`. Still to show: the Deck's
   real back buttons through a stream with the client set to "Xbox Elite".
+- **Patch 17 runs on the Deck (2 December, device-verified):** host log `honoring client gamepad
+  request gamepad="xboxelite"`, `virtual Xbox pad created identity=045E:0B05`; in WoW the four back
+  buttons bind and rumble works (owner). The client's picker has no Xbox Elite entry; the type is set
+  by a client preset "Cable Elite" with `"gamepad":"xboxelite"` in `client-presets.json`, written
+  with the client closed. The client accepted it.
 - **Where the host's 4 ms "pace" goes (from the Mac's host log of 1 to 2 December, not in git):** over
   200 two-second windows at 4:4:4 with 560 to 599 Mbit/s sent: about 101,400 packets per window (563 per
   frame), 7.6 µs per packet in the socket call, 774 ms of each 2 s spent sending, `pace_us` p50 4.0 ms;
