@@ -185,6 +185,26 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
 - **Jumbo frames, read-only check (2 December):** Mac `networksetup -listValidMTURange` on the cable
   interface: 1280-1500. Deck `usb0`: maxmtu 15412; the gadget's NCM function has `max_segment_size`
   = 1514. So the Mac's limit comes from what the gadget advertises. Next: set it in the gadget, look again.
+- **Jumbo frames on the cable work (2 December, device-verified).** Branch `cable-mtu` (1570f4c),
+  run by hand: `deckwire-gadget up --functions ncm --mtu 7986`. The Deck's kernel took
+  `max_segment_size` 8000; the Mac's valid range became 1280-7986. The Mac ignores DHCP option 26
+  and stays at 1500 until `sudo ifconfig <cable if> mtu 7986` (lost on replug). Ping with
+  don't-fragment, 7958 bytes: passes both ways; 7959 is refused. Punktfunk: second session starts at
+  `shard_payload=7912` (was 1408). Per 2 s window at 4:4:4, about 600 Mbit/s: packets 102,000 → 18,900,
+  `sock_ms` 797 → 385-440, `pace_us_p99` 11.2 → 4.3 ms, `pace_us_p50` 4.0 → 3.6 ms (the pacing clock
+  now runs: 177 of 181 frames "paced"). Dropped sends 0.
+- **The Mac keeps a stored cable MTU across a replug (2 December, device-verified).**
+  `sudo networksetup -setMTU <cable if> 7986` once; after unplug and plug the port came back at 7986
+  with no command, and 7958-byte don't-fragment pings pass both ways. Not yet tested: the same Mac
+  with the gadget back at 1500.
+- **`PUNKTFUNK_DELIVERY=burst` with jumbo: kept (2 December, device-verified).** In `host.env` on the
+  Mac. All frames "immediate"; `pace_us_p50` 3.6 → 2.2 ms, p99 about 4.2 ms; `new_fps` 87-90; dropped
+  sends 0. Against the start of the day: typical send time 4.0 → 2.2 ms, worst 1% 11.2 → 4.2 ms.
+- **macOS Game Mode off: no difference (2 December, measured).** Two sessions off (about 6 min)
+  against three on (about 11 min), same preset: `new_fps` median 88 vs 88-89, windows under 85 fps
+  29-37% vs 23-43%, encoder wait p50 4.5-4.7 ms vs 4.3-5.1 ms, p99 6.4-7.2 vs 7.1-7.5 ms. So Game
+  Mode is not what makes the encoder wait. The pad not reacting at first was a one-time lag (owner);
+  it worked in the next session.
 - **Decky plugin 0.2.0 runs on the Deck (2 December, device-verified, partly):** installed from
   `deckwire.zip` in Decky developer mode. Take-over: after "Restart the cable" the unit has
   `ConditionPathExists=…/plugins/deckwire/plugin.json` and `down --only-pid`. Switch off: unit
@@ -256,6 +276,7 @@ Add to this list as soon as a workaround is typed into a console.
 | 14 | 2026-12-01, round 1 | `deckwire-gadget up` stays in the foreground of Konsole. Switching to Game Mode ends the desktop session and takes the gadget down. Workaround: start it with `sudo systemd-run`. | The gadget must run as a system service, not in a user's terminal, and survive the Desktop/Game Mode switch. | boot service device-verified (135e98c); the plugin now drives that unit instead of running its own daemon (plugin-panel, unit-tested only) |
 | 15 | 2026-12-01, shared controller | With cable and Wi-Fi both up, a reconnect from the client's host list went to the Mac over Wi-Fi (`peer=` was the Deck's Wi-Fi address, loss up to 15.9%, rate cut to about 150 Mbit/s). The cable was healthy the whole time. Nothing on screen says which path is in use. | The product must pin the stream to the cable address (10.77.90.2) and show the path; never fall back to Wi-Fi without saying so. | open |
 | 16 | 2026-12-01, shared controller | With "Forward controllers" off (needed for the shared controller mode) the client's own pad shortcuts are gone: no statistics overlay, no leave chord. | The product needs its own way to reach the client's overlay and to leave the stream (Steam Input key bindings, or the plugin). | open |
+| 17 | 2026-12-02 | Jumbo frames need two hand steps: `--mtu 7986` on the gadget (not in the panel) and `sudo ifconfig <cable if> mtu 7986` on the Mac after every plug; the Mac ignores DHCP option 26. | The panel offers the MTU; the Mac side sets its cable MTU by itself (host app or a one-time `networksetup -setMTU`), or the product documents the one-time step. |
 
 ## Where the CI evidence lives
 
