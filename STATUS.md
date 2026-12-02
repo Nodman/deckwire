@@ -198,6 +198,13 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   with no command, and 7958-byte don't-fragment pings pass both ways. With the gadget back at 1500
   (plugin panel) the Mac shows "Active MTU: 1500 (Current Setting: 7986)" and the link works: a
   stored value is harmless.
+- **Plugin 0.3.0 runs on the Deck (2 December, device-verified):** "Large packets" switch on wrote
+  `--mtu 7986` to `cable.env`; `usb0` and the Mac's cable port both at 7986 with no hand step.
+  "Check the cable" showed "Link works (0.71 ms). Large packets work (7986)." (owner's photo). Streams
+  after it start at `shard_payload=7912`; the host had not been restarted, so the first one did too.
+  Not run: test list items 21, 22 and 24 (switch off again, mode change keeps it, Mac set back to 1500).
+- **Open: the first stream after a host start uses small packets.** Punktfunk keeps the jumbo proof
+  in memory for 6 h (`wire_mtu.rs`). Patch 19 is in work to make the first session jumbo.
 - **`PUNKTFUNK_DELIVERY=burst` with jumbo: kept (2 December, device-verified).** In `host.env` on the
   Mac. All frames "immediate"; `pace_us_p50` 3.6 → 2.2 ms, p99 about 4.2 ms; `new_fps` 87-90; dropped
   sends 0. Against the start of the day: typical send time 4.0 → 2.2 ms, worst 1% 11.2 → 4.2 ms.
