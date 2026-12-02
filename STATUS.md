@@ -185,6 +185,10 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
 - **Jumbo frames, read-only check (2 December):** Mac `networksetup -listValidMTURange` on the cable
   interface: 1280-1500. Deck `usb0`: maxmtu 15412; the gadget's NCM function has `max_segment_size`
   = 1514. So the Mac's limit comes from what the gadget advertises. Next: set it in the gadget, look again.
+- **macOS Game Mode off: dropped (2 December).** One short session: `new_fps` 38-78 with encoder wait
+  about 2 ms, so the source gave fewer frames; no gain seen. With Game Mode off WoW did not react to
+  the virtual pad (owner), though the host log shows `virtual Xbox pad created` as usual. Cause not
+  found. Game Mode stays on.
 - **Decky plugin 0.2.0 runs on the Deck (2 December, device-verified, partly):** installed from
   `deckwire.zip` in Decky developer mode. Take-over: after "Restart the cable" the unit has
   `ConditionPathExists=…/plugins/deckwire/plugin.json` and `down --only-pid`. Switch off: unit
