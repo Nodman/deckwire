@@ -221,6 +221,20 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
     issued a software sleep. Fix in work: the helper requests sleep itself when it lets go and
     the lid is closed. Lid-closed play is not safe to use before that fix is on the device.
   - **Measured:** battery 80% to 69% in about 12 minutes of play with the lid closed.
+  - **Fix rounds (unit level, reviewed, not device-verified):** helper `lid-awake` cbf67cc
+    requests sleep 5 s after a release when the lid is closed and the stream did not start in a
+    desk setup. 239847b ran on the device on AC and did **not** request sleep: macOS reports
+    `AppleClamshellCausesSleep` No once the lid is closed and the Mac is awake on AC (Yes on
+    battery, Yes with the lid open, also during a stream). So the helper now samples the flag at
+    power on. Installed on the Mac: 239847b. Open: `sleepnow` accepted but ignored is silent.
+  - **Test trap:** a third-party battery tool on this Mac sleeps it about 30 s after the lid
+    closes; lid-sleep tests must run with that tool quit.
+  - **Plugin 0.5.0, device-verified:** Mac card on top of the panel (battery icon, CPU, GPU,
+    heat and link bars); owner: "panel looks really good." Fixed colours, Steam's colour
+    variables do not exist on this Steam build.
+  - **Plugin 0.5.1, unit level:** controller modes removed from the panel, cable always network
+    only, stored modes migrated on load. Not on the Deck. Planned 0.6.0: remove the inherited
+    controller, mouse and Bluetooth code (about 5,200 lines), keep the USB identity.
   - **Seen:** after a cable pull the Deck client probes the host over Wi-Fi every 10 s (no
     session, no hold); one short dark wake of the Mac followed. For 8 s the host sent jumbo
     packets on the Wi-Fi path ("Message too long"), then the session ended.

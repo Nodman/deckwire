@@ -198,7 +198,7 @@ about 30 s after it sees the lid closed and sleep allowed (`Software Sleep pid=<
 lid-sleep test must run with AlDente quit. **AlDente was quit for the tests and was not running
 at 00:19; remind the owner to start it again.**
 
-**Fix, in four rounds on branch `lid-awake`** (worktree `~/repos/deckwire-lidawake`). Each round
+**Fix, in five commits on branch `lid-awake`** (worktree `~/repos/deckwire-lidawake`). Each round
 was reviewed by the independent agent `lidawake-review`:
 
 | Commit | What | Review |
@@ -324,9 +324,8 @@ record every result in `STATUS.md`. CI so far: mac-host green for patches 1 to 1
 
 ### Other open items
 
-- **Not written to `STATUS.md` yet:** plugin 0.5.0 on the device; the helper's fix rounds after
-  d04fa8d and the AC measurement; plugin 0.5.1; the 0.6.0 plan. `STATUS.md` has the evening's
-  results up to the discovery of the bug (commits 1e9c419, f6342fe).
+- `STATUS.md` has the same results in short form (entry "Mac status and lid-closed play on the
+  device", product item 20).
 - **30 s before sleep:** `pmset -g log` shows `Delays to Sleep notifications: [Agent timed
   out(30000 ms)]` on the sleeps of 2 December. Not ours as far as seen (the kernel log names a
   suspended process `AccessibilitySet`); the 30 s the owner saw was mostly AlDente's own delay.
