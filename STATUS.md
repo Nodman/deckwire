@@ -193,6 +193,10 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   `shard_payload=7912` (was 1408). Per 2 s window at 4:4:4, about 600 Mbit/s: packets 102,000 → 18,900,
   `sock_ms` 797 → 385-440, `pace_us_p99` 11.2 → 4.3 ms, `pace_us_p50` 4.0 → 3.6 ms (the pacing clock
   now runs: 177 of 181 frames "paced"). Dropped sends 0.
+- **The Mac keeps a stored cable MTU across a replug (2 December, device-verified).**
+  `sudo networksetup -setMTU <cable if> 7986` once; after unplug and plug the port came back at 7986
+  with no command, and 7958-byte don't-fragment pings pass both ways. Not yet tested: the same Mac
+  with the gadget back at 1500.
 - **`PUNKTFUNK_DELIVERY=burst` with jumbo: kept (2 December, device-verified).** In `host.env` on the
   Mac. All frames "immediate"; `pace_us_p50` 3.6 → 2.2 ms, p99 about 4.2 ms; `new_fps` 87-90; dropped
   sends 0. Against the start of the day: typical send time 4.0 → 2.2 ms, worst 1% 11.2 → 4.2 ms.
