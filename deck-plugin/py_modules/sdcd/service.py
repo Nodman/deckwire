@@ -190,6 +190,16 @@ def with_large(args: list[str], large: bool) -> list[str]:
     return _without(args, "--mtu") + (LARGE_ARGS if large else [])
 
 
+def network_args(large: bool) -> list[str]:
+    """The only cable the panel offers since 0.5.1: network, plus "Large packets"."""
+    return with_large(list(MODES["network"]), large)
+
+
+def migrated_args(args: list[str]) -> list[str]:
+    """Any stored args (an older mode, custom flags) as network only; Large packets kept."""
+    return network_args(describe_args(args)["large"])
+
+
 def describe_args(args: list[str]) -> dict:
     """What `up ARGS` does, for the panel: mode network, shared or custom (anything else),
     and whether "Large packets" (any --mtu) is on."""
@@ -650,11 +660,9 @@ class Cable:
         return self._set_args(with_large(mode_args(mode, keep_back), large), cfg)
 
     def set_large(self, on: bool) -> dict:
-        """"Large packets" on or off; the mode (even a custom one) stays."""
+        """"Large packets" on or off; the cable is network only."""
         cfg = self.config()
-        if describe_args(cfg["args"])["large"] == bool(on):
-            return self.unit()
-        return self._set_args(with_large(cfg["args"], on), cfg)
+        return self._set_args(network_args(bool(on)), cfg)
 
     def _set_args(self, args: list[str], cfg: dict) -> dict:
         """Write the config; restart the cable if it runs and the args changed."""
@@ -705,8 +713,8 @@ class Cable:
         handover = self._take_handover()
         if handover is not None:
             if handover.get("args") is not None:
-                write_file(self.paths.config_file,
-                           config_text(" ".join(handover["args"]), handover.get("boot")))
+                args = migrated_args(handover["args"])
+                write_file(self.paths.config_file, config_text(" ".join(args), handover.get("boot")))
             if handover.get("on"):
                 try:
                     self.turn_on()
@@ -715,13 +723,25 @@ class Cable:
                     raise
                 return "restored after an update: on"
             return "restored after an update: off"
+        migrated = self._migrate_config()
         unit = self.unit()
         # Not an enabled unit: at boot Decky can load before systemd starts it.
         if (unit["installed"] and not unit["on"] and not unit["enabled"]
                 and unit["active"] != "deactivating" and self.copy_stamp() is not None):
             self._install_files(unit)
-            return "updated the stopped service's files"
-        return "nothing to do"
+            return "updated the stopped service's files" + migrated
+        return "nothing to do" + migrated
+
+    def _migrate_config(self) -> str:
+        """An older mode in cable.env becomes network only, at the next start. A running
+        cable keeps what it runs until a click restarts it."""
+        cfg = self.config()
+        if not cfg["exists"] or cfg["args"] == migrated_args(cfg["args"]):
+            return ""
+        boot = cfg["boot"] if cfg["boot"] is not None else self.boot_wanted()
+        args = migrated_args(cfg["args"])
+        write_file(self.paths.config_file, config_text(" ".join(args), boot))
+        return f"; cable.env moved to network only ({' '.join(args)})"
 
     def _take_handover(self) -> dict | None:
         path = self.paths.handover_file

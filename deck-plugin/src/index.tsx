@@ -1,7 +1,6 @@
 import {
     ButtonItem,
     ConfirmModal,
-    DropdownItem,
     Field,
     PanelSection,
     PanelSectionRow,
@@ -89,7 +88,6 @@ type Run = (fn: () => Promise<State>) => () => void;
 const getState = callable<[], State>("get_state");
 const setPower = callable<[on: boolean], State>("set_power");
 const setBoot = callable<[on: boolean], State>("set_boot");
-const setMode = callable<[mode: string, keepBack: boolean], State>("set_mode");
 const setLarge = callable<[on: boolean], State>("set_large");
 const restart = callable<[], State>("restart");
 type Check = { ok: boolean; rtt_ms: number | null; lines: string[] };
@@ -100,10 +98,6 @@ const getVersion = callable<[], string>("get_version");
 
 const POLL_MS = 2000; // the Mac status is fetched at most every 2 s too
 const MAC_IP = "10.77.90.2";
-const MODES = [
-    { data: "network", label: "Network only (controller over the stream)" },
-    { data: "shared", label: "USB controller shared with Steam" },
-];
 const SPEED_NAMES: Record<string, string> = {
     "low-speed": "USB 1 (1.5 Mbit/s)",
     "full-speed": "USB 1 (12 Mbit/s)",
@@ -114,13 +108,6 @@ const SPEED_NAMES: Record<string, string> = {
 const RESTART_NOTE =
     "The cable restarts: a running stream stops for a moment, and the Mac may ask " +
     "“Allow accessory to connect?” again.";
-
-function modeName(a: Args | null): string {
-    if (!a) return "unknown";
-    if (a.mode === "custom") return `Custom: ${a.args}`;
-    const name = MODES.find((m) => m.data === a.mode)?.label ?? a.mode;
-    return a.keep_back ? `${name}, back buttons kept for Steam` : name;
-}
 
 /** The headline under the main switch. */
 function headline(s: State): string {
@@ -339,7 +326,6 @@ function StatusRows({ s }: { s: State }) {
                     )}
                 </>
             )}
-            <Row label="Controller" text={modeName(s.running)} />
             {t && (t.cable_mbps !== null || t.wifi_mbps !== null) && (
                 <Row
                     label="Traffic"
@@ -347,6 +333,11 @@ function StatusRows({ s }: { s: State }) {
                 />
             )}
             <CheckRows />
+            <Row
+                label="Code"
+                text={`plugin ${s.code.plugin ?? "?"}${s.code.copy ? `, service ${s.code.copy}` : ""}`}
+            />
+            <Row text="Based on Deck as Controller by jmedina21 (MIT)" />
         </PanelSection>
     );
 }
@@ -379,11 +370,6 @@ function TopCard({ s }: { s: State }) {
 
 function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
     const c = s.config;
-    const change = (mode: string, keepBack: boolean) => {
-        const go = run(() => setMode(mode, keepBack));
-        if (s.unit.on) confirm("Change the controller mode?", RESTART_NOTE, "Change and restart", go);
-        else go();
-    };
     const changeLarge = (on: boolean) => {
         const go = run(() => setLarge(on));
         if (s.unit.on) confirm("Change the packet size?", RESTART_NOTE, "Change and restart", go);
@@ -397,33 +383,6 @@ function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
     return (
         <PanelSection title="Settings">
             <PanelSectionRow>
-                <DropdownItem
-                    label="Controller"
-                    layout="below"
-                    disabled={busy}
-                    rgOptions={
-                        c.mode === "custom"
-                            ? [...MODES, { data: "custom", label: `Custom: ${c.args}` }]
-                            : MODES
-                    }
-                    selectedOption={c.mode}
-                    onChange={(o) => {
-                        if (o.data !== "custom") change(o.data as string, false);
-                    }}
-                />
-            </PanelSectionRow>
-            {c.mode === "shared" && (
-                <PanelSectionRow>
-                    <ToggleField
-                        label="Keep the back buttons for Steam"
-                        description="L4, R4, L5 and R5 stay with Steam (for Steam Input shortcuts) and don't reach the Mac."
-                        checked={c.keep_back}
-                        disabled={busy}
-                        onChange={(v) => change("shared", v)}
-                    />
-                </PanelSectionRow>
-            )}
-            <PanelSectionRow>
                 <ToggleField
                     label="Large packets"
                     description="Fewer, bigger packets on the cable. The Mac needs a one-time setup (see README)."
@@ -433,7 +392,23 @@ function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
                 />
             </PanelSectionRow>
             {s.unit.on && s.running && s.running.args !== c.args && (
-                <Row text={`Running with “${s.running.args}”; the next start uses “${c.args}”.`} />
+                <>
+                    <Row
+                        label="Old setting still running"
+                        text={`The cable runs “${s.running.args}”. Since 0.5.1 it is network only (“${c.args}”) from the next start.`}
+                    />
+                    <PanelSectionRow>
+                        <ButtonItem
+                            layout="below"
+                            disabled={busy}
+                            onClick={() =>
+                                confirm("Restart the cable?", RESTART_NOTE, "Restart", run(restart))
+                            }
+                        >
+                            Restart the cable
+                        </ButtonItem>
+                    </PanelSectionRow>
+                </>
             )}
             <PanelSectionRow>
                 <ToggleField
@@ -550,21 +525,14 @@ function SetupRows({ s, run }: { s: State; run: Run }) {
     );
 }
 
-function AboutSection({ s }: { s: State }) {
+function AboutSection() {
     const [version, setVersion] = useState("");
     useEffect(() => {
         getVersion().then(setVersion);
     }, []);
     return (
         <PanelSection title="About">
-            <Row
-                label="Version"
-                text={
-                    `${version || "unknown"} (code ${s.code.plugin ?? "?"}` +
-                    `${s.code.copy ? `, service ${s.code.copy}` : ""}). ` +
-                    "A fork of Deck as Controller 0.6.8 by jmedina21 (MIT)."
-                }
-            />
+            <Row label="Version" text={version || "unknown"} />
         </PanelSection>
     );
 }
@@ -601,7 +569,7 @@ function Content() {
             <StatusRows s={s} />
             <SettingsRows s={s} busy={busy} run={run} />
             <SetupRows s={s} run={run} />
-            <AboutSection s={s} />
+            <AboutSection />
         </>
     );
 }

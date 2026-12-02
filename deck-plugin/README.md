@@ -39,10 +39,10 @@ has exited on its own (for example, refused because a console `up` owns the cabl
 | **Cable to the Mac** on | Writes the unit, the config (if missing) and the code copy when they differ, then `systemctl start`. Refused, with the reason, while USB mode is off, another gadget holds the port, or a cable started outside the plugin runs. |
 | **Cable to the Mac** off | `systemctl disable --now`, then checks: no process of ours, no gadget, no lock, no firewall record (zone undone), no NetworkManager file, no status file. The DHCP server lives in the process, so it is gone with it. Remains of a crash are removed with `deckwire-gadget down`. Anything left is listed with a **Clean up** button. |
 | **Start with the Deck** | Saved in `cable.env` (`DECKWIRE_START_WITH_DECK`). The unit is enabled only while the cable is on **and** this is on; the panel says so ("Starts with the Deck only while the switch above is on"). Off means off: a switched-off cable stays off after a restart. Default off. |
-| **Controller** | **Network only (controller over the stream)**, default: `--functions ncm`; the Punktfunk client forwards the pad as a virtual DualSense Edge (host with the HID virtual device entitlement). **USB controller shared with Steam**: `--functions ncm,dualsense --shared`, the fallback for a host without it. Changing it while on restarts the cable (asks first). |
-| **Keep the back buttons for Steam** | Shared mode only: adds `--mask l4,r4,l5,r5`. |
-| **Large packets** | Adds `--mtu 7986` (see [Large packets](#large-packets)). Works with every mode: a mode pick keeps it, the switch keeps the mode. Changing it while on restarts the cable (asks first). Default off. |
-| **Details** | A button under the switch, closed by default. Opens: cable plugged in or not, USB speed, Mac address leased, firewall opened, the active MTU (with Large packets on; a warning if the kernel kept another), the controller mode the running process really got (`/proc/<pid>/cmdline`), Mbit/s on the cable (both ways) and received on Wi-Fi, and **Check the cable**. |
+| Cable mode | **Network only, always** (since 0.5.1): `--functions ncm`. The stream carries the pad and the mouse (Punktfunk's virtual DualSense Edge and pointer). The panel has no mode choice any more. At load, an older stored mode (USB controller shared with Steam, the back-button mask, custom flags) is rewritten to network only in `cable.env`, keeping Large packets and Start with the Deck. A cable already running an old mode keeps running; the panel says so and offers **Restart the cable**. An update through Decky restarts it network only by itself. The USB controller code is still in the CLI (`up --shared`, `--grab`). |
+| **Large packets** | Adds `--mtu 7986` (see [Large packets](#large-packets)). Changing it while on restarts the cable (asks first). Default off. |
+| **Details** | A button under the switch, closed by default. Opens: cable plugged in or not, USB speed, Mac address leased, firewall opened, the active MTU (with Large packets on; a warning if the kernel kept another), Mbit/s on the cable (both ways) and received on Wi-Fi, **Check the cable**, the code stamps (plugin and service copy), and the credit "Based on Deck as Controller by jmedina21 (MIT)". |
+| Footer | The version only. |
 | **Check the cable** | In Details, while on. On click only: pings the Mac's leased address with don't-fragment, first at 1500 (shows the round trip), then at the active MTU if Large packets is on. Says in words what failed, e.g. "Large packets do not pass" when the Mac lost its MTU setting. A Mac firewall in stealth mode (off by default) drops pings: the check then says "No answer" even if the link works. |
 | Warnings | The daemon's hints from `/run/deckwire/link.json` ("Allow accessory", "replug", USB 2 cable, no DHCP request), why a start fails (last journal line), Deck as Controller or another gadget on the port, a cable started by hand or by the old `deckwire-gadget.service` (with a **Stop it** button), and "Wi-Fi busy, cable idle" while a cable is up (STATUS item 15). New warnings also come as toasts while the panel is closed. |
 | Mac card | First in the panel while the cable is set up by the Mac. Battery icon with percent and time left, CPU, GPU and heat bars, the link bar, a lid-closed play badge ([The Mac card](#the-mac-card)). One quiet line instead when the status can't be read. Toasts for low Mac battery, heat and lid-closed play, also while the panel is closed. |
@@ -457,10 +457,7 @@ Network only (default):
    controllers** on. The Mac card's **Link** row shows the stream's Mbit/s on the cable.
 3. Leave with the client's own leave chord or menu. The cable stays up until you turn it off.
 
-USB controller shared with Steam: see [Sharing the controller with
-Steam](#sharing-the-controller-with-steam) for the client settings it needs.
-
-The rest of this section is about the CLI's `up --grab`, which the panel no longer offers.
+The rest of this section is about the CLI's `up --grab`, which the panel does not offer.
 
 Double input: while the plugin has the controller the Punktfunk client gets no buttons (no doubled
 pad input), but **touches on the Deck's screen still reach the Mac through the Punktfunk client**. To
@@ -471,7 +468,7 @@ pinned Punktfunk source, `crates/host/punktfunk-host/src/ctl.rs`, not yet run on
 
 ## Sharing the controller with Steam
 
-Panel: **Controller → USB controller shared with Steam**; CLI: `up --shared`. `shared`:
+CLI only since 0.5.1 (`up --shared`); the panel no longer offers it. `shared`:
 
 | Control | Goes to |
 |---|---|
@@ -522,7 +519,7 @@ key never reaches the Mac (`pf-presenter/src/run/shortcuts.rs:111`).
 
 The letter must go down after the three modifiers (a modifier never completes a chord).
 Bind these to the back paddles in Steam Input, and keep the paddles from the Mac with
-`up --shared --mask l4,r4,l5,r5` (panel: **Keep the back buttons for Steam**).
+`up --shared --mask l4,r4,l5,r5`.
 
 Phase 3 idea, not built: listen passively for a chord while Steam owns the controller, so a stream
 can be entered and left without the touchscreen.
@@ -718,7 +715,7 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
 
 6. Switch on, plug in the Mac. Status: Cable "Plugged in, set up by the Mac", USB speed
    "USB 3 (10 Gbit/s)", Mac address "10.77.90.2 given to the Mac", Firewall "Opened for the
-   cable", Controller "Network only". ___
+   cable". ___
 7. Stream from Punktfunk to 10.77.90.2: the card's **Link** row shows hundreds of Mbit/s ↓. ___
 8. Connect Punktfunk to the Mac's Wi-Fi address instead: the "Stream path" warning appears. ___
 9. Replug with a USB 2 cable: the USB 2 warning shows in the panel and as a toast. ___
@@ -726,8 +723,9 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
 
 **Mode and boot**
 
-11. Mode → "USB controller shared with Steam", confirm. Link back; Controller shows the new mode;
-    `cat /etc/deckwire/cable.env` matches. Back buttons toggle: same with `--mask l4,r4,l5,r5`. ___
+11. No mode choice in the panel. `cat /etc/deckwire/cable.env` says `--functions ncm` (plus
+    `--mtu 7986` with Large packets). After installing 0.5.1 over an install in the shared mode:
+    the same, and the cable came back network only. ___
 12. "Start with the Deck" on, restart the Deck: cable on after boot without opening the panel. ___
 13. "Start with the Deck" off (cable on): `S` disabled, still active. ___
 
@@ -745,10 +743,9 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
 
 **Large packets** (the Mac set once to 7986, see [Large packets](#large-packets))
 
-20. Cable on, **Large packets** on, confirm. Link back; Status shows "Large packets: MTU 7986";
-    `cat /etc/deckwire/cable.env` ends with `--mtu 7986`; mode unchanged. ___
-21. With it on, switch the mode to "USB controller shared with Steam" and back: `--mtu 7986`
-    stays in `cable.env`; the mode never shows "Custom". ___
+20. Cable on, **Large packets** on, confirm. Link back; Details shows "Large packets: MTU 7986";
+    `cat /etc/deckwire/cable.env` is `--functions ncm --mtu 7986`. ___
+21. (Removed in 0.5.1: there are no modes to switch.) ___
 22. **Large packets** off: link back at 1500 (`ip link show usb0`); the Mac falls back to 1500
     and the stream works. ___
 23. **Check the cable** with Large packets on: "Link works (… ms). Large packets work (7986)." ___
