@@ -195,8 +195,9 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   now runs: 177 of 181 frames "paced"). Dropped sends 0.
 - **The Mac keeps a stored cable MTU across a replug (2 December, device-verified).**
   `sudo networksetup -setMTU <cable if> 7986` once; after unplug and plug the port came back at 7986
-  with no command, and 7958-byte don't-fragment pings pass both ways. Not yet tested: the same Mac
-  with the gadget back at 1500.
+  with no command, and 7958-byte don't-fragment pings pass both ways. With the gadget back at 1500
+  (plugin panel) the Mac shows "Active MTU: 1500 (Current Setting: 7986)" and the link works: a
+  stored value is harmless.
 - **`PUNKTFUNK_DELIVERY=burst` with jumbo: kept (2 December, device-verified).** In `host.env` on the
   Mac. All frames "immediate"; `pace_us_p50` 3.6 → 2.2 ms, p99 about 4.2 ms; `new_fps` 87-90; dropped
   sends 0. Against the start of the day: typical send time 4.0 → 2.2 ms, worst 1% 11.2 → 4.2 ms.
