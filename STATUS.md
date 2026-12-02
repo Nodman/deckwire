@@ -198,6 +198,14 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   with no command, and 7958-byte don't-fragment pings pass both ways. With the gadget back at 1500
   (plugin panel) the Mac shows "Active MTU: 1500 (Current Setting: 7986)" and the link works: a
   stored value is harmless.
+- **Mac status and lid-closed play: built, reviewed, not on the device (2 December).** Patch 20
+  (status page, cable only), patch 21 (host holds the helper; web console toggle), helper
+  `deckwire-lidawake` (root LaunchDaemon), plugin 0.4.0 ("Mac" section, toasts). Unit-tested; the
+  helper's e2e tests run the real binary with a fake `pmset`; the host client ran against the
+  helper's test build. Independent reviews of the helper and of patch 21: no must-fix, 7 should-fix,
+  all fixed; a re-check of the last fixes is pending. Branches `patch-21`, `lid-awake`,
+  `mac-status`, not merged. Host with patches 1 to 21 is installed on the Mac but was not started.
+  Details and the test order: `HANDOFF.md`.
 - **Plugin 0.3.0 runs on the Deck (2 December, device-verified):** "Large packets" switch on wrote
   `--mtu 7986` to `cable.env`; `usb0` and the Mac's cable port both at 7986 with no hand step.
   "Check the cable" showed "Link works (0.71 ms). Large packets work (7986)." (owner's photo). Streams
@@ -294,6 +302,7 @@ Add to this list as soon as a workaround is typed into a console.
 | 16 | 2026-12-01, shared controller | With "Forward controllers" off (needed for the shared controller mode) the client's own pad shortcuts are gone: no statistics overlay, no leave chord. | The product needs its own way to reach the client's overlay and to leave the stream (Steam Input key bindings, or the plugin). | open |
 | 17 | 2026-12-02 | Jumbo frames need two hand steps: `--mtu 7986` on the gadget (not in the panel) and `sudo ifconfig <cable if> mtu 7986` on the Mac after every plug; the Mac ignores DHCP option 26. | The panel offers the MTU; the Mac side sets its cable MTU by itself (host app or a one-time `networksetup -setMTU`), or the product documents the one-time step. |
 | 18 | 2026-12-02 | Playing with the MacBook's lid closed on battery needs `sudo pmset -a disablesleep 1` by hand, and `0` afterwards; forgetting the second leaves the Mac awake in a bag. | A host option "stay awake with the lid closed while a client streams": on at session start, off at session end, host quit and crash. Needs a privileged helper. |
+| 19 | 2026-12-02 | The lid-awake helper is installed with `sudo ./install.sh` in a terminal. The owner accepts that for testing only. | The host installs the helper itself: first toggle-on shows the warning and the macOS password dialog. No terminal step anywhere in the product. |
 
 ## Where the CI evidence lives
 

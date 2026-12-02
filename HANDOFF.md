@@ -1,4 +1,4 @@
-# Handoff: state on 1 December 2026
+# Handoff: state on 2 December 2026
 
 For a new session picking this project up with no memory of the earlier ones. Read this file, then
 `README.md` (the ordered checklist) and `STATUS.md` (what is verified and how). `docs/plan.md` has the
@@ -114,70 +114,146 @@ owner asked that every console workaround found in testing is added there at onc
   Recommended: keep the Sony identity and the grab, and let the plugin make a uinput mouse on the
   Deck that the Punktfunk client sends to the Mac. It lists a three-step hardware test.
 
-## State after the night of 1 December (read this first)
+## State on 2 December, afternoon (read this first)
 
-All of this ran on the real Deck over the cable, in Game Mode. Log lines and numbers: `STATUS.md`,
-"Quality override in Game Mode".
+Written while the owner is away, in the middle of a test round. Levels: **device** = the owner saw
+it work on the Deck and Mac; **CI**; **unit** = tests on the build Mac only; **none**.
 
-- **Video:** 18 host patches (10 to 14 are the video ones). 4:4:4 SDR at 599 Mbit/s (10, 12, 14), HDR 10-bit 4:2:0 at 424 (11),
-  90 new fps (13). Loss 0.00%. Overlay: end-to-end 26.5 ms, Deck decode 1.5 ms. In busy scenes at
-  4:4:4 the encoder queues behind the game on the Mac's GPU and `new_fps` falls to 71 to 79; the
-  owner did not notice it. No public Metal API gives priority; the lever is GPU headroom in the game.
-- **Controller: virtual gamepad over the stream.** The host is signed with the owner's Apple
-  Development certificate, own bundle id and a development profile that carries
-  `com.apple.developer.hid.virtual.device` (Apple gives the development one without a request; tick it
-  on the App ID, then regenerate the profile). Patch 15 gives the Deck a virtual DualSense Edge; all
-  four back buttons work in WoW. Client "Forward controllers" on. The production entitlement request
-  is submitted and pending.
-- **Host on the Mac:** `~/Applications/deckwire-dev` (in use, patches 1 to 18). Rebuilds keep their
-  permission grants. To rebuild: put the new `punktfunk-host` into a copy, sign the dylib, `bun` and
-  the app with the Apple Development identity and upstream's `packaging/macos/host.entitlements`
-  (application and team id set), `embedded.provisionprofile` inside. Profile and team id are not in
-  git; the profile file is in `~/Downloads`. It is the only host copy in `~/Applications`; the
-  older ad-hoc ones are gone.
-  `PUNKTFUNK_PYROWAVE_BPP=4` is in `~/.config/punktfunk/host.env`.
-- **Deck:** boot service `deckwire-cable` is installed and enabled (owner: "keep it on for now"),
-  now with `--functions ncm` (network only). Flags: `/etc/deckwire/cable.env`. Clone: `~/deckwire`.
-  The USB shared-controller mode (`--shared`, `--mask`) works and stays as the fallback without the
-  entitlement.
-- **The owner starts streams from Punktfunk's own UI** and does not want a one-click shortcut.
-- **CI:** green for patches 1 to 18 at fe519fd (`deckwire mac-host` run 46802004334). Patches 16, 17 and 19 are device-verified (2 December); 18 is a log line only. Patch 19's CI run follows its push.
+### What works on the device today
 
-## Next steps, in order
+- **Stream:** 1280x800 at 90 Hz, PyroWave 4:4:4 SDR at about 600 Mbit/s over the cable. Client
+  presets on the Deck: "Cable" and "Cable Elite" (`client-presets.json`; the second adds
+  `"gamepad":"xboxelite"`, because the client's picker has no Elite entry).
+- **Controller:** virtual pad over the stream. Patches 15, 16, 17 are device-verified: a Steam Deck
+  or DualSense choice gives a DualSense Edge, the Elite preset gives an Xbox Elite; four back
+  buttons and rumble work in WoW with both.
+- **Decky plugin 0.3.0** is installed on the Deck and owns the cable service (`deckwire-cable`,
+  flags in `/etc/deckwire/cable.env`, now `--functions ncm --mtu 7986`). "Start with the Deck" is
+  off by the owner's choice. Device-verified: install, take-over of the old script install, off
+  leaves nothing, on restores the link, the "Large packets" switch, the "Check the cable" button.
+  The original "Deck as Controller" plugin stays installed and untouched.
+- **Improvements kept (all device-verified, numbers in `STATUS.md`):**
+  - Client frame hold off: `flatpak override --user --env=PUNKTFUNK_VRR_PACE=0 io.unom.punktfunk`
+    on the Deck. Owner: more direct, no stutter.
+  - Jumbo frames: cable MTU 7986 on both ends. Deck: the plugin's "Large packets" switch. Mac: one
+    `sudo networksetup -setMTU <cable interface> 7986`, done; macOS keeps it across replugs and
+    falls back to 1500 by itself when the gadget offers 1500.
+  - `PUNKTFUNK_DELIVERY=burst` in `~/.config/punktfunk/host.env` on the Mac.
+  - Patch 19: the first session after a host start already uses jumbo packets (`welcome+45`).
+  - Result: host send time p50 4.0 -> 2.2 ms, p99 11.2 -> 4.2 ms; packets per 2 s 102,000 -> 18,900.
+- **Tried and dropped:** macOS Game Mode off (no difference, measured).
+- **Lid closed on battery:** works by hand with `sudo pmset -a disablesleep 1` (one short run; the
+  owner set it back to 0). The helper below automates this.
 
-Written in the night of 2 December while the owner slept. Everything below marked "ready" is built
-and waiting for a hardware test; nothing from the improvement list is applied.
+### What is installed where, right now
 
-1. **Test the pad patches (ready, in `~/Applications/deckwire-dev`, patches 1 to 19):**
-   - 16: DONE, device-verified 2 December. Client "DualSense" keeps the back buttons in WoW.
-   - 17: DONE, device-verified 2 December. Back buttons and rumble work in WoW. The client picker
-     has no Elite entry; use the client preset "Cable Elite" (`"gamepad":"xboxelite"`).
-   - 18: only a log line. `pf_inject=debug` is on in `host.env` (old file:
-     `host.env.before-inject-debug`). If a click is missed again, grep the host log for
-     "mouse button edge swallowed". Likely cause of the one miss so far: after an overlay or the
-     Steam menu, the first click only gives the pointer back to the stream.
-2. **Decky plugin: installed on the Deck and merged to `main` (2 December).** Device-run: install,
-   take-over of the script's service, "off" leaves nothing, "on" restores the link, stream plays.
-   Not yet run: the rest of the 19-line list in `deck-plugin/README.md` (boot, sleep, dock, modes,
-   update, uninstall). "Start with the Deck" is off by the owner's choice. The original "Deck as
-   Controller" plugin stays installed; ours must never disturb it.
-3. **Improvements, one at a time, each with its test** (`docs/research-notes/improvements.md`):
-   a. Client frame hold off: `flatpak override --user --env=PUNKTFUNK_VRR_PACE=0 io.unom.punktfunk`
-      on the Deck (undo: `--unset-env`). Compare overlay end-to-end and judder.
-   b. Jumbo packets on the cable: first read-only, with the cable up: Mac
-      `networksetup -listValidMTURange <cable interface>`, Deck `ip -d link show usb0`. Stop if the
-      Mac's maximum is 1500. Else a small plugin change (MTU on `usb0`) and `PUNKTFUNK_DELIVERY=burst`.
-   c. macOS Game Mode off, or WoW windowed, in a busy 4:4:4 scene: watch `wait_us` and `new_fps`.
-   d. WoW's own latency options; SteamOS "Allow Tearing"; the rest of the list.
-4. **Pin the saved host to the cable** (item 15): host card menu → "Keep this address". The "Cable"
-   preset exists and is pinned to the Mac entry by the owner.
-5. **Boot service checks:** start at boot, charging, dock, sleep and wake. The unit on the Deck is
-   the script's older one (its stop step can kill a hand-started cable); the plugin replaces it.
-6. **Old places to retire, only with the owner's yes:** branch `claude/festive-brown-b3qf7x` in
-   `macos-on-ios-public`, folder `~/repos/deckwire-src`, the Deck's `~/deckwire-src`.
-7. Production entitlement request: submitted, pending at Apple. Needed only to give the app to others.
+- **Mac, `~/Applications/deckwire-dev/Punktfunk Host.app`:** patches 1 to 21 (binary sha256 starts
+  `e03bfb95`, plus the new web console payload). Installed at about 13:10 UTC on 2 December and
+  **not started yet**: the owner left before starting it. Nothing of patches 20 and 21 has run in
+  the installed host. The lid-closed setting is off; `pmset -g | grep SleepDisabled` is 0.
+- **Mac, helper:** **not installed.**
+- **Deck:** plugin 0.3.0 running. The plugin 0.4.0 zip is in `~/Downloads/deckwire.zip` (sha256
+  starts `b42d05a4`), **not installed**.
+- **Durable local copies (not in git):** `~/deckwire-phase0/host-builds/`: `punktfunk-host-21b`
+  (the installed binary), `web-21/` (web console payload), `punktfunk-host-19`,
+  `backup-patch19.app` (the previous working app), `signing/host.ent` and `signing/bun.ent`,
+  `design-lid-status.md` (design report for the two features below). Plugin zips:
+  `~/deckwire-phase0/plugin/` (`v030/`, `v040/`).
+- **To go back to the previous host:** quit the host, replace the app with `backup-patch19.app`.
 
-If the Mac shows no device after the gadget starts, replug the cable (product item 3).
+### In work: Mac status in the panel, and lid-closed play
+
+Design report: `~/deckwire-phase0/host-builds/design-lid-status.md`. Four parts. None is merged
+to `main`; `patch-21`, `lid-awake` and `mac-status` are pushed as branches.
+
+| Part | Branch (worktree) | Commit | Level |
+|---|---|---|---|
+| Patch 20: read-only Mac status, `GET /deckwire/v1/status` on port 47970, cable peers only | inside `patch-21` (`~/repos/deckwire-patch21`) | 2a04ce5 | unit; the reader ran on this Mac |
+| Plugin 0.4.0: "Mac" section, toasts at 30% and 10% Mac battery, heat, lid-awake states | `mac-status` (`~/repos/deckwire-macstatus`) | ee901dc | unit; CI green (run 46881107937) |
+| Helper `deckwire-lidawake`: root LaunchDaemon in `mac-host/lidawake/` | `lid-awake` (`~/repos/deckwire-lidawake`) | b985e04 | unit 87, e2e 30 with a fake `pmset`; nothing ran as root |
+| Patch 21: the host holds the helper during a native session; toggle in the web console (Settings, System); real `lid_awake` state in the status JSON | `patch-21` | 2a04ce5 | unit; the client ran against the helper's test build |
+
+- **Owner's decisions:** Deck toasts at 30% and 10% Mac battery. The helper stops at 5% battery
+  (20 s warning first) and at thermal "serious" (at "critical" at once). The switch is a toggle in
+  the host's settings page, off by default. Nothing on the Deck may change the Mac.
+- **Reviews:** an independent agent reviewed the helper (4 should-fix, all fixed in b985e04) and
+  patch 21 (3 should-fix: a wedged stream thread kept the hold, toggle off mid-session, a Sleep
+  race; all fixed in 2a04ce5). **A narrow re-check of the 2a04ce5 fixes was requested; its answer
+  had not arrived when this was written.** One point to confirm in it: after all holding sessions
+  are stopping, a later live session starts a fresh hold (the agent's deviation, for quick
+  reconnects). If the answer is lost, ask for the re-check again before lid-closed play is used.
+- **Fail-safe summary:** sleep is allowed again at stream end and at host quit or crash (at once),
+  host hang (30 s), Deck gone (about 8 s, QUIC idle), helper crash or reboot (on restart). Known
+  residual risks are listed in `mac-host/lidawake/README.md`.
+- **Checked by the lead on 2 December:** `install.sh` and `uninstall.sh` read in full; the
+  helper's `./test.sh` re-run (all pass); the three branches scanned for personal details (none).
+
+### The test round that was interrupted (do these in order)
+
+1. **Start the host** on the Mac. Expect in `~/.config/punktfunk/logs/host.log` (UTC):
+   `deckwire status endpoint on (cable only) port=47970`, and about 15 s later
+   `deckwire status sampler: CPU time per tick`. macOS should not ask for permissions again.
+2. **Status page checks** (the lead can run these over SSH): from the Deck over the cable,
+   `curl -s http://10.77.90.2:47970/deckwire/v1/status` gives one JSON line with `"patches":21`.
+   The same against the Mac's Wi-Fi address, and against `127.0.0.1` on the Mac, gives no answer.
+3. **Plugin 0.4.0:** the owner installs `~/Downloads/deckwire.zip` in Decky (Developer, Install
+   Plugin from ZIP File). The panel shows a "Mac" section. Then a stream: the values move, fps as
+   before (`new_fps` 87-90). Unknown: whether toasts show over a running stream.
+4. **Helper, supervised, lid open:** `cd ~/repos/deckwire-lidawake/mac-host/lidawake`,
+   `sudo ./install.sh`, type `yes`. Then the manual tests in that folder's README: value 0 after
+   install; a `nc -U` hold gives 1; closing gives 0; `kill -9` of the helper while held gives 0
+   after the restart; peer test 11. Later: the reboot test and the battery floor test.
+5. **Lid-closed play:** only after the re-check answer. Toggle on in the web console, stream with
+   the lid open: log `lid-awake: state state=on`, `SleepDisabled` 1, status JSON `"state":"on"`.
+   End the stream: 0 at once. `kill -9` the host mid-stream: 0 at once. Toggle off mid-stream: 0
+   within 10 s. "Sleep host" from the Deck during a stream: the Mac sleeps. Pull the cable with
+   the lid closed: time until 0 (expect 8 to 10 s) and confirm the Mac really sleeps. Watch the
+   log for "stream thread wedged after stop".
+6. **After the device tests pass:** merge `patch-21`, `lid-awake` and `mac-status` into `main`
+   (`patch-21` already contains patch 20), push, let the three CI workflows run, and record every
+   result in `STATUS.md` with its level.
+
+### Product direction for the helper (owner, 2 December)
+
+- The terminal install (`sudo ./install.sh`) is accepted **for testing only**.
+- The finished product must not need a terminal. Turning the toggle on the first time should show
+  the warning and the normal macOS password dialog, and the host installs the helper itself.
+  **Not built.** Candidates: `SMAppService.daemon` with the helper inside the app bundle, or the
+  host running the installer through an authorization prompt. The design report explains why the
+  script came first (the app is re-signed often during development).
+- My reading of the owner's words: no command-line steps for the user. Ask the owner whether they
+  also mean the helper should not sit idle in the background. It could be started on demand by
+  launchd, but something must still reset the setting at boot.
+- The same wish applies to the Mac's cable MTU (`STATUS.md` product item 17) and to the
+  lid-closed switch (item 18): handled by the host, not by commands.
+
+### Other open items
+
+- Punktfunk's production `HID Virtual Device` entitlement request at Apple: submitted, pending.
+- Not yet run from the plugin's panel test list: boot, sleep, dock, shared-controller mode from
+  the panel, update, uninstall; items 21, 22, 24 (Large packets off again, a mode change keeps
+  it, the Mac set back to 1500).
+- Busy scenes at 4:4:4 dip to 68-81 new frames per second: the encoder queues behind the game on
+  the GPU. Game Mode is not the cause. The owner does not notice it. No fix known.
+- One missed click on 1 December: patch 18 logs `mouse button edge swallowed` (needs
+  `pf_inject=debug`, which is set in `host.env`). Not seen since.
+- Old places, delete only with the owner's yes: branch `claude/festive-brown-b3qf7x` in
+  `Nodman/macos-on-ios-public`, `~/repos/deckwire-src`, the Deck's `~/deckwire-src`. The Deck's
+  `~/deckwire` clone is on the merged branch `cable-mtu`; switch it to `main` when convenient.
+- Worktrees on the Mac: `~/repos/deckwire` (keep it on `main`), `-patch21`, `-patch20`,
+  `-lidawake`, `-macstatus`, and the merged `-mtu` and `-plugin` (can be removed).
+- **CI:** `deckwire mac-host` green for patches 1 to 19 (run 46877037339); `deckwire gadget` green
+  on `main` with plugin 0.3.0 (run 46874659771); `deckwire mac tools` green (run 46757733927).
+  GitHub's macOS runners are sometimes missing; a cancelled run with zero steps means that.
+- **Signing the host:** copy the app, put in the new `punktfunk-host` (and `Resources/web/.output/`
+  `server` and `public` when the web console changed), then sign
+  `Frameworks/libPunktfunkHostUI.dylib`, `Helpers/bun` (with `bun.ent`), then the app (with
+  `host.ent`), all with the Apple Development identity and `--options runtime --timestamp=none`.
+  The entitlement files hold the team id and bundle id and are not in git. Grants (Screen
+  Recording, Accessibility) survive such a rebuild.
+- **Working method:** code goes to Opus sub-agents with a narrow brief and the owner's writing
+  rule. Anything that runs as root or touches power gets an independent review agent. Branch work
+  happens in git worktrees, never by switching `~/repos/deckwire` away from `main`.
 
 ## Working on the Deck from the Mac (since 1 December)
 
@@ -220,9 +296,11 @@ If the Mac shows no device after the gadget starts, replug the cable (product it
 
 Paste this as the first message:
 
-> Read `HANDOFF.md`, then `README.md` and `STATUS.md`, in `Nodman/deckwire` (branch `main`). I'm at my Mac with the Steam Deck and the USB 3 cable. Continue from
-> "Next steps" in the handoff, starting with the Deck half of test 4. Tell me exactly what to do on
-> each device, one step at a time, and record results in `STATUS.md` as we go.
+> Read `HANDOFF.md`, then `README.md` and `STATUS.md`, in `~/repos/deckwire` (`Nodman/deckwire`,
+> branch `main`). I'm at my Mac with the Steam Deck on the USB 3 cable. Continue from "The test
+> round that was interrupted" in the handoff, at step 1. First check what is really installed and
+> running on both devices. Tell me exactly what to do on each device, one step at a time, and
+> record results in `STATUS.md` as we go.
 
 In a session running on the Mac itself (Claude Code started in `~/repos/deckwire`), the session can
 run the Mac-side commands directly. A cloud session can only read pasted output.
