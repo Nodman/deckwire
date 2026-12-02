@@ -8,7 +8,7 @@ SOCK=/var/run/deckwire/lidawake.sock
 SRC="$(cd "$(dirname "$0")" && pwd)/lidawake.swift"
 
 if [ "$(id -u)" -ne 0 ]; then echo "Run with sudo: sudo $0"; exit 1; fi
-if [ -z "${SUDO_UID:-}" ] || [ "$SUDO_UID" = 0 ]; then
+if ! [[ "${SUDO_UID:-}" =~ ^[0-9]+$ ]] || [ "$SUDO_UID" = 0 ]; then
   echo "Run with sudo from your own account, not as root. The socket is made for that account."; exit 1
 fi
 [ -f "$SRC" ] || { echo "Missing $SRC"; exit 1; }
@@ -30,10 +30,16 @@ read -r -p "Type yes to install: " answer
 
 tmp=$(mktemp -d /tmp/deckwire-lidawake.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
+# Compile a root-owned copy, so the source cannot change between the hash and the build.
+cp "$SRC" "$tmp/lidawake.swift"
+echo "Source sha256: $(shasum -a 256 "$tmp/lidawake.swift" | cut -d' ' -f1)"
 echo "Compiling..."
 # HOME and TMPDIR point into $tmp so no root-owned cache lands in the user's home.
 HOME="$tmp" TMPDIR="$tmp/" swiftc -swift-version 5 -O -parse-as-library -module-cache-path "$tmp/mc" \
-  "$SRC" -o "$tmp/deckwire-lidawake"
+  "$tmp/lidawake.swift" -o "$tmp/deckwire-lidawake"
+if grep -q LIDAWAKE_TEST "$tmp/deckwire-lidawake"; then
+  echo "The built binary contains test hooks. Not installing."; exit 1
+fi
 
 cat > "$tmp/plist" <<XML
 <?xml version="1.0" encoding="UTF-8"?>

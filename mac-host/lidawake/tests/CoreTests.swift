@@ -29,8 +29,10 @@ func lines(_ c: inout Core, now: Double) -> [String] {
 
 func testSafetyStop() {
     expect(safetyStop(ac, floor: 5) == nil, "AC is fine")
-    expect(safetyStop(Sensors(onBattery: false, batteryPct: 1, thermal: 0), floor: 5) == nil, "AC at 1% is fine")
-    expect(safetyStop(Sensors(onBattery: false, batteryPct: nil, thermal: 0), floor: 5) == nil, "AC without battery is fine")
+    expect(safetyStop(Sensors(onBattery: false, batteryPct: 3, thermal: 0), floor: 5) == Stop(reason: "battery", detail: "3% floor 5%"), "AC at 3% stops (weak charger)")
+    expect(safetyStop(Sensors(onBattery: false, batteryPct: 5, thermal: 0), floor: 5)?.reason == "battery", "AC at 5% stops")
+    expect(safetyStop(Sensors(onBattery: false, batteryPct: 6, thermal: 0), floor: 5) == nil, "AC at 6% is fine")
+    expect(safetyStop(Sensors(onBattery: false, batteryPct: nil, thermal: 0), floor: 5) == nil, "AC with unknown percent is fine")
     expect(safetyStop(batt50, floor: 5) == nil, "battery 50% is fine")
     expect(safetyStop(Sensors(onBattery: true, batteryPct: 6, thermal: 0), floor: 5) == nil, "battery 6% is fine")
     expect(safetyStop(batt5, floor: 5) == Stop(reason: "battery", detail: "5% floor 5%"), "battery 5% stops")
@@ -39,6 +41,8 @@ func testSafetyStop() {
     expect(safetyStop(Sensors(onBattery: false, batteryPct: 80, thermal: 1), floor: 5) == nil, "thermal fair is fine")
     expect(safetyStop(Sensors(onBattery: false, batteryPct: 80, thermal: 2), floor: 5) == Stop(reason: "thermal", detail: "serious"), "serious stops")
     expect(safetyStop(Sensors(onBattery: false, batteryPct: 80, thermal: 3), floor: 5)?.reason == "thermal", "critical stops")
+    expect(!isUrgent(Sensors(onBattery: false, batteryPct: 80, thermal: 2)), "serious is not urgent")
+    expect(isUrgent(Sensors(onBattery: false, batteryPct: 80, thermal: 3)), "critical is urgent")
 }
 
 func testHoldAndRelease() {
@@ -136,6 +140,49 @@ func testStopWhileHeld() {
     expect(c.wantOn && lines(&c, now: 42) == ["4:on"], "new hold after all gone turns on")
 }
 
+func testCriticalSkipsGrace() {
+    var c = newCore()
+    c.open(3, now: 0)
+    c.line(3, "hold", now: 0) { ac }
+    _ = lines(&c, now: 0)
+    c.tick(now: 10, sensors: Sensors(onBattery: false, batteryPct: 80, thermal: 3))
+    expect(!c.wantOn, "critical: off at once")
+    expect(lines(&c, now: 10) == ["3:off thermal critical"], "no stopping line")
+    var d = newCore()
+    d.open(3, now: 0)
+    d.line(3, "hold", now: 0) { batt50 }
+    d.tick(now: 10, sensors: batt5)
+    expect(d.wantOn, "battery grace running")
+    _ = lines(&d, now: 10)
+    d.line(3, "ping", now: 11) { batt5 }
+    d.tick(now: 12, sensors: Sensors(onBattery: true, batteryPct: 5, thermal: 3))
+    expect(!d.wantOn, "critical during battery grace: off at once")
+    expect(lines(&d, now: 12) == ["3:off thermal critical"], "reason is thermal")
+}
+
+func testDefaults() {
+    let c = Config()
+    expect(c.check == 10 && DEFAULT_CHECK_S == 10, "check every 10 s")
+    expect(c.grace == 20 && DEFAULT_GRACE_S == 20, "grace 20 s")
+    expect(c.pingTimeout == 30 && DEFAULT_PING_TIMEOUT_S == 30, "ping timeout 30 s")
+    expect(c.tick == 1, "loop tick 1 s")
+    expect(c.floor == 5 && BATTERY_FLOOR_PCT == 5, "floor 5%")
+    expect(COMMAND_TIMEOUT_S == 5 && READBACK_WAIT_S == 2, "pmset timeout 5 s, read-back wait 2 s")
+    expect(c.pmset == "/usr/bin/pmset", "real pmset path")
+    expect(c.socketPath == "/var/run/deckwire/lidawake.sock", "socket path")
+    expect(c.testStateFile == nil && c.testSensorsFile == nil, "no test files by default")
+}
+
+func testReleaseArgs() {
+    // The unit build has no test hooks, so this is the release parser.
+    expect(parseConfig(["d", "--uid", "501"])?.uid == 501, "uid")
+    expect(parseConfig(["d"]) == nil, "uid required")
+    expect(parseConfig(["d", "--uid", "501", "--socket", "/tmp/x.sock"]) == nil, "--socket refused in release")
+    expect(parseConfig(["d", "--uid", "501", "--battery-floor", "1"])?.floor == 5, "floor cannot go below 5")
+    expect(parseConfig(["d", "--uid", "501", "--battery-floor", "90"])?.floor == 90, "floor can go up")
+    expect(parseConfig(["d", "--uid", "x"]) == nil, "bad uid")
+}
+
 func testHoldDuringGraceRefused() {
     var c = newCore()
     c.open(3, now: 0); c.open(4, now: 0)
@@ -220,6 +267,12 @@ func testRunCommandTimeout() {
     expect(runCommand("/usr/bin/true", [], timeout: 2) == 0, "exit 0")
     expect(runCommand("/usr/bin/false", [], timeout: 2) == 1, "exit 1")
     expect(runCommand("/nonexistent", [], timeout: 2) == nil, "missing command")
+    // The child must not inherit our ignored SIGTERM.
+    signal(SIGTERM, SIG_IGN)
+    let t1 = monotonicNow()
+    expect(runCommand("/bin/sh", ["-c", "kill -TERM $$; sleep 3"], timeout: 5) == nil, "child dies of SIGTERM")
+    expect(monotonicNow() - t1 < 2, "SIGTERM default restored in child")
+    signal(SIGTERM, SIG_DFL)
 }
 
 @main
@@ -232,6 +285,9 @@ enum Tests {
         testIdleConnTimesOut()
         testRefusedAtHold()
         testStopWhileHeld()
+        testCriticalSkipsGrace()
+        testDefaults()
+        testReleaseArgs()
         testHoldDuringGraceRefused()
         testAllLeaveDuringGrace()
         testFailIsImmediate()

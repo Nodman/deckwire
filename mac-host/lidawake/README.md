@@ -23,13 +23,19 @@ A small root helper. While a Deck stream holds it, the MacBook stays awake with 
 | A holder sends no `ping` for 30 s (host hangs) | Drops that hold, closes it | 30 s |
 | SIGTERM, SIGINT, SIGHUP (shutdown, `launchctl bootout`) | Sets 0, then exits | At once |
 | Daemon killed with `kill -9` or crashes | launchd restarts it; start sets 0 | Up to ~10 s (launchd throttle) |
-| Battery: on battery and charge ≤ 5% | `stopping battery 20`, then 0 | Checked every 10 s and at `hold`; 20 s grace |
-| Thermal: `ProcessInfo.thermalState` ≥ serious | `stopping thermal 20`, then 0 | Same |
-| Battery state unreadable | Treated as below the floor | Same |
+| Battery: charge ≤ 5%, on battery or on AC | `stopping battery 20`, then 0 | Checked every 10 s and at `hold`; 20 s grace |
+| Thermal serious (`ProcessInfo.thermalState`) | `stopping thermal 20`, then 0 | Same |
+| Thermal critical | `off thermal critical` at once, no grace | Checked every 10 s and at `hold` |
+| On battery and the percent is unreadable | Treated as below the floor | Same as battery |
 | `pmset` fails or the state does not read back as wanted | On: stop with `off error`. Off: retry every second, log loudly | At once |
 | State read back differs from what the daemon set (someone else ran `pmset`) | Held: stop with `off error readback`. Not held: set 0 again | Within 10 s |
 | `pmset` hangs | Killed after 5 s, counted as a failure | 5 s |
+| Ctrl-Z on a foreground run | Ignored (SIGTSTP, SIGTTIN, SIGTTOU) | — |
 | Uninstall | `uninstall.sh` sets 0 first | At uninstall |
+
+- The floor also applies on AC. A weak USB-C charger reports AC while the battery drains. Cost: on
+  AC at 5% or less, a hold is refused until the battery reaches 6%.
+- On AC with an unreadable percent (a Mac without a battery): no battery stop.
 
 After a safety stop the daemon does not turn on again until every hold that was live at the stop
 has closed and a new `hold` arrives. No flapping.
@@ -85,6 +91,7 @@ For the host patch (`lid_awake.rs`) and for manual tests with `nc -U`.
   - Anything else: answered `refused bad-command`; it does not count as a ping.
 - Daemon → client: exactly one state line per client line, plus unsolicited lines when the state
   changes (`stopping`, `off`). Do not match replies to requests; keep the last line as the state.
+  Thermal critical and errors send `off` with no `stopping` first.
 - State line grammar: `<state> <reason> [<seconds>] [detail…]`, split on spaces.
 
   | Line | Meaning |
@@ -136,12 +143,18 @@ Example:
   input. Also reads the real `SleepDisabled` from IORegistry (must match `ioreg`) and the real
   sensors, and checks the command timeout.
 - End-to-end (`tests/e2e.py`): the real daemon binary in its test build, a temp socket, and
-  `tests/fake-pmset.sh`, which records calls and can fail on request. Covers: start sets 0; hold →
-  1; EOF → 0; ping timeout → 0; two holds, one leaves → still 1; floor at hold → refused, never 1;
-  raised floor, and a floor below 5% is ignored; floor while held → stopping, then 0 after the
-  grace; no re-on after a stop; thermal; SIGTERM, SIGINT, SIGHUP → 0; `kill -9` then restart → 0;
-  `pmset` failure and a readback mismatch → `off error` and 0; off failure → retried; outside
-  changes corrected; bad and long lines; connection limit; socket mode 0600.
+  `tests/fake-pmset.sh`, which records calls and can fail, lie, garble or hang on request.
+  Covers: start sets 0; hold → 1; EOF → 0; ping timeout → 0; two holds, one leaves → still 1;
+  floor at hold → refused, never 1; floor on AC (weak charger); raised floor, and a floor below 5%
+  is ignored; floor while held → stopping, then 0 after the grace; no re-on after a stop; thermal
+  serious with grace, critical without; SIGTERM, SIGINT, SIGHUP → 0; `kill -9` then restart → 0;
+  `pmset` failure, a readback mismatch, and `pmset` hanging after setting 1 → `off error` and 0
+  (after the 5 s timeout); off failure → retried; off with unreadable read-back → accepted once;
+  outside changes corrected; bad and long lines; a line split across writes; a client that does
+  not read is dropped; an accept flood does not stop the checks; connection limit; socket mode 0600.
+- Unit tests also pin the defaults (10 s check, 20 s grace, 30 s ping timeout, 5 s `pmset` timeout,
+  5% floor), check that the release parser refuses `--socket`, and check that `pmset` runs with
+  default signal actions.
 - Release build: has no test hooks, and refuses to run without root.
 
 Test hooks:
@@ -149,8 +162,10 @@ Test hooks:
 - Exist only when compiled with `-D LIDAWAKE_TEST_HOOKS`: the fake `pmset` path, a state file for
   read-back, a sensor file, and short timings (`LIDAWAKE_TEST_*` environment variables).
 - The test build refuses to run as root, and refuses to start without a fake `pmset`.
-- `install.sh` builds without the flag. `test.sh` checks the release binary has no `LIDAWAKE_TEST`
-  string.
+- `install.sh` builds a copy of the source without the flag, prints its sha256, and refuses to
+  install a binary that contains a `LIDAWAKE_TEST` string. `test.sh` runs the same check.
+- `--socket` exists only in the test build. The release daemon always uses
+  `/var/run/deckwire/lidawake.sock`.
 - The one option in the release build is `--battery-floor N`. It can only raise the floor above
   5%. The installer does not set it.
 
@@ -172,20 +187,25 @@ Terminal A holds, terminal B checks. Run the steps in order.
 8. Boot reset without SIGTERM:
    `sudo launchctl bootout system/io.github.deckwire.lidawake; sudo pmset -a disablesleep 1; sudo reboot`.
    After boot → 0 and the daemon runs.
-9. Battery floor, with a test floor of 100%:
+9. Battery floor, with a raised test floor. The floor applies on AC too.
    - `sudo launchctl bootout system/io.github.deckwire.lidawake`
+   - Read the charge: `pmset -g batt` (say NN%).
    - C: `sudo /Library/PrivilegedHelperTools/deckwire-lidawake --uid "$(id -u)" --battery-floor 100`
-     (foreground; it logs to the terminal).
-   - Unplug power. A → `refused battery NN% floor 100%`. B → 0.
-   - Plug in. A → `on`. Unplug. Within 10 s A shows `stopping battery 20 …`, after 20 s
-     `off battery …`. B → 0.
-   - Plug in. A new A (second terminal) → `refused battery …` while the first A is still open.
+     (foreground; it logs to the terminal). A → `refused battery NN% floor 100%`, on AC as well.
+     B → 0. Ctrl-C in C.
+   - C again with `--battery-floor <NN-1>`. Unplug power. A → `on`. Use the Mac until `pmset -g batt`
+     shows one percent less (a few minutes). Within 10 s A shows `stopping battery 20 …`, after
+     20 s `off battery …`. B → 0.
+   - Plug in. A second terminal holds → `refused battery …` while the first A is still open.
    - Ctrl-C in C → 0. Then
      `sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.deckwire.lidawake.plist`.
 10. Lid. Hold in A, on battery, close the lid for 2 minutes, open: A printed all the time
     (`pmset -g log | grep -iE 'sleep|wake'` shows no sleep). Then end A with the lid closed: the Mac
     sleeps.
-11. Another user cannot connect: `sudo -u nobody nc -U /var/run/deckwire/lidawake.sock` → refused.
+11. Peer-uid check. File mode 0600 already blocks other users, so open the file first:
+    - `sudo chmod 666 /var/run/deckwire/lidawake.sock`
+    - `echo ping | sudo -u nobody nc -U /var/run/deckwire/lidawake.sock` → `refused not-allowed`
+    - `sudo chmod 600 /var/run/deckwire/lidawake.sock`
 12. Uninstall: `sudo ./uninstall.sh` → 0, files gone.
 
 ## Not verified
@@ -218,3 +238,5 @@ Paths where `disablesleep` could stay 1, and why they are accepted:
   Use `uninstall.sh`.
 - `pmset` keeps failing. The daemon retries every second and logs faults; nothing else can set 0.
 - A hang inside a system call the daemon does not time out (IOKit reads). No watchdog.
+- A `pmset` child stuck in the kernel that survives SIGKILL. The daemon waits 1 s, logs it, leaves
+  it, and goes on; the next attempt spawns a new child.

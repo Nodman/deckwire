@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end tests: the real daemon binary (test build), a fake pmset, a temp socket. No root."""
-import os, shutil, signal, socket, stat, subprocess, sys, tempfile, time
+import os, shutil, signal, socket, stat, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAKE = os.path.join(HERE, "fake-pmset.sh")
@@ -56,6 +56,8 @@ class Client:
         self.buf = b""
 
     def send(self, line): self.s.sendall((line + "\n").encode())
+
+    def send_raw(self, data): self.s.sendall(data)
 
     def read(self, timeout=2.0):
         """Next line, '' on EOF, None on timeout."""
@@ -180,7 +182,9 @@ def floor_at_hold_refused():
         time.sleep(0.3)
         eq("-a disablesleep 1" in d.calls(), False, "never set 1")
         d.write("sensors", "ac 4 0")
-        eq(c.cmd("hold"), "on", "retry on AC")
+        eq(c.cmd("hold"), "refused battery 4% floor 5%", "weak charger: AC at 4% still refused")
+        d.write("sensors", "ac 80 0")
+        eq(c.cmd("hold"), "on", "retry on AC with charge")
     finally: d.stop()
 
 
@@ -205,7 +209,7 @@ def floor_while_held_then_no_reon():
         d.write("sensors", "battery 3 0")
         eq(a.read(), "stopping battery 1 3% floor 5%", "stopping pushed")
         eq(d.state(), "1", "on during grace")
-        d.write("sensors", "ac 3 0")
+        d.write("sensors", "ac 80 0")
         eq(a.read(), "off battery 3% floor 5%", "off pushed after grace")
         eq(d.state(), "0", "state after grace")
         eq(a.cmd("hold"), "off battery 3% floor 5%", "same conn cannot re-hold")
@@ -230,6 +234,30 @@ def thermal_while_held():
         eq(c.read(), "stopping thermal 1 serious", "stopping")
         eq(c.read(), "off thermal serious", "off")
         eq(d.state(), "0", "state")
+    finally: d.stop()
+
+
+@test
+def critical_while_held_skips_grace():
+    d = Daemon()
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        d.write("sensors", "ac 80 3")
+        eq(c.read(), "off thermal critical", "off at once, no stopping line")
+        eq(d.state(), "0", "state")
+    finally: d.stop()
+
+
+@test
+def weak_charger_while_held():
+    d = Daemon()
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        d.write("sensors", "ac 5 0")
+        eq(c.read(), "stopping battery 1 5% floor 5%", "AC at the floor stops too")
+        eq(c.read(), "off battery 5% floor 5%", "off")
     finally: d.stop()
 
 
@@ -389,6 +417,100 @@ def two_lines_in_one_write():
         c = d.client()
         c.send("hold\nping")
         eq([c.read(), c.read()], ["on", "on"], "one reply per line")
+    finally: d.stop()
+
+
+@test
+def pmset_hangs_on_set_1():
+    d = Daemon()
+    try:
+        d.write("hang1", "")
+        c = d.client()
+        t = time.time()
+        c.send("hold")
+        eq(c.read(timeout=10), "off error power-on-failed", "hold")
+        took = time.time() - t
+        eq(4.5 < took < 8, True, f"gave up after the 5 s timeout ({took:.1f} s)")
+        eq(d.state(), "0", "state")
+        eq(c.cmd("ping"), "off error power-on-failed", "daemon still serves")
+    finally: d.stop()
+
+
+@test
+def off_with_unreadable_readback():
+    d = Daemon()
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        d.write("garble0", "")
+        c.close()
+        until(lambda: "cannot read SleepDisabled back" in d.log(), 5, "logged after the 2 s read-back wait")
+        n = d.calls().count("-a disablesleep 0")
+        time.sleep(0.5)
+        eq(d.calls().count("-a disablesleep 0"), n, "accepted once, no retry loop")
+        os.remove(d.path("garble0"))
+        b = d.client()
+        eq(b.cmd("hold"), "on", "next hold works")
+    finally: d.stop()
+
+
+@test
+def line_split_across_writes():
+    d = Daemon()
+    try:
+        c = d.client()
+        c.send_raw(b"ho")
+        time.sleep(0.2)
+        c.send_raw(b"ld\n")
+        eq(c.read(), "on", "joined")
+    finally: d.stop()
+
+
+@test
+def non_reading_client_dropped():
+    d = Daemon()
+    try:
+        c = d.client()
+        c.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+        eq(c.cmd("hold"), "on", "hold")
+        stop = threading.Event()
+        def flood():
+            try:
+                while not stop.is_set(): c.s.sendall(b"ping\n" * 200)
+            except OSError: pass
+        t = threading.Thread(target=flood, daemon=True)
+        t.start()
+        until(lambda: d.state() == "0", 10, "dropped when its replies back up")
+        stop.set()
+        eq("write failed" in d.log() or "hold gone" in d.log(), True, "logged")
+    finally: d.stop()
+
+
+@test
+def accept_flood_keeps_checks_running():
+    d = Daemon()
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        stop = threading.Event()
+        def flood():
+            while not stop.is_set():
+                try:
+                    x = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    x.connect(d.sock)
+                    x.close()
+                except OSError: pass
+        ts = [threading.Thread(target=flood, daemon=True) for _ in range(4)]
+        for t in ts: t.start()
+        time.sleep(0.3)
+        d.write("sensors", "battery 3 0")
+        eq(c.read(timeout=3), "stopping battery 1 3% floor 5%", "check ran during the flood")
+        c.send("ping")
+        lines = [c.read(timeout=3), c.read(timeout=3)]
+        eq("off battery 3% floor 5%" in lines, True, f"off during the flood {lines}")
+        stop.set()
+        for t in ts: t.join()
+        eq(d.state(), "0", "state")
     finally: d.stop()
 
 

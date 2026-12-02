@@ -12,6 +12,13 @@ let DEFAULT_SOCKET = "/var/run/deckwire/lidawake.sock"
 let LOG_SUBSYSTEM = "io.github.deckwire.lidawake"
 let MAX_CONNS = 16
 let MAX_LINE = 128
+let MAX_ACCEPTS_PER_PASS = 32
+let DEFAULT_TICK_S = 1.0
+let DEFAULT_CHECK_S = 10.0
+let DEFAULT_PING_TIMEOUT_S = 30.0
+let DEFAULT_GRACE_S = 20.0
+let COMMAND_TIMEOUT_S = 5.0
+let READBACK_WAIT_S = 2.0
 
 // MARK: - Pure decision logic
 
@@ -33,12 +40,17 @@ func safetyStop(_ s: Sensors, floor: Int) -> Stop? {
     if s.thermal >= 2 {
         return Stop(reason: "thermal", detail: s.thermal < thermalNames.count ? thermalNames[s.thermal] : "\(s.thermal)")
     }
-    if s.onBattery {
-        guard let p = s.batteryPct else { return Stop(reason: "battery", detail: "unknown") }
+    // The floor applies on AC too: a weak charger reports AC while the battery drains.
+    if let p = s.batteryPct {
         if p <= floor { return Stop(reason: "battery", detail: "\(p)% floor \(floor)%") }
+    } else if s.onBattery {
+        return Stop(reason: "battery", detail: "unknown")
     }
     return nil
 }
+
+// Critical heat skips the grace.
+func isUrgent(_ s: Sensors) -> Bool { s.thermal >= 3 }
 
 enum ConnState: Equatable {
     case idle, refused(Stop), holding, dead(Stop)
@@ -116,9 +128,13 @@ struct Core {
             push(id)
             toClose.append(id)
         }
-        if phase == .normal, wantOn, let s = sensors, let stop = safetyStop(s, floor: floor) {
-            phase = .grace(stop, until: now + grace)
-            for (id, st) in conns where st == .holding { push(id) }
+        if wantOn, let s = sensors, let stop = safetyStop(s, floor: floor) {
+            if isUrgent(s) {
+                stopNow(stop)
+            } else if phase == .normal {
+                phase = .grace(stop, until: now + grace)
+                for (id, st) in conns where st == .holding { push(id) }
+            }
         }
         if case .grace(let stop, let until) = phase, now >= until { stopNow(stop) }
         settle()
@@ -194,21 +210,35 @@ func runCommand(_ path: String, _ args: [String], timeout: Double) -> Int32? {
     var pid: pid_t = 0
     let argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
     defer { argv.forEach { free($0) } }
-    guard posix_spawn(&pid, path, nil, nil, argv, environ) == 0 else { return nil }
-    let deadline = monotonicNow() + timeout
+    // Child gets only stdin/out/err, default signal actions and an empty mask.
+    var attr: posix_spawnattr_t?
+    var fa: posix_spawn_file_actions_t?
+    posix_spawnattr_init(&attr)
+    posix_spawn_file_actions_init(&fa)
+    defer { posix_spawnattr_destroy(&attr); posix_spawn_file_actions_destroy(&fa) }
+    var all: sigset_t = ~0
+    var none: sigset_t = 0
+    posix_spawnattr_setsigdefault(&attr, &all)
+    posix_spawnattr_setsigmask(&attr, &none)
+    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+    for fd: Int32 in 0...2 { posix_spawn_file_actions_addinherit_np(&fa, fd) }
+    guard posix_spawn(&pid, path, &fa, &attr, argv, environ) == 0 else { return nil }
     var status: Int32 = 0
-    while true {
-        let r = waitpid(pid, &status, WNOHANG)
-        if r == pid { break }
-        if r < 0 && errno != EINTR { return nil }
-        if monotonicNow() > deadline {
-            kill(pid, SIGKILL)
-            _ = waitpid(pid, &status, 0)
-            return nil
+    func reap(within: Double) -> Bool {
+        let end = monotonicNow() + within
+        while true {
+            let r = waitpid(pid, &status, WNOHANG)
+            if r == pid { return true }
+            if r < 0 && errno != EINTR { return false }
+            if monotonicNow() > end { return false }
+            usleep(10_000)
         }
-        usleep(10_000)
     }
-    return (status & 0x7f) == 0 ? (status >> 8) & 0xff : nil
+    if reap(within: timeout) { return (status & 0x7f) == 0 ? (status >> 8) & 0xff : nil }
+    kill(pid, SIGKILL)
+    // A child stuck in the kernel may ignore SIGKILL; do not block the loop on it.
+    if !reap(within: 1) { loud("child \(pid) did not exit after SIGKILL; leaving it") }
+    return nil
 }
 
 func readSleepDisabledIORegistry() -> Bool? {
@@ -243,10 +273,10 @@ struct Config {
     var uid: uid_t = 0
     var socketPath = DEFAULT_SOCKET
     var floor = BATTERY_FLOOR_PCT
-    var tick = 1.0
-    var check = 10.0
-    var pingTimeout = 30.0
-    var grace = 20.0
+    var tick = DEFAULT_TICK_S
+    var check = DEFAULT_CHECK_S
+    var pingTimeout = DEFAULT_PING_TIMEOUT_S
+    var grace = DEFAULT_GRACE_S
     var pmset = "/usr/bin/pmset"
     var testStateFile: String?
     var testSensorsFile: String?
@@ -267,12 +297,12 @@ struct Power {
 
     // True only when the command succeeded and the state reads back as wanted.
     func set(_ on: Bool) -> Bool {
-        let rc = runCommand(cfg.pmset, ["-a", "disablesleep", on ? "1" : "0"], timeout: 5)
+        let rc = runCommand(cfg.pmset, ["-a", "disablesleep", on ? "1" : "0"], timeout: COMMAND_TIMEOUT_S)
         guard rc == 0 else {
             loud("pmset disablesleep \(on ? 1 : 0) failed (exit \(rc.map(String.init) ?? "none"))")
             return false
         }
-        let deadline = monotonicNow() + 2
+        let deadline = monotonicNow() + READBACK_WAIT_S
         var r = read()
         while r != on && monotonicNow() < deadline {
             usleep(50_000)
@@ -321,15 +351,16 @@ final class Daemon {
 
     func run() -> Never {
         note("start uid=\(cfg.uid) socket=\(cfg.socketPath) floor=\(cfg.floor)%")
-        if power.set(false) { applied = false; note("power off (start)") } else { loud("power off at start failed; retrying") }
         setUpSignals()
+        if power.set(false) { applied = false; note("power off (start)") } else { loud("power off at start failed; retrying") }
         do { try listen() } catch { fatal("listen: \(error)") }
         nextCheck = monotonicNow() + cfg.check
         while true { loopOnce() }
     }
 
     func setUpSignals() {
-        signal(SIGPIPE, SIG_IGN)
+        // Ctrl-Z on a foreground run must not freeze a held state.
+        for s in [SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU] { signal(s, SIG_IGN) }
         kq = kqueue()
         guard kq >= 0 else { fatal("kqueue errno \(errno)") }
         _ = fcntl(kq, F_SETFD, FD_CLOEXEC)
@@ -354,7 +385,7 @@ final class Daemon {
             throw Err("\(dir) is not a directory owned by uid \(dirOwner)")
         }
         #if !LIDAWAKE_TEST_HOOKS
-        guard chmod(dir, dirMode) == 0 else { throw Err("chmod \(dir) errno \(errno)") }
+        guard lchmod(dir, dirMode) == 0 else { throw Err("chmod \(dir) errno \(errno)") }
         #endif
         if lstat(path, &st) == 0 {
             guard (st.st_mode & S_IFMT) == S_IFSOCK else { throw Err("\(path) exists and is not a socket") }
@@ -378,7 +409,7 @@ final class Daemon {
         }
         umask(old)
         guard rc == 0 else { throw Err("bind errno \(errno)") }
-        guard chown(path, cfg.uid, gid_t.max) == 0, chmod(path, 0o600) == 0 else { throw Err("chown/chmod socket errno \(errno)") }
+        guard lchown(path, cfg.uid, gid_t.max) == 0, lchmod(path, 0o600) == 0 else { throw Err("chown/chmod socket errno \(errno)") }
         guard Darwin.listen(fd, 32) == 0 else { throw Err("listen errno \(errno)") }
         listenFD = fd
     }
@@ -391,7 +422,9 @@ final class Daemon {
     }
 
     func loopOnce() {
-        var fds = [pollfd(fd: kq, events: Int16(POLLIN), revents: 0), pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)]
+        // After EMFILE/ENFILE the listener stays readable; skip it for a while instead of spinning.
+        let acceptFD = monotonicNow() < acceptPausedUntil ? -1 : listenFD
+        var fds = [pollfd(fd: kq, events: Int16(POLLIN), revents: 0), pollfd(fd: acceptFD, events: Int16(POLLIN), revents: 0)]
         fds += core.conns.keys.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
         let n = poll(&fds, nfds_t(fds.count), Int32(cfg.tick * 1000))
         if n < 0 && errno != EINTR { fatal("poll errno \(errno)") }
@@ -416,11 +449,20 @@ final class Daemon {
         if kevent(kq, nil, 0, &ev, 1, &zero) > 0 { shutdown(Stop(reason: "shutdown"), why: "signal \(ev.ident)", code: 0) }
     }
 
+    var acceptPausedUntil = 0.0
+    var lastAcceptFault = -1e9
+
     func acceptAll(now: Double) {
-        while true {
+        for _ in 0..<MAX_ACCEPTS_PER_PASS {
             let fd = accept(listenFD, nil, nil)
             if fd < 0 {
-                if errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR { loud("accept errno \(errno)") }
+                let e = errno
+                if e == EAGAIN || e == EWOULDBLOCK || e == EINTR { return }
+                if e == EMFILE || e == ENFILE { acceptPausedUntil = now + 1 }
+                if now - lastAcceptFault >= 10 {
+                    lastAcceptFault = now
+                    loud("accept errno \(e)")
+                }
                 return
             }
             setFlags(fd)
@@ -600,7 +642,12 @@ func parseConfig(_ args: [String]) -> Config? {
             guard let u = uid_t(v) else { return nil }
             cfg.uid = u; uidSet = true
         case "--socket":
+            // Test only: the release daemon chmods the socket's directory as root.
+            #if LIDAWAKE_TEST_HOOKS
             cfg.socketPath = v
+            #else
+            return nil
+            #endif
         case "--battery-floor":
             // Can only raise the floor.
             guard let f = Int(v) else { return nil }
@@ -637,7 +684,7 @@ enum Main {
         let usage = "usage: LIDAWAKE_TEST_PMSET=<fake> deckwire-lidawake [--socket path] [--battery-floor pct]"
         #else
         if geteuid() != 0 { loud("must run as root (installed as a LaunchDaemon)"); exit(1) }
-        let usage = "usage: deckwire-lidawake --uid <uid> [--socket path] [--battery-floor pct]"
+        let usage = "usage: deckwire-lidawake --uid <uid> [--battery-floor pct]"
         #endif
         guard let cfg = parseConfig(CommandLine.arguments) else {
             toStderr(usage + "\n")

@@ -5,6 +5,8 @@ echo "$*" >> "$d/calls"
 if [ "$1 $2" = "-a disablesleep" ]; then
   [ -e "$d/fail$3" ] && exit 1
   [ -e "$d/lie$3" ] && exit 0
+  if [ -e "$d/garble$3" ]; then echo '?' > "$d/state"; exit 0; fi
+  if [ -e "$d/hang$3" ]; then echo "$3" > "$d/state"; exec sleep 30; fi
   case $3 in 0|1) echo "$3" > "$d/state"; exit 0 ;; esac
 fi
 exit 2
