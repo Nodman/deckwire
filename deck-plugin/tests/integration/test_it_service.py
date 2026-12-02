@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 
 import pytest
 
@@ -157,3 +158,22 @@ def test_the_unit_does_not_start_without_the_plugin(cable, tmp_path):
     systemctl("start", UNIT)
     assert systemctl("is-active", UNIT) == "inactive"
     assert our_processes() == []
+
+
+def test_bad_arguments_fail_once_and_are_named(cable):
+    """A cable.env `up` can't parse (edited by hand): exit 2, no retry loop, the reason shown."""
+    cable.turn_on()
+    wait_configured(cable)
+    systemctl("stop", UNIT)
+    service.write_file(cable.paths.config_file, service.config_text("--functions ncm --bogus"))
+    systemctl("start", UNIT)
+    assert kit.wait_for(lambda: cable.unit()["active"] == "failed", 30), cable.unit()
+    time.sleep(15)  # longer than RestartSec: a retry would show by now
+    unit = cable.unit()
+    assert unit["active"] == "failed" and unit["restarts"] == 0, unit
+    s = cable.status()
+    assert s["state"] == "failed" and "unrecognized arguments: --bogus" in (s["error"] or ""), s
+    assert cable.turn_off() == []  # and off still means off
+    assert_off(cable)
+    cable.turn_on()  # the cable.env is reset to network only
+    wait_configured(cable)

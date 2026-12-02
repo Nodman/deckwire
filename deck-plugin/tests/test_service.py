@@ -31,6 +31,8 @@ def test_unit_text(svc):
     assert f"ExecStop={cli_cmd} down --only-pid $MAINPID" in lines
     assert "EnvironmentFile=/etc/deckwire/cable.env" in lines
     assert "Restart=on-failure" in lines and "WantedBy=multi-user.target" in lines
+    assert "RestartPreventExitStatus=2" in lines  # bad arguments fail the same way every time
+    assert "Description=deckwire: USB network cable to the Mac" in lines
     assert "After=firewalld.service NetworkManager.service" in lines
     assert "/home" not in unit  # nothing runs from the user's folder
 

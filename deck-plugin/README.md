@@ -332,6 +332,12 @@ sudo bin/deckwire-gadget usb-mode [status|on|off] [--backup-dir DIR]
   `--pad-mode` and `--profile` are accepted and ignored, with one log line ("ignored (network only
   since 0.6.0): …"). So a `cable.env` written by an older plugin or by the install script still
   starts the network cable instead of failing and retrying. To be dropped in a later release.
+  A stored `--identity neutral` or a `--profile` other than the DualSense Edge (the panel never
+  wrote either) now gets the standard identity, so the Mac sees a new device: "Allow accessory"
+  again and a new network service.
+- **Bad arguments** (exit 2, e.g. an unknown flag in a hand-edited `cable.env`): the unit does not
+  retry them (`RestartPreventExitStatus=2`); the panel shows "Off: the last run failed" and the
+  reason. Switching the cable on rewrites `cable.env` to network only first.
 - `--mtu N` (1280-7986), device-verified 2 December 2026 (the panel's **Large packets** uses 7986).
   Without it nothing changes (MTU 1500). With it, `up` writes `max_segment_size` = N + 14 to the
   NCM function before it is linked (Linux 6.8+ f_ncm; the kernel caps it at 8000 and refuses it
@@ -394,6 +400,8 @@ deckwire is a fork of Deck as Controller; both can be installed. Use one at a ti
 - deckwire refuses to start, and says why, while Deck as Controller is in use: its USB gadget
   exists, or its daemon runs.
 - deckwire never touches the Deck's controller at all (since 0.6.0 it has no controller code).
+  A controller left grabbed by a crashed process of an older version (`up --grab`, before 0.6.0)
+  is not handed back by `down` any more; a reboot gives it back to Steam.
 
 Shared names, checked:
 

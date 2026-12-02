@@ -103,7 +103,7 @@ def unit_text(app_dir: str = "/var/lib/deckwire/app",
     cli = f"{python} -I -B {app_dir}/bin/deckwire-gadget"
     condition = f"ConditionPathExists={require}\n" if require else ""
     return f"""[Unit]
-Description=deckwire: USB cable to the Mac (network and controller)
+Description=deckwire: USB network cable to the Mac
 # The firewall and NetworkManager must be up first: the cable's interface is set up once.
 After=firewalld.service NetworkManager.service
 {condition}
@@ -112,8 +112,10 @@ Type=simple
 EnvironmentFile={config_file}
 ExecStart={cli} up ${ARGS_KEY}
 ExecStop={cli} down --only-pid $MAINPID
-# A refused start (USB mode off, another owner of the cable) is retried.
+# A refused start (USB mode off, another owner of the cable) is retried. Bad arguments
+# (exit 2, a hand-edited cable.env) are not: they fail the same way every time.
 Restart=on-failure
+RestartPreventExitStatus=2
 RestartSec=10
 TimeoutStopSec=20
 
@@ -577,6 +579,7 @@ class Cable:
         blockers = self._blockers(unit)
         if blockers:
             raise CableError(blockers[0])
+        self._migrate_config()  # an old or hand-edited cable.env starts as network only
         self._install_files(unit)
         boot = self.boot_wanted(unit)
         self._check(self.systemctl("enable" if boot else "disable", UNIT_NAME),
@@ -647,6 +650,7 @@ class Cable:
         """Stop, bring the files up to date, start. The link drops for a moment."""
         self._check(self.systemctl("stop", UNIT_NAME), "stopping the cable")
         unit = self.unit()
+        self._migrate_config()
         self._install_files(unit)
         self._check(self.systemctl("start", UNIT_NAME), "starting the cable")
         return self.unit()
@@ -669,8 +673,13 @@ class Cable:
             return None
         lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
         for line in reversed(lines):
-            if line.startswith("deckwire-gadget:"):
-                return line.removeprefix("deckwire-gadget:").strip()
+            if not line.startswith("deckwire-gadget"):  # systemd's own lines come after it
+                continue
+            text = line.partition(": ")[2] or line
+            if text.startswith("error: "):  # argparse: `deckwire-gadget up: error: ...`
+                return (f"The settings in {self.paths.config_file} are not valid: "
+                        f"{text.removeprefix('error: ')}. Switch the cable off and on to reset them.")
+            return text
         return lines[-1] if lines else None
 
     # ---- plugin load, update and uninstall ---------------------------------------

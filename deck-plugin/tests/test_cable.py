@@ -335,11 +335,8 @@ def test_a_failing_start_shows_why(env):
 def test_update_restores_what_ran_as_network_only(env, tmp_path):
     """Decky runs _uninstall before every update, then the new version's _main."""
     cable, fake, p, now = env
-    service.write_file(p.config_file, service.config_text(
-        "--functions ncm,dualsense --shared --mask l4,r4,l5,r5 --mtu 7986", False))
-    cable.set_boot(True)
-    cable.turn_on()
-    assert cable.status()["running"]["mode"] == "custom"
+    write_script_install(cable, fake, "--functions ncm,dualsense --shared --mask l4,r4,l5,r5 --mtu 7986")
+    assert cable.status()["running"]["mode"] == "custom"  # an old mode, running
     assert cable.on_uninstall() == []
     assert is_off(cable, fake)
     assert not os.path.exists(p.unit_file) and not os.path.exists(p.var_dir)
@@ -545,3 +542,32 @@ def test_check_link_needs_the_cable_and_a_lease(env):
     assert cable.check_link()["lines"] == ["The cable is off."]
     cable.turn_on()
     assert cable.check_link()["lines"] == ["The Mac has no address from the cable yet."]
+
+
+def test_turn_on_starts_an_old_or_hand_edited_config_as_network_only(env):
+    cable, fake, p, _ = env
+    service.write_file(p.config_file, service.config_text("--functions ncm --bogus --mtu 7986", True))
+    cable.turn_on()
+    assert service.parse_config(open(p.config_file).read()) == ["--functions", "ncm", "--mtu", "7986"]
+    assert cable.status()["running"]["args"] == "--functions ncm --mtu 7986"
+    assert fake.units[UNIT_NAME]["enabled"]  # Start with the Deck kept
+
+
+def test_bad_arguments_fail_once_and_the_panel_says_why(env):
+    """A cable.env the unit can't parse (e.g. edited by hand, started at boot before the plugin
+    loads): `up` exits 2, RestartPreventExitStatus=2 stops the retries, the panel names it."""
+    cable, fake, p, _ = env
+    assert "RestartPreventExitStatus=2" in service.unit_text().splitlines()
+    fake.loaded = True
+    fake.units[UNIT_NAME].update(active="failed", sub="failed", result="exit-code")
+    fake.journal = ("usage: deckwire-gadget [-h] {up,down,status,usb-mode} ...\n"
+                    "deckwire-gadget up: error: unrecognized arguments: --bogus\n"
+                    "deckwire-cable.service: Main process exited, code=exited, status=2/INVALIDARGUMENT\n"
+                    "deckwire-cable.service: Failed with result 'exit-code'.\n")
+    s = cable.status()
+    assert s["state"] == "failed" and s["unit"]["on"] is False
+    assert s["error"] == (f"The settings in {p.config_file} are not valid: unrecognized "
+                          "arguments: --bogus. Switch the cable off and on to reset them.")
+    fake.journal = ("deckwire-gadget: USB mode is off. Turn it on in the plugin\n"
+                    "deckwire-cable.service: Failed with result 'exit-code'.\n")
+    assert cable.status()["error"] == "USB mode is off. Turn it on in the plugin"
