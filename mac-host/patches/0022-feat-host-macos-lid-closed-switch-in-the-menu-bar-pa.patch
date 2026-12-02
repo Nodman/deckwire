@@ -1,0 +1,490 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Wed, 2 Dec 2026 22:32:31 +0000
+Subject: [PATCH 22/22] feat(host/macos): lid-closed switch in the menu bar
+ panel
+
+The lid-closed setting sat in the web console's System tab, three or
+four clicks deep. The menu bar panel now has it beside Start at Login.
+
+- Same setting, same path: the panel reads and patches lid_awake
+  through /api/v1/host/settings, as the console does.
+- Turning it on shows the safety warning first, with Cancel and Turn
+  On. Turning it off asks nothing.
+- Without the lid-awake helper the switch cannot turn on and says the
+  helper is missing.
+- A line under it shows the live state: active, refused or stopping
+  with the helper's reason, or helper not running.
+- /api/v1/status carries lid_awake on macOS: setting, state, reason.
+---
+ api/openapi.json                              | 36 ++++++++
+ crates/host/punktfunk-host/src/mgmt/host.rs   | 29 +++++++
+ l10n/messages/tools/en.json                   | 12 +++
+ l10n/messages/tools/notes.json                |  4 +
+ .../Sources/PunktfunkHostUI/HostAPI.swift     | 14 ++++
+ .../Sources/PunktfunkHostUI/HostStore.swift   | 17 ++++
+ .../Sources/PunktfunkHostUI/LidAwake.swift    | 84 +++++++++++++++++++
+ .../Sources/PunktfunkHostUI/PanelView.swift   | 33 ++++++++
+ .../Sources/PunktfunkHostUI/Preview.swift     | 11 ++-
+ .../PunktfunkHostUITests/ModelTests.swift     | 55 ++++++++++++
+ 10 files changed, 294 insertions(+), 1 deletion(-)
+ create mode 100644 packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwake.swift
+
+diff --git a/api/openapi.json b/api/openapi.json
+index 567bf3a..9153ec7 100644
+--- a/api/openapi.json
++++ b/api/openapi.json
+@@ -16945,6 +16945,31 @@
+           }
+         }
+       },
++      "LidAwakeStatus": {
++        "type": "object",
++        "description": "deckwire lid-closed play, as the menu bar shows it.",
++        "required": [
++          "setting",
++          "state"
++        ],
++        "properties": {
++          "reason": {
++            "type": [
++              "string",
++              "null"
++            ],
++            "description": "The lid-awake helper's reason, e.g. `battery 5% floor 5%`."
++          },
++          "setting": {
++            "type": "boolean",
++            "description": "`PUNKTFUNK_LID_AWAKE` in force."
++          },
++          "state": {
++            "type": "string",
++            "description": "`off`, `on`, `refused`, `stopping` or `no-helper`."
++          }
++        }
++      },
+       "LinkMinute": {
+         "type": "object",
+         "description": "One minute of link health for one session. Every field is a delta for the window except\nthe bands, which are min..max over it.",
+@@ -19649,6 +19674,17 @@
+             "description": "The calling device's live access grants (`GRANT_*` bits); 0 once expired. Absent for\nthe operator, who may do everything.",
+             "minimum": 0
+           },
++          "lid_awake": {
++            "oneOf": [
++              {
++                "type": "null"
++              },
++              {
++                "$ref": "#/components/schemas/LidAwakeStatus",
++                "description": "deckwire lid-closed play. Absent off-macOS."
++              }
++            ]
++          },
+           "native_paired_clients": {
+             "type": "integer",
+             "format": "int32",
+diff --git a/crates/host/punktfunk-host/src/mgmt/host.rs b/crates/host/punktfunk-host/src/mgmt/host.rs
+index 15978d6..1e2d3e9 100644
+--- a/crates/host/punktfunk-host/src/mgmt/host.rs
++++ b/crates/host/punktfunk-host/src/mgmt/host.rs
+@@ -202,6 +202,34 @@ pub(crate) struct RuntimeStatus {
+     /// Windows display state: topology transactions and outstanding device leases. Absent off-Windows.
+     #[serde(skip_serializing_if = "Option::is_none")]
+     display: Option<DisplayHealth>,
++    /// deckwire lid-closed play. Absent off-macOS.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    lid_awake: Option<LidAwakeStatus>,
++}
++
++/// deckwire lid-closed play, as the menu bar shows it.
++#[derive(Serialize, ToSchema)]
++pub(crate) struct LidAwakeStatus {
++    /// `PUNKTFUNK_LID_AWAKE` in force.
++    setting: bool,
++    /// `off`, `on`, `refused`, `stopping` or `no-helper`.
++    state: String,
++    /// The lid-awake helper's reason, e.g. `battery 5% floor 5%`.
++    reason: Option<String>,
++}
++
++fn lid_awake() -> Option<LidAwakeStatus> {
++    #[cfg(target_os = "macos")]
++    {
++        let (setting, state, reason) = crate::hostsys::lid_awake::status();
++        Some(LidAwakeStatus {
++            setting,
++            state: state.into(),
++            reason,
++        })
++    }
++    #[cfg(not(target_os = "macos"))]
++    None
+ }
+ 
+ /// Host-wide Windows display health: the topology transaction log and the leases the stream holds.
+@@ -1082,6 +1110,7 @@ pub(crate) async fn get_status(
+         session,
+         stream,
+         display: display_health(),
++        lid_awake: lid_awake(),
+         games: crate::session_status::games()
+             .into_iter()
+             .map(|g| ActiveGame {
+diff --git a/l10n/messages/tools/en.json b/l10n/messages/tools/en.json
+index 21cba5a..3835964 100644
+--- a/l10n/messages/tools/en.json
++++ b/l10n/messages/tools/en.json
+@@ -532,6 +532,18 @@
+ 	"tray_mac_login_approval": "Allow in Login Items…",
+ 	"tray_mac_login_elsewhere": "Move Punktfunk Host to Applications to start it at login.",
+ 	"tray_mac_login_failed": "Couldn't change the login start — {why}",
++	"tray_mac_lid_awake": "Stay awake with the lid closed while streaming",
++	"tray_mac_lid_awake_body": "Needs the deckwire lid-awake helper. Keep the vents free, use a hard surface, never put the Mac in a bag while streaming. Stops at 5% battery or when the Mac is hot. At your own risk.",
++	"tray_mac_lid_awake_turn_on": "Turn On",
++	"tray_mac_lid_awake_no_helper": "The deckwire lid-awake helper isn't installed. The Mac sleeps as usual.",
++	"tray_mac_lid_awake_not_running": "The lid-awake helper isn't running. The Mac sleeps as usual.",
++	"tray_mac_lid_awake_waiting": "Starts with the next stream.",
++	"tray_mac_lid_awake_active": "Active: the Mac stays awake with the lid closed.",
++	"tray_mac_lid_awake_stopping": "Stopping: {reason}",
++	"tray_mac_lid_awake_refused": "Refused: {reason}",
++	"tray_mac_lid_awake_stopped": "Stopped: {reason}",
++	"tray_mac_lid_awake_env": "Set in host.env.",
++	"tray_mac_lid_awake_failed": "Couldn't change the lid setting — {why}",
+ 	"tray_mac_open_logs": "Open Logs Folder",
+ 	"tray_mac_restart": "Restart Punktfunk Host",
+ 	"tray_mac_restart_failed": "Couldn't restart Punktfunk Host — {why}",
+diff --git a/l10n/messages/tools/notes.json b/l10n/messages/tools/notes.json
+index d0892c6..173ea7a 100644
+--- a/l10n/messages/tools/notes.json
++++ b/l10n/messages/tools/notes.json
+@@ -392,6 +392,10 @@
+ 	"tray_mac_login_approval": "macOS menu bar panel and macOS host setup window: opens the Login Items settings, where macOS waits for the person to allow the host.",
+ 	"tray_mac_login_elsewhere": "macOS menu bar panel and macOS host setup window: why the login switch is off while the app runs from another folder.",
+ 	"tray_mac_login_failed": "macOS menu bar panel and macOS host setup window: error line. {why}: macOS's reason.",
++	"tray_mac_lid_awake_stopping": "macOS menu bar panel: lid-closed play is being stopped by the helper. {reason}: the helper's English reason, e.g. 'battery 5% floor 5%'.",
++	"tray_mac_lid_awake_refused": "macOS menu bar panel: the helper refused lid-closed play. {reason}: the helper's English reason.",
++	"tray_mac_lid_awake_stopped": "macOS menu bar panel: the helper ended lid-closed play for this stream. {reason}: the helper's English reason.",
++	"tray_mac_lid_awake_failed": "macOS menu bar panel: error line. {why}: the host's reason.",
+ 	"tray_mac_open_logs": "macOS menu bar panel: opens the folder with the host's logs. Apple title case in English.",
+ 	"tray_mac_restart": "macOS menu bar panel: restarts the host program, not the computer. Apple title case in English.",
+ 	"tray_mac_restart_failed": "macOS menu bar panel and macOS host setup window: error line. {why}: the host's reason, in English.",
+diff --git a/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostAPI.swift b/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostAPI.swift
+index 040dd74..256a0de 100644
+--- a/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostAPI.swift
++++ b/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostAPI.swift
+@@ -34,10 +34,18 @@ struct RuntimeStatus: Decodable, Equatable, Sendable {
+         var codec: String
+     }
+ 
++    /// deckwire lid-closed play; absent from a host without it.
++    struct LidAwake: Decodable, Equatable, Sendable {
++        var setting: Bool
++        var state: String
++        var reason: String?
++    }
++
+     var activeSessions: Int
+     var sessions: [Row]
+     var sessionId: Int?
+     var stream: Stream?
++    var lidAwake: LidAwake?
+ }
+ 
+ struct NativePairStatus: Decodable, Equatable, Sendable {
+@@ -155,6 +163,12 @@ struct HostAPI: Sendable {
+     func pending() async throws -> [PendingDevice] { try await call("GET", "/api/v1/native/pending") }
+     func update() async throws -> UpdateStatus { try await call("GET", "/api/v1/update/status") }
+     func diagnostics() async throws -> DiagnosticsReport { try await call("GET", "/api/v1/diagnostics") }
++    func hostSettings() async throws -> HostSettings { try await call("GET", "/api/v1/host/settings") }
++
++    /// The same write the web console's settings page makes.
++    func setHostSetting(_ id: String, _ value: Bool) async throws {
++        try await send("PATCH", "/api/v1/host/settings", body: [id: value])
++    }
+ 
+     /// A two-minute window, as the web console arms it; `boundTo` limits it to one fingerprint.
+     func arm(boundTo fingerprint: String?, access: Access) async throws -> NativePairStatus {
+diff --git a/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift b/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift
+index 02eb4db..a49e3af 100644
+--- a/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift
++++ b/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift
+@@ -41,6 +41,7 @@ public final class HostStore {
+         case release
+         /// By id: a refresh replaces the device's row, its age with it.
+         case approve(id: Int)
++        case lidAwake
+     }
+ 
+     let context: HostContext
+@@ -55,6 +56,8 @@ public final class HostStore {
+     var update: UpdateStatus?
+     var grants = Grants.all
+     var login = LoginItem.State.off
++    /// Nil until read, or from a host without the setting.
++    var lid: LidAwake?
+     var inApplications = true
+     var confirm: Confirm?
+     var error: String?
+@@ -124,6 +127,7 @@ public final class HostStore {
+ 
+     private func refreshDetails(_ api: HostAPI) async {
+         runtime = try? await api.status()
++        lid = LidAwake.of(try? await api.hostSettings(), live: runtime?.lidAwake, helperInstalled: LidAwake.helperPresent())
+         apply(try? await api.pairing())
+         pending = (try? await api.pending()) ?? []
+         if updateCheckedAt.map({ Date.now.timeIntervalSince($0) > 600 }) ?? true {
+@@ -244,6 +248,19 @@ public final class HostStore {
+         }
+     }
+ 
++    /// Turning lid-closed play on asks first; turning it off does not.
++    func setLidAwake(_ on: Bool) {
++        if on {
++            confirm = .lidAwake
++        } else {
++            writeLidAwake(false)
++        }
++    }
++
++    func writeLidAwake(_ on: Bool) {
++        act({ L10n.trayMacLidAwakeFailed(why: $0) }) { api in try await api.setHostSetting(LidAwake.settingId, on) }
++    }
++
+     /// The agent's instance waits for this one's lock. With nothing streaming, make way for it.
+     func handOverToAgent() async {
+         guard context.hostExecutable != nil, !context.launchedByLoginAgent, let api,
+diff --git a/packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwake.swift b/packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwake.swift
+new file mode 100644
+index 0000000..db7dc84
+--- /dev/null
++++ b/packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwake.swift
+@@ -0,0 +1,84 @@
++// deckwire: the panel's lid-closed switch. It reads and writes the host setting `lid_awake`
++// through the same API as the web console, and shows the lid-awake helper's live state from
++// `/status`.
++import Foundation
++
++/// One row of `/api/v1/host/settings`, as far as a switch needs it.
++struct SettingRow: Decodable, Equatable, Sendable {
++    var id: String
++    /// `value` when it is a boolean.
++    var flag: Bool?
++    /// `default`, `store`, `env` or `flag`.
++    var source: String
++
++    private enum CodingKeys: String, CodingKey { case id, value, source }
++
++    init(id: String, flag: Bool?, source: String) {
++        self.id = id
++        self.flag = flag
++        self.source = source
++    }
++
++    init(from decoder: Decoder) throws {
++        let c = try decoder.container(keyedBy: CodingKeys.self)
++        id = try c.decode(String.self, forKey: .id)
++        flag = try? c.decode(Bool.self, forKey: .value)
++        source = try c.decode(String.self, forKey: .source)
++    }
++}
++
++struct HostSettings: Decodable, Equatable, Sendable {
++    var settings: [SettingRow]
++}
++
++struct LidAwake: Equatable {
++    static let settingId = "lid_awake"
++    /// The helper's socket. Its directory is world-readable, so its presence says it is installed.
++    static let socket = "/var/run/deckwire/lidawake.sock"
++
++    /// The setting in force.
++    var on = false
++    /// Set by `host.env` or a flag: the switch cannot change it.
++    var locked = false
++    var helperInstalled = false
++    /// The host's live state; nil from a host that does not report it.
++    var live: RuntimeStatus.LidAwake?
++
++    /// Nil when the host has no such setting: the panel shows no switch.
++    static func of(_ settings: HostSettings?, live: RuntimeStatus.LidAwake?, helperInstalled: Bool) -> LidAwake? {
++        guard let row = settings?.settings.first(where: { $0.id == settingId }) else { return nil }
++        return LidAwake(on: row.flag == true, locked: row.source == "env" || row.source == "flag",
++                        helperInstalled: helperInstalled, live: live)
++    }
++
++    static func helperPresent() -> Bool { FileManager.default.fileExists(atPath: socket) }
++
++    /// On only with the helper there; off always.
++    var canToggle: Bool { !locked && (on || helperInstalled) }
++
++    /// The lines under the switch.
++    var lines: [String] {
++        var out: [String] = []
++        if locked { out.append(String(localized: L10n.trayMacLidAwakeEnv)) }
++        if let line = stateLine { out.append(line) }
++        return out
++    }
++
++    private var stateLine: String? {
++        guard helperInstalled else { return String(localized: L10n.trayMacLidAwakeNoHelper) }
++        guard on else { return nil }
++        let reason = live?.reason ?? ""
++        switch live?.state {
++        case "on": return String(localized: L10n.trayMacLidAwakeActive)
++        case "stopping": return L10n.trayMacLidAwakeStopping(reason: reason)
++        case "refused": return L10n.trayMacLidAwakeRefused(reason: reason)
++        case "no-helper": return String(localized: L10n.trayMacLidAwakeNotRunning)
++        case "off" where !reason.isEmpty && !Self.quietReasons.contains(reason):
++            return L10n.trayMacLidAwakeStopped(reason: reason)
++        default: return String(localized: L10n.trayMacLidAwakeWaiting)
++        }
++    }
++
++    /// The host's own reasons for an `off`, which need no line.
++    private static let quietReasons: Set<String> = ["setting off", "session stopping", "host power action"]
++}
+diff --git a/packaging/macos/HostUI/Sources/PunktfunkHostUI/PanelView.swift b/packaging/macos/HostUI/Sources/PunktfunkHostUI/PanelView.swift
+index 04bd07e..0b2d762 100644
+--- a/packaging/macos/HostUI/Sources/PunktfunkHostUI/PanelView.swift
++++ b/packaging/macos/HostUI/Sources/PunktfunkHostUI/PanelView.swift
+@@ -349,6 +349,7 @@ private struct ActionSection: View {
+         VStack(alignment: .leading, spacing: 2) {
+             MenuRow(icon: "globe", title: String(localized: L10n.trayMacOpenConsole)) { store.openConsole() }
+             loginRow
++            if let lid = store.lid { lidRow(lid) }
+             MenuRow(icon: "folder", title: String(localized: L10n.trayMacOpenLogs)) { store.openLogs() }
+             SectionDivider().padding(.horizontal, -6)
+             MenuRow(icon: "arrow.clockwise", title: String(localized: L10n.trayMacRestart)) { store.restart() }
+@@ -389,6 +390,38 @@ private struct ActionSection: View {
+     }
+ }
+ 
++extension ActionSection {
++    /// deckwire: lid-closed play, the same setting as the web console's.
++    fileprivate func lidRow(_ lid: LidAwake) -> some View {
++        VStack(alignment: .leading, spacing: 2) {
++            HStack(spacing: 8) {
++                Image(systemName: "laptopcomputer").frame(width: 20).foregroundStyle(.secondary)
++                Toggle(isOn: Binding(get: { lid.on }, set: { store.setLidAwake($0) })) {
++                    Text(L10n.trayMacLidAwake).frame(maxWidth: .infinity, alignment: .leading)
++                        .fixedSize(horizontal: false, vertical: true)
++                }
++                .toggleStyle(.switch)
++                .controlSize(.mini)
++            }
++            .padding(.horizontal, 8)
++            .padding(.vertical, 4)
++            .disabled(!lid.canToggle)
++            ForEach(lid.lines, id: \.self) { Text($0) }
++                .font(.caption)
++                .foregroundStyle(.secondary)
++                .fixedSize(horizontal: false, vertical: true)
++                .padding(.leading, 36)
++                .padding(.trailing, 8)
++            if store.confirm == .lidAwake {
++                ConfirmBox(question: String(localized: L10n.trayMacLidAwakeBody),
++                           action: String(localized: L10n.trayMacLidAwakeTurnOn),
++                           onCancel: { store.confirm = nil }, onConfirm: { store.writeLidAwake(true) })
++                    .padding(.horizontal, 8)
++            }
++        }
++    }
++}
++
+ /// A row that acts like a menu item: icon, title, highlight under the pointer. Without an
+ /// action it only informs, in secondary text.
+ struct MenuRow: View {
+diff --git a/packaging/macos/HostUI/Sources/PunktfunkHostUI/Preview.swift b/packaging/macos/HostUI/Sources/PunktfunkHostUI/Preview.swift
+index 4f15f58..3cf7898 100644
+--- a/packaging/macos/HostUI/Sources/PunktfunkHostUI/Preview.swift
++++ b/packaging/macos/HostUI/Sources/PunktfunkHostUI/Preview.swift
+@@ -7,7 +7,8 @@ import SwiftUI
+ public enum Preview {
+     public static let scenarios = [
+         "starting", "idle", "streaming", "streaming-confirm", "pairing", "pending", "approve",
+-        "attention", "release", "unavailable", "elsewhere", "error",
++        "attention", "release", "unavailable", "elsewhere", "error", "lid-confirm", "lid-active",
++        "lid-no-helper",
+     ]
+     public static let setupPages = [
+         "setup-welcome", "setup-move", "setup-permissions", "setup-permissions-asked",
+@@ -69,6 +70,14 @@ public enum Preview {
+             s.login = .off
+         case "error":
+             s.error = L10n.trayMacPairFailed(why: URLError(.timedOut).localizedDescription)
++        case "lid-confirm":
++            s.lid = LidAwake(on: false, helperInstalled: true)
++            s.confirm = .lidAwake
++        case "lid-active":
++            s.state = .running(summary(streaming: true))
++            s.lid = LidAwake(on: true, helperInstalled: true, live: .init(setting: true, state: "on"))
++        case "lid-no-helper":
++            s.lid = LidAwake(on: false, helperInstalled: false)
+         default: break
+         }
+         return s
+diff --git a/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift b/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift
+index 4689a5c..1470604 100644
+--- a/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift
++++ b/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift
+@@ -264,4 +264,59 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+         let strings = try #require(NSDictionary(contentsOfFile: table) as? [String: String])
+         #expect(strings["tray_mac_quit"] == "Punktfunk Host beenden")
+     }
++
++    /// The host's settings answer, rows of every kind: only `lid_awake` makes the switch.
++    @Test func lidAwakeSettingDecodes() throws {
++        let json = { (value: String, source: String) in """
++        {"settings":[{"id":"clipboard","value":"off","source":"default","group":"streaming"},
++                     {"id":"max_fps","value":120,"source":"store"},
++                     {"id":"lid_awake","value":\(value),"source":"\(source)","stored":true}],
++         "restart_pending":[],"env_file":"/x/host.env"}
++        """ }
++        let on = try decode(HostSettings.self, json("true", "store"))
++        #expect(on.settings.first { $0.id == "clipboard" }?.flag == nil)
++        #expect(LidAwake.of(on, live: nil, helperInstalled: true) == LidAwake(on: true, helperInstalled: true))
++        let pinned = LidAwake.of(try decode(HostSettings.self, json("false", "env")), live: nil, helperInstalled: true)
++        #expect(pinned?.on == false && pinned?.locked == true && pinned?.canToggle == false)
++        let none = try decode(HostSettings.self, #"{"settings":[{"id":"mdns","value":true,"source":"default"}]}"#)
++        #expect(LidAwake.of(none, live: nil, helperInstalled: true) == nil, "no setting, no switch")
++        #expect(LidAwake.of(nil, live: nil, helperInstalled: true) == nil)
++    }
++
++    @Test func lidAwakeStatusDecodes() throws {
++        let status = try decode(RuntimeStatus.self, """
++        {"active_sessions":1,"sessions":[],"lid_awake":{"setting":true,"state":"refused","reason":"battery 4% floor 5%"}}
++        """)
++        #expect(status.lidAwake == .init(setting: true, state: "refused", reason: "battery 4% floor 5%"))
++        let old = try decode(RuntimeStatus.self, #"{"active_sessions":0,"sessions":[]}"#)
++        #expect(old.lidAwake == nil)
++    }
++
++    /// On needs the helper; off is always allowed; a pinned value is not the switch's.
++    @Test func lidAwakeSwitch() {
++        #expect(LidAwake(on: false, helperInstalled: true).canToggle)
++        #expect(!LidAwake(on: false, helperInstalled: false).canToggle, "no helper, no turning on")
++        #expect(LidAwake(on: true, helperInstalled: false).canToggle, "always possible to turn off")
++        #expect(!LidAwake(on: true, locked: true, helperInstalled: true).canToggle)
++    }
++
++    @Test func lidAwakeLines() {
++        func lines(on: Bool = true, helper: Bool = true, _ state: String? = nil, _ reason: String? = nil) -> [String] {
++            LidAwake(on: on, helperInstalled: helper, live: state.map { .init(setting: on, state: $0, reason: reason) }).lines
++        }
++        let noHelper = String(localized: L10n.trayMacLidAwakeNoHelper)
++        #expect(lines(on: false, helper: false) == [noHelper])
++        #expect(lines(helper: false, "no-helper") == [noHelper])
++        #expect(lines(on: false) == [])
++        #expect(lines() == [String(localized: L10n.trayMacLidAwakeWaiting)])
++        #expect(lines("off") == [String(localized: L10n.trayMacLidAwakeWaiting)])
++        #expect(lines("on") == [String(localized: L10n.trayMacLidAwakeActive)])
++        #expect(lines("refused", "battery 4% floor 5%") == [L10n.trayMacLidAwakeRefused(reason: "battery 4% floor 5%")])
++        #expect(lines("stopping", "thermal serious") == [L10n.trayMacLidAwakeStopping(reason: "thermal serious")])
++        #expect(lines("off", "battery 5% floor 5%") == [L10n.trayMacLidAwakeStopped(reason: "battery 5% floor 5%")])
++        #expect(lines("off", "setting off") == [String(localized: L10n.trayMacLidAwakeWaiting)])
++        #expect(lines("no-helper", "helper not running") == [String(localized: L10n.trayMacLidAwakeNotRunning)])
++        #expect(LidAwake(on: true, locked: true, helperInstalled: true).lines.first == String(localized: L10n.trayMacLidAwakeEnv))
++        #expect(noHelper.contains("isn't installed"))
++    }
+ }

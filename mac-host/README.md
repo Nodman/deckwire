@@ -21,7 +21,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 
 | Path | What |
 |---|---|
-| `patches/0001…0021-*.patch` | The series, from `git format-patch --zero-commit --no-signature`, in order |
+| `patches/0001…0022-*.patch` | The series, from `git format-patch --zero-commit --no-signature`, in order |
 | `apply.sh` | Applies the series onto a clean checkout of the pin, as commits on a branch. POSIX `sh`; on failure it puts the checkout back as it found it |
 | `ci/decode_check.mm`, `ci/build-decode-check.sh` | Decodes PyroWave AUs with upstream's Metal decoder and compares them with the input (PSNR per plane, and against swapped chroma). `--p010` checks the HDR smoke test's 10-bit dump, `--yuv444` the 4:4:4 one. CI and owner tool, not part of the series |
 | `ci/relax-gpu-family.sh` | **CI only:** lets a Mac2-family (paravirtual) GPU past upstream's Apple7 gate. Never in a build for a real Mac |
@@ -52,6 +52,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 | 19 | `feat(host): start the first session on a proven jumbo path big` | The jumbo verdict lived only in memory, earned by a streaming session's watch, so the first session after a host start (or after 6 h) ran at the 1408 shard for its whole life (PyroWave cannot re-key). Now a path with no verdict, toward a jumbo adapter, waits before `Welcome` for this connection's own MTU discovery and starts big only when the acked MTU reaches the full jumbo goal. The wait ends at the goal, after 200 ms without growth, or at 1 s; on the Deck cable discovery took about 40 ms. A remembered verdict still needs its live re-proof, as before. A session toward a jumbo adapter that starts small logs `wire MTU: session starts at the standard shard although the adapter toward this client is jumbo` with `why` |
 | 20 | `feat(host): serve a read-only Mac status on the deckwire cable` | macOS only. `GET /deckwire/v1/status` on port 47970 (`PUNKTFUNK_DECKWIRE_STATUS_PORT`, 0 = off) answers one JSON object for the Deck's panel: battery, CPU and GPU load, thermal state, chip and battery temperature, lid, live sessions, host version, patch count. Only a connection with both ends on the cable /30 is answered; anything else is closed. A sampler thread at background QoS refreshes it every 5 s (about 3 ms CPU a tick). Chip and battery temperature use the private `IOHIDEventSystemClient`, in one module that is easy to drop. See [Mac status endpoint](#mac-status-endpoint-patch-20) |
 | 21 | `feat(host): keep a streaming Mac awake with the lid closed` | macOS only. With `PUNKTFUNK_LID_AWAKE` on (default off; also a console toggle; on applies next session, off within 10 s), the first native session holds the deckwire lid-awake helper's socket and the last one closes it: its own refcount, connect and pings on a thread. A host Sleep action drops the hold first and waits up to 3 s for `SleepDisabled` to clear. When every holding session is stopping, the hold ends (a wedged stream thread cannot keep it). The status endpoint's `lid_awake` now reports the setting, the state (`off`, `on`, `refused`, `stopping`, `no-helper`) and the helper's reason; `patches` is 21. GameStream sessions do not hold. See [Lid-closed play](#lid-closed-play-patch-21) |
+| 22 | `feat(host/macos): lid-closed switch in the menu bar panel` | macOS only. The menu bar panel gets the lid-closed switch beside Start at Login. It reads and patches `lid_awake` through `/api/v1/host/settings`, the web console's own path. Turning it on shows the safety warning first (Cancel, Turn On); off asks nothing. Without the helper's socket the switch cannot turn on and says the helper is missing. A line shows the live state from `/api/v1/status`, which now carries `lid_awake` (setting, state, reason) |
 
 ## On the Mac: get the app, run it, stream
 
@@ -328,9 +329,13 @@ Keeps the MacBook awake with the lid closed while the Deck streams. **Not verifi
 
 - Needs the root helper `deckwire-lidawake`: `mac-host/lidawake/` and its README (install with
   `sudo ./install.sh`, which shows the warning). Without the helper nothing changes.
-- Turn it on: web console → Settings → System → **Stay awake with the lid closed while
-  streaming**, or `PUNKTFUNK_LID_AWAKE=1` in `host.env`. Default off. No restart: turning it
-  on applies to the next session, turning it off drops the hold within 10 s.
+- Turn it on: the menu bar panel's switch **Stay awake with the lid closed while streaming**
+  (patch 22; it shows the warning first), or web console → Settings → System, the same setting,
+  or `PUNKTFUNK_LID_AWAKE=1` in `host.env`. Default off. No restart: turning it on applies to
+  the next session, turning it off drops the hold within 10 s.
+- The panel's line under the switch: "Active" while a stream holds it, "Refused" or "Stopping"
+  with the helper's reason, or that the helper is not installed or not running. Without the
+  helper the switch stays off. A value set in `host.env` greys the switch out.
 - What the host does: the first live session connects to `/var/run/deckwire/lidawake.sock` and
   sends `hold`, then `ping` every 10 s. The last session leaving closes the socket. Native and
   browser sessions only; GameStream (Moonlight) sessions do not hold.
