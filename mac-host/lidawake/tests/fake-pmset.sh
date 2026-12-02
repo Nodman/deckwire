@@ -9,4 +9,8 @@ if [ "$1 $2" = "-a disablesleep" ]; then
   if [ -e "$d/hang$3" ]; then echo "$3" > "$d/state"; exec sleep 30; fi
   case $3 in 0|1) echo "$3" > "$d/state"; exit 0 ;; esac
 fi
+if [ "$1" = sleepnow ]; then
+  [ -e "$d/failsleep" ] && exit 1
+  exit 0
+fi
 exit 2

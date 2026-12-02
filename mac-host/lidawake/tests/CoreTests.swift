@@ -160,6 +160,17 @@ func testCriticalSkipsGrace() {
     expect(lines(&d, now: 12) == ["3:off thermal critical"], "reason is thermal")
 }
 
+func testShouldSleep() {
+    let closed = Lid(closed: true, causesSleep: true)
+    expect(shouldSleep(held: false, readback: false, lid: closed), "off, lid closed: sleep")
+    expect(!shouldSleep(held: false, readback: false, lid: Lid(closed: false, causesSleep: true)), "lid open: no sleep")
+    expect(!shouldSleep(held: false, readback: false, lid: Lid(closed: true, causesSleep: false)), "external display: no sleep")
+    expect(!shouldSleep(held: true, readback: false, lid: closed), "new hold: no sleep")
+    expect(!shouldSleep(held: false, readback: true, lid: closed), "still disabled: no sleep")
+    expect(!shouldSleep(held: false, readback: nil, lid: closed), "read-back unknown: no sleep")
+    expect(!shouldSleep(held: false, readback: false, lid: nil), "lid unknown: no sleep")
+}
+
 func testDefaults() {
     let c = Config()
     expect(c.check == 10 && DEFAULT_CHECK_S == 10, "check every 10 s")
@@ -170,7 +181,8 @@ func testDefaults() {
     expect(COMMAND_TIMEOUT_S == 5 && READBACK_WAIT_S == 2, "pmset timeout 5 s, read-back wait 2 s")
     expect(c.pmset == "/usr/bin/pmset", "real pmset path")
     expect(c.socketPath == "/var/run/deckwire/lidawake.sock", "socket path")
-    expect(c.testStateFile == nil && c.testSensorsFile == nil, "no test files by default")
+    expect(c.testStateFile == nil && c.testSensorsFile == nil && c.testLidFile == nil, "no test files by default")
+    expect(c.sleepDelay == 5 && DEFAULT_SLEEP_DELAY_S == 5, "lid sleep 5 s after off")
 }
 
 func testReleaseArgs() {
@@ -254,6 +266,10 @@ func testRealReads() {
     p.waitUntilExit()
     let ioregYes = text.contains("\"SleepDisabled\" = Yes")
     expect(r == ioregYes, "matches ioreg (\(ioregYes))")
+    let lid = readLidIORegistry()
+    expect(lid != nil, "lid state readable without root")
+    expect(lid?.closed == text.contains("\"AppleClamshellState\" = Yes"), "lid matches ioreg")
+    expect(lid?.causesSleep == text.contains("\"AppleClamshellCausesSleep\" = Yes"), "causesSleep matches ioreg")
     let s = readSystemSensors()
     expect((0...3).contains(s.thermal), "thermal in range")
     expect(s.onBattery == false || s.batteryPct != nil, "battery percent known on battery")
@@ -286,6 +302,7 @@ enum Tests {
         testRefusedAtHold()
         testStopWhileHeld()
         testCriticalSkipsGrace()
+        testShouldSleep()
         testDefaults()
         testReleaseArgs()
         testHoldDuringGraceRefused()

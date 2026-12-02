@@ -19,6 +19,7 @@ let DEFAULT_PING_TIMEOUT_S = 30.0
 let DEFAULT_GRACE_S = 20.0
 let COMMAND_TIMEOUT_S = 5.0
 let READBACK_WAIT_S = 2.0
+let DEFAULT_SLEEP_DELAY_S = 5.0
 
 // MARK: - Pure decision logic
 
@@ -47,6 +48,16 @@ func safetyStop(_ s: Sensors, floor: Int) -> Stop? {
         return Stop(reason: "battery", detail: "unknown")
     }
     return nil
+}
+
+struct Lid: Equatable {
+    var closed: Bool
+    var causesSleep: Bool
+}
+
+// macOS does not re-check a closed lid when disablesleep goes back to 0.
+func shouldSleep(held: Bool, readback: Bool?, lid: Lid?) -> Bool {
+    !held && readback == false && lid?.closed == true && lid?.causesSleep == true
 }
 
 // Critical heat skips the grace.
@@ -241,13 +252,21 @@ func runCommand(_ path: String, _ args: [String], timeout: Double) -> Int32? {
     return nil
 }
 
-func readSleepDisabledIORegistry() -> Bool? {
+func readRootDomainBool(_ key: String) -> Bool? {
     let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
     guard svc != 0 else { return nil }
     defer { IOObjectRelease(svc) }
-    guard let v = IORegistryEntryCreateCFProperty(svc, "SleepDisabled" as CFString, kCFAllocatorDefault, 0)?
+    guard let v = IORegistryEntryCreateCFProperty(svc, key as CFString, kCFAllocatorDefault, 0)?
         .takeRetainedValue() else { return nil }
     return (v as? NSNumber)?.boolValue
+}
+
+func readSleepDisabledIORegistry() -> Bool? { readRootDomainBool("SleepDisabled") }
+
+func readLidIORegistry() -> Lid? {
+    guard let closed = readRootDomainBool("AppleClamshellState"),
+          let causes = readRootDomainBool("AppleClamshellCausesSleep") else { return nil }
+    return Lid(closed: closed, causesSleep: causes)
 }
 
 func readSystemSensors() -> Sensors {
@@ -280,6 +299,8 @@ struct Config {
     var pmset = "/usr/bin/pmset"
     var testStateFile: String?
     var testSensorsFile: String?
+    var testLidFile: String?
+    var sleepDelay = DEFAULT_SLEEP_DELAY_S
 }
 
 struct Power {
@@ -293,6 +314,17 @@ struct Power {
         }
         #endif
         return readSleepDisabledIORegistry()
+    }
+
+    func lid() -> Lid? {
+        #if LIDAWAKE_TEST_HOOKS
+        if let f = cfg.testLidFile {
+            let p = ((try? String(contentsOfFile: f, encoding: .utf8)) ?? "").split(whereSeparator: \.isWhitespace)
+            guard p.count == 2 else { return nil }
+            return Lid(closed: p[0] == "1", causesSleep: p[1] == "1")
+        }
+        #endif
+        return readLidIORegistry()
     }
 
     // True only when the command succeeded and the state reads back as wanted.
@@ -329,6 +361,7 @@ final class Daemon {
     var kq: Int32 = -1
     var bufs: [Int32: [UInt8]] = [:]
     var nextCheck = 0.0
+    var sleepDue: (at: Double, why: String)?
 
     init(cfg: Config) {
         self.cfg = cfg
@@ -352,7 +385,7 @@ final class Daemon {
     func run() -> Never {
         note("start uid=\(cfg.uid) socket=\(cfg.socketPath) floor=\(cfg.floor)%")
         setUpSignals()
-        if power.set(false) { applied = false; note("power off (start)") } else { loud("power off at start failed; retrying") }
+        if power.set(false) { offDone("start") } else { loud("power off at start failed; retrying") }
         do { try listen() } catch { fatal("listen: \(error)") }
         nextCheck = monotonicNow() + cfg.check
         while true { loopOnce() }
@@ -441,6 +474,7 @@ final class Daemon {
         }
         core.tick(now: now, sensors: s)
         sync()
+        lidSleep()
     }
 
     func checkSignals() {
@@ -552,8 +586,7 @@ final class Daemon {
         }
         if !core.wantOn && applied != false {
             if power.set(false) {
-                applied = false
-                note("power off")
+                if case .stopped(let s) = core.phase { offDone(s.text) } else { offDone("no hold") }
             } else {
                 applied = nil
                 loud("POWER OFF FAILED; will retry")
@@ -578,6 +611,28 @@ final class Daemon {
             drop(fd, why: "timeout")
         }
         core.toClose.removeAll()
+    }
+
+    func offDone(_ why: String) {
+        applied = false
+        note("power off (\(why))")
+        sleepDue = (monotonicNow() + cfg.sleepDelay, why)
+    }
+
+    // Delayed, so a quick reconnect cancels it.
+    func lidSleep() {
+        guard let due = sleepDue, monotonicNow() >= due.at else { return }
+        sleepDue = nil
+        let lid = power.lid(), rb = power.read()
+        guard shouldSleep(held: core.wantOn || applied != false, readback: rb, lid: lid) else {
+            if lid?.closed == true {
+                note("lid closed, no sleep request: causesSleep=\(lid!.causesSleep) held=\(core.wantOn) readback=\(rb.map { $0 ? "1" : "0" } ?? "unknown")")
+            }
+            return
+        }
+        note("lid closed: requesting sleep (power off: \(due.why))")
+        let rc = runCommand(cfg.pmset, ["sleepnow"], timeout: COMMAND_TIMEOUT_S)
+        if rc != 0 { loud("pmset sleepnow failed (exit \(rc.map(String.init) ?? "none"))") }
     }
 
     var lastPhase: Phase = .normal
@@ -669,6 +724,8 @@ func parseConfig(_ args: [String]) -> Config? {
     cfg.check = ms("LIDAWAKE_TEST_CHECK_MS", cfg.check)
     cfg.pingTimeout = ms("LIDAWAKE_TEST_PING_TIMEOUT_MS", cfg.pingTimeout)
     cfg.grace = ms("LIDAWAKE_TEST_GRACE_MS", cfg.grace)
+    cfg.sleepDelay = ms("LIDAWAKE_TEST_SLEEP_DELAY_MS", cfg.sleepDelay)
+    cfg.testLidFile = env["LIDAWAKE_TEST_LID"]
     #else
     if !uidSet { return nil }
     #endif

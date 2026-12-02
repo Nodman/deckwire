@@ -32,6 +32,7 @@ A small root helper. While a Deck stream holds it, the MacBook stays awake with 
 | `pmset` hangs | Killed after 5 s, counted as a failure | 5 s |
 | Ctrl-Z on a foreground run | Ignored (SIGTSTP, SIGTTIN, SIGTTOU) | — |
 | Uninstall | `uninstall.sh` sets 0 first | At uninstall |
+| Any `power off` above (not shutdown) while the lid is closed | `pmset sleepnow` | 5 s after off |
 
 - The floor also applies on AC. A weak USB-C charger reports AC while the battery drains. Cost: on
   AC at 5% or less, a hold is refused until the battery reaches 6%.
@@ -39,6 +40,20 @@ A small root helper. While a Deck stream holds it, the MacBook stays awake with 
 
 After a safety stop the daemon does not turn on again until every hold that was live at the stop
 has closed and a new `hold` arrives. No flapping.
+
+Lid sleep:
+
+- macOS does not re-check a closed lid when `disablesleep` goes back to 0 (seen on the device,
+  2 December 2026). Without help the Mac stays awake with the lid closed after the stream.
+- So 5 s after every `power off` (last hold gone, ping timeout, battery or thermal stop, error,
+  daemon start) the daemon reads `AppleClamshellState` and `AppleClamshellCausesSleep`.
+- It runs `pmset sleepnow` (5 s timeout) only if: no hold is active again, `SleepDisabled` reads
+  back 0, the lid is closed, and CausesSleep is Yes. CausesSleep No means an external display
+  (clamshell mode): no sleep.
+- The 5 s delay lets the Deck reconnect after a quick session restart without the Mac sleeping.
+- Log: `lid closed: requesting sleep (power off: <why>)`.
+- Not on SIGTERM: a shutdown or `bootout` does not request sleep.
+- A lid closed after the off needs nothing: with `disablesleep` 0 macOS sleeps on lid close.
 
 ## Install
 
@@ -151,9 +166,13 @@ Example:
   `pmset` failure, a readback mismatch, and `pmset` hanging after setting 1 → `off error` and 0
   (after the 5 s timeout); off failure → retried; off with unreadable read-back → accepted once;
   outside changes corrected; bad and long lines; a line split across writes; a client that does
-  not read is dropped; an accept flood does not stop the checks; connection limit; socket mode 0600.
+  not read is dropped; an accept flood does not stop the checks; connection limit; socket mode 0600;
+  lid sleep: closed lid → `sleepnow` only after 0, lid open → none, external display → none, new
+  hold within the delay → none, after a stop → yes, no read-back 0 → none, `sleepnow` failure
+  logged.
 - Unit tests also pin the defaults (10 s check, 20 s grace, 30 s ping timeout, 5 s `pmset` timeout,
-  5% floor), check that the release parser refuses `--socket`, and check that `pmset` runs with
+  5 s lid-sleep delay, 5% floor), cover the lid-sleep decision, read the real lid state (must
+  match `ioreg`), check that the release parser refuses `--socket`, and check that `pmset` runs with
   default signal actions.
 - Release build: has no test hooks, and refuses to run without root.
 
@@ -200,13 +219,19 @@ Terminal A holds, terminal B checks. Run the steps in order.
    - Ctrl-C in C → 0. Then
      `sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.deckwire.lidawake.plist`.
 10. Lid. Hold in A, on battery, close the lid for 2 minutes, open: A printed all the time
-    (`pmset -g log | grep -iE 'sleep|wake'` shows no sleep). Then end A with the lid closed: the Mac
-    sleeps.
-11. Peer-uid check. File mode 0600 already blocks other users, so open the file first:
+    (`pmset -g log | grep -iE 'sleep|wake'` shows no sleep).
+11. Lid sleep, with no third-party power tool running (quit AlDente and the like):
+    - Stream from the Deck on battery, close the lid, end the stream on the Deck.
+    - The Mac sleeps within about 40 s. Check after wake:
+      `pmset -g log | grep -E ' Sleep |Clamshell'` and the daemon log line
+      `lid closed: requesting sleep`.
+    - With an external display and the lid closed: the Mac stays awake, the log says
+      `causesSleep=false`.
+12. Peer-uid check. File mode 0600 already blocks other users, so open the file first:
     - `sudo chmod 666 /var/run/deckwire/lidawake.sock`
     - `echo ping | sudo -u nobody nc -U /var/run/deckwire/lidawake.sock` → `refused not-allowed`
     - `sudo chmod 600 /var/run/deckwire/lidawake.sock`
-12. Uninstall: `sudo ./uninstall.sh` → 0, files gone.
+13. Uninstall: `sudo ./uninstall.sh` → 0, files gone.
 
 ## Not verified
 
@@ -225,10 +250,12 @@ Everything that needs root. Checked only by tests with the fake `pmset`:
   that is why the daemon stops first.
 - Lid-closed play with `disablesleep 1` set by hand worked on 2 December 2026 (one short run). Not yet
   through this daemon.
+- `pmset sleepnow` from the root daemon while other apps hold idle-sleep assertions. Expected to
+  sleep (it is a forced request, not idle sleep), not yet seen.
 
 ## Residual risks
 
-Paths where `disablesleep` could stay 1, and why they are accepted:
+Paths where `disablesleep` could stay 1, or the Mac could stay awake with the lid closed, and why they are accepted:
 
 - A local process of your own uid holds and pings forever (a stuck host that still pings, a
   forgotten `nc` loop). The daemon cannot tell it from a live stream. Battery and thermal stops still
@@ -238,5 +265,9 @@ Paths where `disablesleep` could stay 1, and why they are accepted:
   Use `uninstall.sh`.
 - `pmset` keeps failing. The daemon retries every second and logs faults; nothing else can set 0.
 - A hang inside a system call the daemon does not time out (IOKit reads). No watchdog.
+- After the off the Mac stays awake with the lid closed if `pmset sleepnow` fails or is ignored.
+  It is logged as a fault; there is no retry. A periodic lid check was left out: it would also
+  cut short Power Nap dark wakes, where the lid is closed and the Mac is awake on purpose.
+- The lid sleep is skipped when the lid state or `SleepDisabled` cannot be read.
 - A `pmset` child stuck in the kernel that survives SIGKILL. The daemon waits 1 s, logs it, leaves
   it, and goes on; the next attempt spawns a new child.

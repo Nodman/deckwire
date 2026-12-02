@@ -6,24 +6,31 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FAKE = os.path.join(HERE, "fake-pmset.sh")
 BIN = sys.argv[1]
 TIMING = {"LIDAWAKE_TEST_TICK_MS": "20", "LIDAWAKE_TEST_CHECK_MS": "100",
-          "LIDAWAKE_TEST_PING_TIMEOUT_MS": "1500", "LIDAWAKE_TEST_GRACE_MS": "500"}
+          "LIDAWAKE_TEST_PING_TIMEOUT_MS": "1500", "LIDAWAKE_TEST_GRACE_MS": "500",
+          "LIDAWAKE_TEST_SLEEP_DELAY_MS": "300"}
 failures = []
 
 
 class Daemon:
-    def __init__(self, sensors="ac 80 0", args=(), state="0"):
+    def __init__(self, sensors="ac 80 0", args=(), state="0", lid="0 1"):
         # Short path: sun_path is 104 bytes.
         self.dir = tempfile.mkdtemp(prefix="lw.", dir="/tmp")
         self.sock = os.path.join(self.dir, "run", "s.sock")
         self.write("sensors", sensors)
         self.write("state", state)
-        env = dict(os.environ, LIDAWAKE_TEST_PMSET=FAKE, LIDAWAKE_FAKE_DIR=self.dir,
-                   LIDAWAKE_TEST_STATE_FILE=self.path("state"), LIDAWAKE_TEST_SENSORS=self.path("sensors"), **TIMING)
+        self.write("lid", lid)
         self.err = open(self.path("stderr"), "w")
-        self.p = subprocess.Popen([BIN, "--socket", self.sock, *args], env=env, stderr=self.err)
+        self.p = subprocess.Popen([BIN, "--socket", self.sock, *args], env=self.env(), stderr=self.err)
         until(lambda: os.path.exists(self.sock), 3, "socket appears")
 
     def path(self, name): return os.path.join(self.dir, name)
+
+    def env(self):
+        return dict(os.environ, LIDAWAKE_TEST_PMSET=FAKE, LIDAWAKE_FAKE_DIR=self.dir,
+                    LIDAWAKE_TEST_STATE_FILE=self.path("state"), LIDAWAKE_TEST_SENSORS=self.path("sensors"),
+                    LIDAWAKE_TEST_LID=self.path("lid"), **TIMING)
+
+    def sleeps(self): return self.calls().count("sleepnow")
 
     def write(self, name, text):
         with open(self.path(name), "w") as f: f.write(text)
@@ -317,10 +324,8 @@ def kill9_then_restart_resets():
         eq(c.read(), "", "client sees EOF")
         eq(d.state(), "1", "nothing ran after SIGKILL (launchd restarts the daemon)")
         d.err.close()
-        env = dict(os.environ, LIDAWAKE_TEST_PMSET=FAKE, LIDAWAKE_FAKE_DIR=d.dir,
-                   LIDAWAKE_TEST_STATE_FILE=d.path("state"), LIDAWAKE_TEST_SENSORS=d.path("sensors"), **TIMING)
         d.err = open(d.path("stderr"), "a")
-        d.p = subprocess.Popen([BIN, "--socket", d.sock], env=env, stderr=d.err)
+        d.p = subprocess.Popen([BIN, "--socket", d.sock], env=d.env(), stderr=d.err)
         until(lambda: d.state() == "0", 3, "restart sets 0")
         until(lambda: d.client().cmd("ping") == "off idle", 3, "restarted daemon answers")
     finally: d.stop()
@@ -511,6 +516,110 @@ def accept_flood_keeps_checks_running():
         stop.set()
         for t in ts: t.join()
         eq(d.state(), "0", "state")
+    finally: d.stop()
+
+
+@test
+def lid_closed_release_sleeps():
+    d = Daemon(lid="1 1")
+    try:
+        until(lambda: d.sleeps() == 1, 2, "sleep at start with lid closed")
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        time.sleep(0.5)
+        eq(d.sleeps(), 1, "no sleep while held")
+        t = time.time()
+        c.close()
+        until(lambda: d.sleeps() == 2, 2, "sleep after release")
+        took = time.time() - t
+        eq(0.25 < took < 1.0, True, f"after the 300 ms delay ({took:.2f} s)")
+        eq(d.calls()[-2:], ["-a disablesleep 0", "sleepnow"], "only after setting 0")
+        eq("lid closed: requesting sleep (power off: no hold)" in d.log(), True, "logged with reason")
+    finally: d.stop()
+
+
+@test
+def lid_open_no_sleep():
+    d = Daemon(lid="0 1")
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        c.close()
+        until(lambda: d.state() == "0", 1, "off")
+        time.sleep(0.6)
+        eq(d.sleeps(), 0, "no sleep with the lid open")
+    finally: d.stop()
+
+
+@test
+def lid_closed_external_display_no_sleep():
+    d = Daemon(lid="1 0")
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        c.close()
+        time.sleep(0.8)
+        eq(d.sleeps(), 0, "clamshell mode: no sleep")
+        eq("causesSleep=false" in d.log(), True, "logged")
+    finally: d.stop()
+
+
+@test
+def new_hold_in_delay_cancels_sleep():
+    d = Daemon(lid="1 1")
+    try:
+        until(lambda: d.sleeps() == 1, 2, "start sleep")
+        a = d.client()
+        eq(a.cmd("hold"), "on", "hold")
+        a.close()
+        until(lambda: d.state() == "0", 1, "off")
+        b = d.client()
+        eq(b.cmd("hold"), "on", "reconnect within the delay")
+        time.sleep(0.6)
+        eq(d.sleeps(), 1, "no sleep while held again")
+        eq(b.cmd("ping"), "on", "hold still works")
+    finally: d.stop()
+
+
+@test
+def stop_with_lid_closed_sleeps():
+    d = Daemon(lid="1 1")
+    try:
+        until(lambda: d.sleeps() == 1, 2, "start sleep")
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        d.write("sensors", "ac 80 3")
+        eq(c.read(), "off thermal critical", "stop")
+        until(lambda: d.sleeps() == 2, 2, "sleep after the stop")
+        eq("power off: thermal critical" in d.log(), True, "reason logged")
+    finally: d.stop()
+
+
+@test
+def no_sleep_without_readback_0():
+    d = Daemon(lid="1 1")
+    try:
+        until(lambda: d.sleeps() == 1, 2, "start sleep")
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        d.write("garble0", "")
+        c.close()
+        until(lambda: "cannot read SleepDisabled back" in d.log(), 5, "off without read-back")
+        time.sleep(0.6)
+        eq(d.sleeps(), 1, "no sleep request when 0 is not read back")
+    finally: d.stop()
+
+
+@test
+def sleepnow_failure_logged():
+    d = Daemon(lid="1 1")
+    try:
+        d.write("failsleep", "")
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        c.close()
+        until(lambda: "pmset sleepnow failed" in d.log(), 2, "logged loudly")
+        eq(d.client().cmd("hold"), "on", "daemon goes on")
     finally: d.stop()
 
 
