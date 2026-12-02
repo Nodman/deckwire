@@ -567,3 +567,76 @@ def restore(state_file: str | None = None, owner_file: str | None = None,
     finally:
         os.close(fd)
     return True
+
+
+def link_status(gadget: gadget_mod.Gadget | None = None, sysfs: str = gadget_mod.SYSFS,
+                state_file: str | None = None, owner_file: str | None = None) -> dict:
+    """What sysfs says now, plus what the running owner last wrote (the DHCP lease, the
+    firewall, the enumeration watch). Any process can call it (`status`, the Decky panel)."""
+    g = gadget or gadget_mod.Gadget(sysfs=sysfs)
+    exists = g.exists()
+    udc = g.bound_udc() if exists else ""
+    state = read_state(state_file) or {}
+    owner = live_owner(owner_file)
+    alive = bool(owner) and state.get("pid") == owner["pid"]
+    net = state.get("net") if alive else None
+    if net and net.get("ifname"):
+        carrier = _read(os.path.join(sysfs, "class/net", net["ifname"], "carrier"))
+        net = {**net, "up": carrier == "1"}
+    udc_state = gadget_mod.udc_attr(udc, "state", sysfs)
+    speed = gadget_mod.udc_attr(udc, "current_speed", sysfs)
+    max_speed = _read(os.path.join(g.root, "max_speed")) if exists else None
+    any_udc = gadget_mod.udc_name(sysfs)
+    udc_max_speed = gadget_mod.udc_attr(any_udc, "maximum_speed", sysfs)
+    speed_warning = (gadget_mod.slow_link_warning(speed, max_speed, udc_max_speed)
+                     if udc_state == "configured" else None)
+    enum = (state.get("enumeration") or {}) if alive else {}
+    return {"gadget": exists, "functions": g.linked_functions() if exists else [],
+            "udc": udc or None, "udc_state": udc_state, "speed": speed, "max_speed": max_speed,
+            "udc_max_speed": udc_max_speed, "speed_warning": speed_warning,
+            "ncm_ifname": g.ncm_ifname() if exists else None,
+            "net": net, "owner_pid": owner["pid"] if owner else None,
+            "owner": owner.get("who") if owner else None,
+            "usb_mode": any_udc is not None,
+            "warnings": [w for w in (enum.get("hint"), enum.get("warning"), speed_warning,
+                                     net and net.get("warning")) if w]}
+
+
+def _read(path: str) -> str | None:
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+DECK_AS_CONTROLLER_GADGET = "deck_as_controller"
+
+
+def foreign_controller(proc: str = "/proc", configfs: str = gadget_mod.CONFIGFS) -> str | None:
+    """Deck as Controller (the plugin deckwire forks) in use, in words, else None. Its daemon
+    is also `python3 -m sdcd` (same package name), so it is told apart by the folder it runs
+    from. deckwire never runs `-m sdcd` as a daemon any more."""
+    if os.path.isdir(os.path.join(configfs, "usb_gadget", DECK_AS_CONTROLLER_GADGET)):
+        return "Deck as Controller (its USB gadget exists)"
+    try:
+        pids = [p for p in os.listdir(proc) if p.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
+                argv = f.read().split(b"\0")
+        except OSError:
+            continue
+        if not any(a == b"-m" and b == b"sdcd" for a, b in zip(argv, argv[1:])):
+            continue
+        try:
+            with open(os.path.join(proc, pid, "environ"), "rb") as f:
+                env = f.read()
+        except OSError:
+            env = b""
+        if b"/deckwire/" in env and b"deck-as-controller" not in env:
+            continue  # an old deckwire plugin's own daemon
+        return f"Deck as Controller (pid {pid})"
+    return None

@@ -1,15 +1,10 @@
 import {
     ButtonItem,
     ConfirmModal,
-    DialogButton,
     DropdownItem,
     Field,
-    Focusable,
-    Navigation,
     PanelSection,
     PanelSectionRow,
-    SliderField,
-    TextField,
     ToggleField,
     showModal,
     staticClasses,
@@ -19,255 +14,353 @@ import {
     callable,
     definePlugin,
     removeEventListener,
-    routerHook,
     toaster,
 } from "@decky/api";
 import { useEffect, useState } from "react";
-import { FaGamepad } from "react-icons/fa";
-import { ScreenBlanker, disposeBlanker } from "./blanker";
-import { keepAwake } from "./keepawake";
+import { FaPlug } from "react-icons/fa";
 
-type Host = { address: string; name: string; profile: string };
-type ProfileInfo = { id: string; label: string; usb: boolean; qam: boolean };
-// USB mode = the BIOS option "USB Dual Role Device". active: on right now.
-// configured: what the next boot uses, or null if it can't be switched from here.
-type UsbStatus = {
-    bios: string;
-    active: boolean;
-    configured: boolean | null;
-    error?: string;
+// Everything shown is read by the backend from the unit and /run/deckwire
+// (py_modules/sdcd/service.py), never from what the panel last asked for.
+
+type Mode = "network" | "shared" | "custom";
+type Args = { mode: Mode; keep_back: boolean; mask: string; args: string };
+type Unit = {
+    installed: boolean;
+    active: string;
+    sub: string;
+    on: boolean;
+    enabled: boolean;
+    pid: number | null;
+    result: string;
 };
-
-// The cable's USB gadget and network (wired mode), from the daemon. See py_modules/sdcd/wired.py.
-type WiredStatus = {
-    gadget: {
-        functions: string[];
-        speed: string;
-        identity: string;
-        vendor_id: string;
-        product_id: string;
-    };
-    udc: string | null;
+type Link = {
     udc_state: string | null;
     speed: string | null;
-    udc_max_speed: string | null;
-    // set when the link is USB 2 or slower although USB 3 was asked for (a USB 2 only cable)
-    speed_warning?: string | null;
+    ncm_ifname: string | null;
     net: {
         ifname: string | null;
         up: boolean;
         deck_ip: string;
         mac_ip: string;
         leased: boolean;
-        client_mac: string | null;
-        firewall?: { firewalld: string | null; zone: string | null; opened: boolean; error: string | null };
-        warning?: string | null;
+        firewall?: {
+            firewalld: string | null;
+            zone: string | null;
+            opened: boolean;
+            error: string | null;
+        };
     } | null;
-    // every problem above in one list, for display
-    warnings?: string[];
+    warnings: string[];
 };
-
-type PadMode = "touchpad" | "mouse";
-
+// USB mode = the BIOS option "USB Dual Role Device". active: on right now.
+// configured: what the next boot uses, or null if it can't be switched from here.
+type UsbStatus = { bios: string; active: boolean; configured: boolean | null };
 type State = {
-    running: boolean;
-    state:
-        | "off"
-        | "starting"
-        | "reconnecting"
-        | "idle"
-        | "pairing"
-        | "waiting"
-        | "connected";
-    host: string;
-    target: string | null;
-    hosts: Host[];
-    screen_off: boolean;
-    options: {
-        screen_off: boolean;
-        pad_haptics: boolean;
-        qam_to_host: boolean;
-        keep_awake: boolean;
-        switch_deck_layout: boolean;
-        profile: string;
-        connection: "bluetooth" | "usb";
-        controller_grab: "connect" | "manual";
-        controller_access: "grab" | "shared";
-        usb_functions: string;
-        usb_speed: string;
-        usb_identity: "sony" | "neutral";
-        usb_net: boolean;
-        pad_mode: PadMode;
-        toggle_chord: string;
-        pointer_speed: number;
-        pointer_accel: number;
-        scroll_speed: number;
-        scroll_invert: boolean;
-        mouse_back_buttons: boolean;
-    };
-    profiles: ProfileInfo[];
-    usb: UsbStatus | null;
-    wired: WiredStatus | null;
-    mouse_available: boolean;
-    // wired: whether the daemon takes the Deck's controller when a computer is attached
-    controller_wanted?: boolean;
+    state: "off" | "starting" | "retrying" | "on" | "failed";
+    unit: Unit;
     error: string | null;
+    config: Args & { boot: boolean; exists: boolean };
+    running: Args | null;
+    link: Link | null;
+    code: { plugin: string | null; copy: string | null; update_waiting: boolean };
+    outside: { kind: "owner" | "old_unit"; pid: number | null; who: string }[];
+    conflicts: string[];
+    leftovers: string[];
+    usb_mode: boolean;
+    usb: UsbStatus;
+    traffic: { cable_mbps: number | null; wifi_mbps: number | null } | null;
+    deck_as_controller_installed: boolean;
+    action_error: string | null;
 };
+type Run = (fn: () => Promise<State>) => () => void;
 
 const getState = callable<[], State>("get_state");
-const setEnabled = callable<[enabled: boolean], State>("set_enabled");
-const pair = callable<[], void>("pair");
-const connect = callable<[address: string], void>("connect");
-const forget = callable<[address: string], State>("forget");
-const toggleScreen = callable<[], void>("toggle_screen");
-const setOption = callable<
-    [key: string, value: boolean | number | string],
-    State
->("set_option");
+const setPower = callable<[on: boolean], State>("set_power");
+const setBoot = callable<[on: boolean], State>("set_boot");
+const setMode = callable<[mode: string, keepBack: boolean], State>("set_mode");
+const restart = callable<[], State>("restart");
+const stopOutside = callable<[], State>("stop_outside");
 const setUsbMode = callable<[enabled: boolean], State>("set_usb_mode");
 const getVersion = callable<[], string>("get_version");
-const typeText = callable<[text: string], void>("type_text");
-const setController = callable<[on: boolean], void>("set_controller");
 
-// deckwire has no releases of its own, so upstream's "Check for updates" (which asks
-// jmedina21's GitHub releases) is left out.
-function AboutSection() {
-    const [version, setVersion] = useState("");
-    useEffect(() => {
-        getVersion().then(setVersion);
-    }, []);
+const POLL_MS = 1000;
+const MAC_IP = "10.77.90.2";
+const MODES = [
+    { data: "network", label: "Network only (controller over the stream)" },
+    { data: "shared", label: "USB controller shared with Steam" },
+];
+const SPEED_NAMES: Record<string, string> = {
+    "low-speed": "USB 1 (1.5 Mbit/s)",
+    "full-speed": "USB 1 (12 Mbit/s)",
+    "high-speed": "USB 2 (480 Mbit/s)",
+    "super-speed": "USB 3 (5 Gbit/s)",
+    "super-speed-plus": "USB 3 (10 Gbit/s)",
+};
+const RESTART_NOTE =
+    "The cable restarts: a running stream stops for a moment, and the Mac may ask " +
+    "“Allow accessory to connect?” again.";
+
+function modeName(a: Args | null): string {
+    if (!a) return "unknown";
+    if (a.mode === "custom") return `Custom: ${a.args}`;
+    const name = MODES.find((m) => m.data === a.mode)?.label ?? a.mode;
+    return a.keep_back ? `${name}, back buttons kept for Steam` : name;
+}
+
+/** The headline under the main switch. */
+function headline(s: State): string {
+    switch (s.state) {
+        case "off":
+            return s.leftovers.length ? "Off, but something is left (see below)" : "Off";
+        case "failed":
+            return "Off: the last run failed";
+        case "starting":
+            return "Starting…";
+        case "retrying":
+            return "Can't start; retrying every 10 s";
+        case "on": {
+            const st = s.link?.udc_state;
+            if (st === "configured")
+                return `Connected, ${SPEED_NAMES[s.link?.speed ?? ""] ?? "unknown speed"}`;
+            if (!st || st === "not attached") return "On: plug in the cable";
+            return "On: waiting for the Mac";
+        }
+    }
+}
+
+function cableText(l: Link): string {
+    const st = l.udc_state;
+    if (st === "configured") return "Plugged in, set up by the Mac";
+    if (!st || st === "not attached") return "Not plugged in";
+    return `Plugged in, waiting for the Mac (${st})`;
+}
+
+function firewallText(l: Link): string {
+    const fw = l.net?.firewall;
+    if (!fw || !fw.firewalld) return "Unknown";
+    if (fw.error) return `Not opened: ${fw.error}`;
+    if (fw.firewalld !== "running") return `No firewall running (${fw.firewalld})`;
+    if (fw.opened) return "Opened for the cable (trusted zone)";
+    if (fw.zone === "trusted") return "The cable was already trusted";
+    return `Not opened (zone ${fw.zone ?? "none"})`;
+}
+
+/** The cable is up but the traffic comes over Wi-Fi (STATUS item 15). */
+function pathHint(s: State): string | null {
+    const t = s.traffic;
+    if (!t || s.link?.udc_state !== "configured") return null;
+    if ((t.wifi_mbps ?? 0) > 20 && (t.cable_mbps ?? 0) < 2)
+        return (
+            `Wi-Fi receives ${t.wifi_mbps} Mbit/s and the cable almost nothing. If a stream runs, ` +
+            `it uses Wi-Fi: connect Punktfunk to ${MAC_IP}.`
+        );
+    return null;
+}
+
+function Row({ label, text }: { label?: string; text: string }) {
     return (
-        <PanelSection title="About">
+        <PanelSectionRow>
+            <Field label={label} description={text} />
+        </PanelSectionRow>
+    );
+}
+
+function confirm(title: string, text: string, ok: string, onOK: () => void) {
+    showModal(
+        <ConfirmModal
+            strTitle={title}
+            strDescription={text}
+            strOKButtonText={ok}
+            onOK={onOK}
+        />,
+    );
+}
+
+function useBackendState(): [State | null, (s: State) => void] {
+    const [state, setState] = useState<State | null>(null);
+    useEffect(() => {
+        let alive = true;
+        const read = () =>
+            getState().then((s) => {
+                if (alive) setState(s);
+            });
+        read();
+        const timer = setInterval(read, POLL_MS); // only while the panel is open
+        return () => {
+            alive = false;
+            clearInterval(timer);
+        };
+    }, []);
+    return [state, setState];
+}
+
+function Problems({ s, run }: { s: State; run: Run }) {
+    const hint = pathHint(s);
+    return (
+        <>
+            {s.action_error && <Row label="⚠ Last action" text={s.action_error} />}
+            {(s.state === "retrying" || s.state === "failed") && s.error && (
+                <Row label="⚠ Why" text={s.error} />
+            )}
+            {(s.link?.warnings ?? []).map((w) => (
+                <Row key={w} label="⚠ Check" text={w} />
+            ))}
+            {hint && <Row label="⚠ Stream path" text={hint} />}
+            {s.conflicts.map((c) => (
+                <Row key={c} label="⚠ USB port" text={c} />
+            ))}
+            {s.outside.length > 0 && (
+                <>
+                    <Row
+                        label="⚠ Started outside the plugin"
+                        text={s.outside
+                            .map((o) => `${o.who}${o.pid ? ` (pid ${o.pid})` : ""}`)
+                            .join(", ")}
+                    />
+                    <PanelSectionRow>
+                        <ButtonItem
+                            layout="below"
+                            onClick={() =>
+                                confirm(
+                                    "Stop the other cable?",
+                                    "It was started outside this plugin (a console or the old manual service). " +
+                                        "Stopping it drops the link to the Mac.",
+                                    "Stop it",
+                                    run(stopOutside),
+                                )
+                            }
+                        >
+                            Stop it
+                        </ButtonItem>
+                    </PanelSectionRow>
+                </>
+            )}
+            {s.leftovers.length > 0 && (
+                <>
+                    {s.leftovers.map((l) => (
+                        <Row key={l} label="⚠ Left over" text={l} />
+                    ))}
+                    <PanelSectionRow>
+                        <ButtonItem layout="below" onClick={run(() => setPower(false))}>
+                            Clean up
+                        </ButtonItem>
+                    </PanelSectionRow>
+                </>
+            )}
+        </>
+    );
+}
+
+function StatusRows({ s }: { s: State }) {
+    const l = s.link;
+    if (!s.unit.on || !l) return null;
+    const t = s.traffic;
+    return (
+        <PanelSection title="Status">
+            <Row label="Cable" text={cableText(l)} />
+            {l.udc_state === "configured" && (
+                <Row label="USB speed" text={SPEED_NAMES[l.speed ?? ""] ?? l.speed ?? "unknown"} />
+            )}
+            {l.net && (
+                <>
+                    <Row
+                        label="Mac address"
+                        text={l.net.leased ? `${l.net.mac_ip} given to the Mac` : "Not given out yet"}
+                    />
+                    <Row label="Firewall" text={firewallText(l)} />
+                </>
+            )}
+            <Row label="Controller" text={modeName(s.running)} />
+            {t && (t.cable_mbps !== null || t.wifi_mbps !== null) && (
+                <Row
+                    label="Received"
+                    text={`Cable ${t.cable_mbps ?? "–"} Mbit/s, Wi-Fi ${t.wifi_mbps ?? "–"} Mbit/s`}
+                />
+            )}
+        </PanelSection>
+    );
+}
+
+function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
+    const c = s.config;
+    const change = (mode: string, keepBack: boolean) => {
+        const go = run(() => setMode(mode, keepBack));
+        if (s.unit.on) confirm("Change the controller mode?", RESTART_NOTE, "Change and restart", go);
+        else go();
+    };
+    const boot = s.unit.enabled
+        ? "Now: the cable starts at boot."
+        : s.unit.on
+          ? "Now: the cable stays off after a restart."
+          : "Now: nothing starts at boot, because the switch is off.";
+    return (
+        <PanelSection title="Settings">
             <PanelSectionRow>
-                <Field
-                    label="Version"
-                    description={`${version || "unknown"} — a fork of Deck as Controller 0.6.8 by jmedina21 (MIT)`}
+                <DropdownItem
+                    label="Controller"
+                    layout="below"
+                    disabled={busy}
+                    rgOptions={
+                        c.mode === "custom"
+                            ? [...MODES, { data: "custom", label: `Custom: ${c.args}` }]
+                            : MODES
+                    }
+                    selectedOption={c.mode}
+                    onChange={(o) => {
+                        if (o.data !== "custom") change(o.data as string, false);
+                    }}
+                />
+            </PanelSectionRow>
+            {c.mode === "shared" && (
+                <PanelSectionRow>
+                    <ToggleField
+                        label="Keep the back buttons for Steam"
+                        description="L4, R4, L5 and R5 stay with Steam (for Steam Input shortcuts) and don't reach the Mac."
+                        checked={c.keep_back}
+                        disabled={busy}
+                        onChange={(v) => change("shared", v)}
+                    />
+                </PanelSectionRow>
+            )}
+            {s.unit.on && s.running && s.running.args !== c.args && (
+                <Row text={`Running with “${s.running.args}”; the next start uses “${c.args}”.`} />
+            )}
+            <PanelSectionRow>
+                <ToggleField
+                    label="Start with the Deck"
+                    description={`Starts with the Deck only while the switch above is on. ${boot}`}
+                    checked={c.boot}
+                    disabled={busy}
+                    onChange={(v) => run(() => setBoot(v))()}
                 />
             </PanelSectionRow>
         </PanelSection>
     );
 }
 
-/** The type's name without its "(back buttons)" note, for use in sentences. */
-function profileName(s: State, id: string): string {
-    const label = s.profiles.find((p) => p.id === id)?.label ?? id;
-    return label.split(" (")[0];
-}
-
-/** A short headline, plus at most one line on what to do next. */
-function status(s: State): { title: string; hint?: string } {
-    const target = s.hosts.find((h) => h.address === s.target);
-    switch (s.state) {
-        case "off":
-            return { title: "Off" };
-        case "starting":
-            return { title: "Starting…" };
-        case "pairing":
-            if (s.options.profile === "switch_pro") {
-                return {
-                    title: "Ready to pair",
-                    hint: "On a Switch, open Controllers → Change Grip/Order. On other devices, open Bluetooth settings and pick “Pro Controller”.",
-                };
-            }
-            return {
-                title: "Ready to pair",
-                hint: `On your device, open Bluetooth settings and pick the Deck. It shows up as a ${profileName(s, s.options.profile)} controller.`,
-            };
-        case "reconnecting":
-            return {
-                title: `Connecting to ${target?.name ?? "your device"}…`,
-                hint: "Make sure its Bluetooth is on.",
-            };
-        case "idle":
-            return target
-                ? { title: `Disconnected from ${target.name}` }
-                : {
-                      title: "No device paired yet",
-                      hint: "Pair one below as this controller type.",
-                  };
-        case "waiting":
-            if (s.wired?.udc_state === "configured") {
-                return {
-                    title: "Cable connected",
-                    hint: s.controller_wanted
-                        ? undefined
-                        : "Steam has the Deck's controls. Turn on “Use as controller” to hand them to the computer.",
-                };
-            }
-            return {
-                title: "Waiting for the cable",
-                hint: "Connect the Deck to your computer with a USB-C cable.",
-            };
-        case "connected":
-            return { title: `Connected to ${s.host}` };
-    }
-}
-
-/** Separate lines of description text, for steps and tips. */
-function Lines({ lines }: { lines: string[] }) {
-    return (
-        <>
-            {lines.map((line) => (
-                <div key={line} style={{ marginTop: "4px" }}>
-                    {line}
-                </div>
-            ))}
-        </>
-    );
-}
-
-function UsbModeRows({
-    s,
-    setState,
-}: {
-    s: State;
-    setState: (s: State) => void;
-}) {
+function UsbModeRows({ s }: { s: State }) {
     const u = s.usb;
-    if (!u) {
-        return (
-            <PanelSectionRow>
-                <Field description="Checking USB mode…" />
-            </PanelSectionRow>
-        );
-    }
     const switchable = u.configured !== null;
-    const confirmSwitch = (enable: boolean) =>
-        showModal(
-            <ConfirmModal
-                strTitle={enable ? "Turn on USB mode?" : "Turn off USB mode?"}
-                strDescription={
-                    enable
-                        ? "The Deck restarts to turn it on. While USB mode is on, USB drives, hubs and docks " +
-                          "may not work, the Deck can't boot from USB, and it charges slowly from a computer. " +
-                          "You can turn it off here at any time."
-                        : "The Deck restarts and its USB-C port works normally again."
-                }
-                strOKButtonText={
-                    enable ? "Turn on and restart" : "Turn off and restart"
-                }
-                onOK={async () => {
-                    const next = await setUsbMode(enable);
-                    setState(next);
-                    if (next.usb?.configured === enable)
-                        SteamClient.System.RestartPC();
-                }}
-            />,
+    const switchTo = (enable: boolean) =>
+        confirm(
+            enable ? "Turn on USB mode?" : "Turn off USB mode?",
+            enable
+                ? "The Deck restarts to turn it on. While USB mode is on, USB drives, hubs and docks " +
+                      "may not work, the Deck can't boot from USB, and it charges slowly from a computer. " +
+                      "You can turn it off here at any time."
+                : "The Deck restarts and its USB-C port works normally again.",
+            enable ? "Turn on and restart" : "Turn off and restart",
+            async () => {
+                const next = await setUsbMode(enable);
+                if (next.usb.configured === enable) SteamClient.System.RestartPC();
+            },
         );
-
     if (switchable && u.configured !== u.active) {
         return (
             <>
+                <Row text={`USB mode turns ${u.configured ? "on" : "off"} after a restart.`} />
                 <PanelSectionRow>
-                    <Field
-                        description={`USB mode turns ${u.configured ? "on" : "off"} after a restart.`}
-                    />
-                </PanelSectionRow>
-                <PanelSectionRow>
-                    <ButtonItem
-                        layout="below"
-                        onClick={() => SteamClient.System.RestartPC()}
-                    >
+                    <ButtonItem layout="below" onClick={() => SteamClient.System.RestartPC()}>
                         Restart now
                     </ButtonItem>
                 </PanelSectionRow>
@@ -277,15 +370,10 @@ function UsbModeRows({
     if (u.active) {
         return (
             <>
-                <PanelSectionRow>
-                    <Field description="USB mode is on." />
-                </PanelSectionRow>
-                {switchable && (
+                <Row label="USB mode" text="On" />
+                {switchable && !s.unit.on && (
                     <PanelSectionRow>
-                        <ButtonItem
-                            layout="below"
-                            onClick={() => confirmSwitch(false)}
-                        >
+                        <ButtonItem layout="below" onClick={() => switchTo(false)}>
                             Turn off USB mode
                         </ButtonItem>
                     </PanelSectionRow>
@@ -296,14 +384,12 @@ function UsbModeRows({
     if (switchable) {
         return (
             <>
+                <Row
+                    label="USB mode is off"
+                    text="The cable needs USB mode: it lets the USB-C port act as a device. Turning it on restarts the Deck."
+                />
                 <PanelSectionRow>
-                    <Field description="A cable needs USB mode, which lets the USB-C port act as a controller. Turning it on restarts the Deck." />
-                </PanelSectionRow>
-                <PanelSectionRow>
-                    <ButtonItem
-                        layout="below"
-                        onClick={() => confirmSwitch(true)}
-                    >
+                    <ButtonItem layout="below" onClick={() => switchTo(true)}>
                         Turn on USB mode
                     </ButtonItem>
                 </PanelSectionRow>
@@ -311,388 +397,65 @@ function UsbModeRows({
         );
     }
     return (
-        <PanelSectionRow>
-            <Field
-                label="Turn on USB mode in the BIOS"
-                description={
-                    <>
-                        {`It can't be switched from here on BIOS ${u.bios || "(unknown)"}.`}
-                        <Lines
-                            lines={[
-                                "1. Turn the Deck off.",
-                                "2. Hold Volume + and press Power.",
-                                "3. Setup Utility → Advanced → USB Configuration.",
-                                "4. Set USB Dual Role Device to DRD.",
-                            ]}
-                        />
-                    </>
+        <Row
+            label="Turn on USB mode in the BIOS"
+            text={
+                `It can't be switched from here on BIOS ${u.bios || "(unknown)"}. ` +
+                "Turn the Deck off, hold Volume + and press Power, then Setup Utility → Advanced → " +
+                "USB Configuration → USB Dual Role Device: DRD."
+            }
+        />
+    );
+}
+
+function SetupRows({ s, run }: { s: State; run: Run }) {
+    return (
+        <PanelSection title="Setup">
+            <UsbModeRows s={s} />
+            {s.code.update_waiting && (
+                <>
+                    <Row
+                        label="Update waiting"
+                        text="A new plugin version is installed. The running cable uses the old one until it restarts."
+                    />
+                    <PanelSectionRow>
+                        <ButtonItem
+                            layout="below"
+                            onClick={() =>
+                                confirm("Restart the cable?", RESTART_NOTE, "Restart", run(restart))
+                            }
+                        >
+                            Restart the cable
+                        </ButtonItem>
+                    </PanelSectionRow>
+                </>
+            )}
+            {s.deck_as_controller_installed && (
+                <Row
+                    label="Deck as Controller is installed"
+                    text="Use one at a time. deckwire doesn't start while Deck as Controller is in use, and never touches it."
+                />
+            )}
+        </PanelSection>
+    );
+}
+
+function AboutSection({ s }: { s: State }) {
+    const [version, setVersion] = useState("");
+    useEffect(() => {
+        getVersion().then(setVersion);
+    }, []);
+    return (
+        <PanelSection title="About">
+            <Row
+                label="Version"
+                text={
+                    `${version || "unknown"} (code ${s.code.plugin ?? "?"}` +
+                    `${s.code.copy ? `, service ${s.code.copy}` : ""}). ` +
+                    "A fork of Deck as Controller 0.6.8 by jmedina21 (MIT)."
                 }
             />
-        </PanelSectionRow>
-    );
-}
-
-// ---- deckwire: the cable (USB gadget and network) and the trackpads ----
-
-const FUNCTION_SETS = [
-    { data: "ncm,dualsense,mousekbd", label: "Network + controller + mouse/keyboard" },
-    { data: "ncm,dualsense", label: "Network + controller" },
-    { data: "dualsense,mousekbd", label: "Controller + mouse/keyboard" },
-    { data: "dualsense", label: "Controller only (as Deck as Controller)" },
-    { data: "ncm", label: "Network only" },
-];
-const SPEEDS = [
-    { data: "super-speed-plus", label: "USB 3 SuperSpeed+ (10 Gbit/s)" },
-    { data: "super-speed", label: "USB 3 SuperSpeed (5 Gbit/s)" },
-    { data: "high-speed", label: "USB 2 (480 Mbit/s, as Deck as Controller)" },
-];
-const IDENTITIES = [
-    { data: "sony", label: "Sony DualSense" },
-    { data: "neutral", label: "Neutral (Linux composite device)" },
-];
-const SPEED_NAMES: Record<string, string> = {
-    "full-speed": "USB 1 (12 Mbit/s)",
-    "high-speed": "USB 2 (480 Mbit/s)",
-    "super-speed": "USB 3 SuperSpeed (5 Gbit/s)",
-    "super-speed-plus": "USB 3 SuperSpeed+ (10 Gbit/s)",
-};
-const CHORDS = [
-    { data: "r1", label: "⋯ + R1" },
-    { data: "l1", label: "⋯ + L1" },
-    { data: "r3", label: "⋯ + R3" },
-    { data: "l3", label: "⋯ + L3" },
-    { data: "view", label: "⋯ + View" },
-    { data: "menu", label: "⋯ + Menu" },
-    { data: "off", label: "Off" },
-];
-
-function chordLabel(s: State): string | null {
-    return CHORDS.find((c) => c.data === s.options.toggle_chord && c.data !== "off")?.label ?? null;
-}
-
-function CableStatusRows({ s }: { s: State }) {
-    const w = s.wired;
-    if (!s.running || !w) return null;
-    const attached = w.udc_state === "configured";
-    const link = attached
-        ? (SPEED_NAMES[w.speed ?? ""] ?? w.speed ?? "unknown speed")
-        : `Not connected (${w.udc_state ?? "unknown"})`;
-    const net = w.net;
-    return (
-        <>
-            <PanelSectionRow>
-                <Field label="USB link" description={link} />
-            </PanelSectionRow>
-            {(w.warnings ?? []).map((text) => (
-                <PanelSectionRow key={text}>
-                    <Field label="⚠ Check" description={text} />
-                </PanelSectionRow>
-            ))}
-            {net && (
-                <>
-                    <PanelSectionRow>
-                        <Field
-                            label="Network"
-                            description={net.up ? `Up (${net.ifname})` : "Down"}
-                        />
-                    </PanelSectionRow>
-                    <PanelSectionRow>
-                        <Field
-                            label="Addresses"
-                            description={`Deck ${net.deck_ip}, computer ${net.mac_ip}${net.leased ? "" : " (not handed out yet)"}`}
-                        />
-                    </PanelSectionRow>
-                </>
-            )}
-        </>
-    );
-}
-
-function CableOptionRows({
-    s,
-    busy,
-    setState,
-}: {
-    s: State;
-    busy: boolean;
-    setState: (s: State) => void;
-}) {
-    // Rebuilding the USB device would drop the cable's network, so these wait for the next start.
-    const later = s.running
-        ? "Takes effect the next time you turn on “Cable to the computer”."
-        : undefined;
-    const sets = FUNCTION_SETS.some((f) => f.data === s.options.usb_functions)
-        ? FUNCTION_SETS
-        : [...FUNCTION_SETS, { data: s.options.usb_functions, label: s.options.usb_functions }];
-    const set = (key: string) => async (o: { data: unknown }) =>
-        setState(await setOption(key, o.data as string));
-    return (
-        <>
-            <PanelSectionRow>
-                <DropdownItem
-                    label="Over the cable"
-                    layout="below"
-                    description={later}
-                    disabled={busy}
-                    rgOptions={sets}
-                    selectedOption={s.options.usb_functions}
-                    onChange={set("usb_functions")}
-                />
-            </PanelSectionRow>
-            <PanelSectionRow>
-                <DropdownItem
-                    label="Take the controller"
-                    layout="below"
-                    description={
-                        later ??
-                        "Manual: the cable carries the network (and mouse and keyboard) until you turn on “Use as controller”; Steam keeps the Deck's controls meanwhile."
-                    }
-                    disabled={busy}
-                    rgOptions={[
-                        { data: "connect", label: "When the computer connects" },
-                        { data: "manual", label: "Manually" },
-                    ]}
-                    selectedOption={s.options.controller_grab}
-                    onChange={set("controller_grab")}
-                />
-            </PanelSectionRow>
-            <PanelSectionRow>
-                <DropdownItem
-                    label="Controller sharing"
-                    layout="below"
-                    description={
-                        later ??
-                        "Share with Steam: sticks and buttons go to the computer; the trackpads, STEAM and ⋯ stay with SteamOS (for the stream's mouse). In the Punktfunk client, turn off “Forward controllers”."
-                    }
-                    disabled={busy}
-                    rgOptions={[
-                        { data: "grab", label: "Take all of it" },
-                        { data: "shared", label: "Share with Steam" },
-                    ]}
-                    selectedOption={s.options.controller_access}
-                    onChange={set("controller_access")}
-                />
-            </PanelSectionRow>
-            <PanelSectionRow>
-                <DropdownItem
-                    label="USB speed"
-                    layout="below"
-                    description={
-                        later ??
-                        "The fastest the Deck asks for. The Deck reaches 5 and 10 Gbit/s with a USB 3 cable; the link above shows what it got."
-                    }
-                    disabled={busy}
-                    rgOptions={SPEEDS}
-                    selectedOption={s.options.usb_speed}
-                    onChange={set("usb_speed")}
-                />
-            </PanelSectionRow>
-            <PanelSectionRow>
-                <DropdownItem
-                    label="Shows up as"
-                    layout="below"
-                    description={
-                        later ??
-                        "Neutral is for testing: games and Steam may not see a DualSense then."
-                    }
-                    disabled={busy}
-                    rgOptions={IDENTITIES}
-                    selectedOption={s.options.usb_identity}
-                    onChange={set("usb_identity")}
-                />
-            </PanelSectionRow>
-            {s.options.usb_functions.split(",").includes("ncm") && (
-                <PanelSectionRow>
-                    <ToggleField
-                        label="Give the computer an address"
-                        description={
-                            later ??
-                            "Sets up the cable's network and hands the computer its address (DHCP)."
-                        }
-                        checked={s.options.usb_net}
-                        onChange={async (v) => setState(await setOption("usb_net", v))}
-                    />
-                </PanelSectionRow>
-            )}
-        </>
-    );
-}
-
-function TrackpadRows({ s, setState }: { s: State; setState: (s: State) => void }) {
-    const hasMouse = s.options.usb_functions.split(",").includes("mousekbd");
-    const mouse = hasMouse && s.options.pad_mode === "mouse";
-    const set = (key: string) => async (v: boolean | number | string) =>
-        setState(await setOption(key, v));
-    const chord = chordLabel(s);
-    return (
-        <>
-            <PanelSectionRow>
-                <DropdownItem
-                    label="Trackpads"
-                    layout="below"
-                    description={
-                        !hasMouse
-                            ? "A mouse needs the mouse/keyboard function (Over the cable)."
-                            : mouse
-                              ? "Right pad moves, left pad scrolls. Right click = left button, left click = right button."
-                              : "The trackpads are the DualSense touchpad."
-                    }
-                    disabled={!hasMouse}
-                    rgOptions={[
-                        { data: "touchpad", label: "DualSense touchpad" },
-                        { data: "mouse", label: "Mouse" },
-                    ]}
-                    selectedOption={hasMouse ? s.options.pad_mode : "touchpad"}
-                    onChange={(o) => set("pad_mode")(o.data as string)}
-                />
-            </PanelSectionRow>
-            {hasMouse && (
-                <PanelSectionRow>
-                    <DropdownItem
-                        label="Switch with"
-                        description={chord ? "Hold ⋯ and press the button. Holding ⋯ for 2 seconds still stops." : undefined}
-                        rgOptions={CHORDS}
-                        selectedOption={s.options.toggle_chord}
-                        onChange={(o) => set("toggle_chord")(o.data as string)}
-                    />
-                </PanelSectionRow>
-            )}
-            {mouse && (
-                <>
-                    <PanelSectionRow>
-                        <SliderField
-                            label="Pointer speed"
-                            value={s.options.pointer_speed}
-                            min={0.25}
-                            max={4}
-                            step={0.05}
-                            showValue
-                            resetValue={1}
-                            onChange={set("pointer_speed")}
-                        />
-                    </PanelSectionRow>
-                    <PanelSectionRow>
-                        <SliderField
-                            label="Pointer acceleration"
-                            value={s.options.pointer_accel}
-                            min={0}
-                            max={3}
-                            step={0.1}
-                            showValue
-                            resetValue={0.5}
-                            onChange={set("pointer_accel")}
-                        />
-                    </PanelSectionRow>
-                    <PanelSectionRow>
-                        <SliderField
-                            label="Scroll speed"
-                            value={s.options.scroll_speed}
-                            min={0.25}
-                            max={4}
-                            step={0.05}
-                            showValue
-                            resetValue={1}
-                            onChange={set("scroll_speed")}
-                        />
-                    </PanelSectionRow>
-                    <PanelSectionRow>
-                        <ToggleField
-                            label="Reverse scrolling"
-                            description="On top of the computer's own scroll direction setting."
-                            checked={s.options.scroll_invert}
-                            onChange={set("scroll_invert")}
-                        />
-                    </PanelSectionRow>
-                    <PanelSectionRow>
-                        <ToggleField
-                            label="Back buttons as mouse buttons"
-                            description="L4 = back, R4 = forward, L5 / R5 = middle click. Off: the paddles stay controller buttons."
-                            checked={s.options.mouse_back_buttons}
-                            onChange={set("mouse_back_buttons")}
-                        />
-                    </PanelSectionRow>
-                </>
-            )}
-        </>
-    );
-}
-
-function KeyboardRows({ s }: { s: State }) {
-    const [text, setText] = useState("");
-    if (s.state !== "connected" || !s.mouse_available) return null;
-    return (
-        <>
-            <PanelSectionRow>
-                <TextField
-                    label="Type on the computer"
-                    description="US keyboard layout."
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                />
-            </PanelSectionRow>
-            <PanelSectionRow>
-                <ButtonItem
-                    layout="below"
-                    disabled={!text}
-                    onClick={async () => {
-                        await typeText(text);
-                        setText("");
-                    }}
-                >
-                    Send text
-                </ButtonItem>
-            </PanelSectionRow>
-        </>
-    );
-}
-
-function useBackendState(): [State | null, (s: State) => void] {
-    const [state, setState] = useState<State | null>(null);
-    useEffect(() => {
-        getState().then(setState);
-        const listener = addEventListener<[State]>("state", setState);
-        return () => {
-            removeEventListener("state", listener);
-        };
-    }, []);
-    return [state, setState];
-}
-
-function HostRow({ s, host }: { s: State; host: Host }) {
-    const sameType = host.profile === s.options.profile;
-    const connected = s.state === "connected" && s.target === host.address;
-    const description = connected
-        ? "Connected"
-        : sameType
-          ? `Paired as ${profileName(s, host.profile)}`
-          : `Paired as ${profileName(s, host.profile)}. Switch to that type to use it.`;
-    return (
-        <PanelSectionRow>
-            <Field
-                label={host.name}
-                description={description}
-                childrenLayout="below"
-            >
-                <Focusable
-                    flow-children="horizontal"
-                    style={{ display: "flex", gap: "8px", width: "100%" }}
-                >
-                    <DialogButton
-                        style={{ flex: 1, minWidth: 0 }}
-                        disabled={!s.running || !sameType || connected}
-                        onClick={() => connect(host.address)}
-                    >
-                        Connect
-                    </DialogButton>
-                    <DialogButton
-                        style={{ flex: 1, minWidth: 0 }}
-                        onClick={() => forget(host.address)}
-                    >
-                        Forget
-                    </DialogButton>
-                </Focusable>
-            </Field>
-        </PanelSectionRow>
+        </PanelSection>
     );
 }
 
@@ -701,7 +464,7 @@ function Content() {
     const [busy, setBusy] = useState(false);
     if (!s) return null;
 
-    const withBusy = (fn: () => Promise<State>) => async () => {
+    const run: Run = (fn) => async () => {
         setBusy(true);
         try {
             setState(await fn());
@@ -709,271 +472,44 @@ function Content() {
             setBusy(false);
         }
     };
-    const wired = s.options.connection === "usb";
-    // Only types with a ⋯ button of their own can take the Deck's.
-    const hasQam = !!s.profiles.find((p) => p.id === s.options.profile)?.qam;
-    const sendsQam = hasQam && s.options.qam_to_host;
-    const profiles = wired ? s.profiles.filter((p) => p.usb) : s.profiles;
-    const needsUsbMode = wired && !s.running && !s.usb?.active;
-    const st = status(s);
 
     return (
         <>
             <PanelSection>
                 <PanelSectionRow>
                     <ToggleField
-                        label={wired ? "Cable to the computer" : "Use as controller"}
-                        description={
-                            needsUsbMode
-                                ? "Turn on USB mode below first."
-                                : undefined
-                        }
-                        checked={s.running}
-                        disabled={busy || needsUsbMode}
-                        onChange={(enabled) =>
-                            withBusy(() => setEnabled(enabled))()
-                        }
-                    />
-                </PanelSectionRow>
-                {s.running && (
-                    <PanelSectionRow>
-                        <Field label={st.title} description={st.hint} />
-                    </PanelSectionRow>
-                )}
-                {s.running && wired && (
-                    <PanelSectionRow>
-                        <ToggleField
-                            label="Use as controller"
-                            description="Off: Steam keeps the Deck's controls and the cable stays up. While on, holding ⋯ for 2 seconds gives them back to Steam."
-                            checked={!!s.controller_wanted}
-                            disabled={busy}
-                            onChange={(on) => setController(on)}
-                        />
-                    </PanelSectionRow>
-                )}
-                {s.error && (
-                    <PanelSectionRow>
-                        <Field label="Last error" description={s.error} />
-                    </PanelSectionRow>
-                )}
-                {s.state === "connected" && (
-                    <PanelSectionRow>
-                        <ButtonItem
-                            layout="below"
-                            onClick={() => toggleScreen()}
-                        >
-                            {s.screen_off
-                                ? "Turn Deck screen on"
-                                : "Turn Deck screen off"}
-                        </ButtonItem>
-                    </PanelSectionRow>
-                )}
-            </PanelSection>
-
-            <PanelSection title="Connection">
-                <PanelSectionRow>
-                    <DropdownItem
-                        label="Connect with"
+                        label="Cable to the Mac"
+                        description={headline(s)}
+                        checked={s.unit.on}
                         disabled={busy}
-                        rgOptions={[
-                            { data: "bluetooth", label: "Bluetooth" },
-                            { data: "usb", label: "USB cable" },
-                        ]}
-                        selectedOption={s.options.connection}
-                        onChange={(o) =>
-                            withBusy(() =>
-                                setOption("connection", o.data as string),
-                            )()
-                        }
+                        onChange={(on) => run(() => setPower(on))()}
                     />
                 </PanelSectionRow>
-                {wired && <UsbModeRows s={s} setState={setState} />}
+                <Problems s={s} run={run} />
             </PanelSection>
-
-            {wired && (
-                <PanelSection title="Cable">
-                    <CableStatusRows s={s} />
-                    <CableOptionRows s={s} busy={busy} setState={setState} />
-                </PanelSection>
-            )}
-
-            {wired && (
-                <PanelSection title="Trackpads">
-                    <TrackpadRows s={s} setState={setState} />
-                    <KeyboardRows s={s} />
-                </PanelSection>
-            )}
-
-            <PanelSection title="Controller type">
-                <PanelSectionRow>
-                    <DropdownItem
-                        layout="below"
-                        description={
-                            wired
-                                ? "Only the PS5 types work over USB."
-                                : "Each type is paired separately."
-                        }
-                        disabled={busy}
-                        rgOptions={profiles.map((p) => ({
-                            data: p.id,
-                            label: p.label,
-                        }))}
-                        selectedOption={s.options.profile}
-                        onChange={(o) =>
-                            withBusy(() =>
-                                setOption("profile", o.data as string),
-                            )()
-                        }
-                    />
-                </PanelSectionRow>
-            </PanelSection>
-
-            <PanelSection title="While connected">
-                <PanelSectionRow>
-                    <Field
-                        description={
-                            <Lines
-                                lines={[
-                                    sendsQam
-                                        ? "Press Steam + ⋯ or tap the screen to turn the screen on or off."
-                                        : "Press ⋯ or tap the screen to turn the screen on or off.",
-                                    "Hold ⋯ for 2 seconds to stop.",
-                                    ...(wired && chordLabel(s) &&
-                                    s.options.usb_functions.split(",").includes("mousekbd")
-                                        ? [`Press ${chordLabel(s)} to switch the trackpads between touchpad and mouse.`]
-                                        : []),
-                                    ...(wired
-                                        ? []
-                                        : [
-                                              "Bluetooth controllers and keyboards paired to the Deck are paused.",
-                                          ]),
-                                ]}
-                            />
-                        }
-                    />
-                </PanelSectionRow>
-
-                {!wired && (
-                    <PanelSection title="Devices">
-                        {s.hosts.map((h) => (
-                            <HostRow key={h.address} s={s} host={h} />
-                        ))}
-                        {s.running &&
-                            s.state !== "connected" &&
-                            s.state !== "pairing" && (
-                                <PanelSectionRow>
-                                    <ButtonItem
-                                        layout="below"
-                                        onClick={() => pair()}
-                                    >
-                                        Pair a new device
-                                    </ButtonItem>
-                                </PanelSectionRow>
-                            )}
-                        {!s.running && s.hosts.length === 0 && (
-                            <PanelSectionRow>
-                                <Field description="Turn on “Use as controller” to pair a device." />
-                            </PanelSectionRow>
-                        )}
-                    </PanelSection>
-                )}
-
-                <PanelSection title="Options">
-                    <PanelSectionRow>
-                        <ToggleField
-                            label="Screen off while connected"
-                            checked={s.options.screen_off}
-                            onChange={async (v) =>
-                                setState(await setOption("screen_off", v))
-                            }
-                        />
-                    </PanelSectionRow>
-                    <PanelSectionRow>
-                        <ToggleField
-                            label="Keep the Deck awake while connected"
-                            description="Turns off the Deck's sleep timer while connected, it doesn't see you using it otherwise."
-                            checked={s.options.keep_awake}
-                            onChange={async (v) =>
-                                setState(await setOption("keep_awake", v))
-                            }
-                        />
-                    </PanelSectionRow>
-                    {s.options.profile === "switch_pro" && (
-                        <PanelSectionRow>
-                            <ToggleField
-                                label="Keep the Deck's A/B/X/Y"
-                                description="Each button sends its own letter instead of the one in the same spot on a Switch."
-                                checked={s.options.switch_deck_layout}
-                                onChange={async (v) =>
-                                    setState(await setOption("switch_deck_layout", v))
-                                }
-                            />
-                        </PanelSectionRow>
-                    )}
-                    {hasQam && (
-                        <PanelSectionRow>
-                            <ToggleField
-                                label="Send ⋯ to your device"
-                                description="Steam + ⋯ then turns the Deck screen on or off."
-                                checked={s.options.qam_to_host}
-                                onChange={async (v) =>
-                                    setState(await setOption("qam_to_host", v))
-                                }
-                            />
-                        </PanelSectionRow>
-                    )}
-                </PanelSection>
-            </PanelSection>
-
-            <AboutSection />
+            <StatusRows s={s} />
+            <SettingsRows s={s} busy={busy} run={run} />
+            <SetupRows s={s} run={run} />
+            <AboutSection s={s} />
         </>
     );
 }
 
 export default definePlugin(() => {
-    let lastState: State["state"] = "off";
-    // Also puts the sleep timers back if Steam or the plugin went down while connected.
-    getState().then((s) => keepAwake(s.state === "connected" && s.options.keep_awake));
-    const stateListener = addEventListener<[State]>("state", (s) => {
-        keepAwake(s.state === "connected" && s.options.keep_awake);
-        if (s.state === "connected" && lastState !== "connected") {
-            // The Deck's controller now belongs to the host, so the menu can't be used anyway.
-            Navigation.CloseSideMenus();
-            toaster.toast({
-                title: "deckwire",
-                body: `Connected to ${s.host}`,
-            });
-        } else if (lastState === "connected" && s.state !== "connected") {
-            toaster.toast({
-                title: "deckwire",
-                body: "Disconnected",
-            });
-        }
-        lastState = s.state;
-    });
-    routerHook.addGlobalComponent("DeckwireBlanker", ScreenBlanker);
     const errorListener = addEventListener<[string]>("error", (message) => {
         toaster.toast({ title: "deckwire", body: message });
     });
-    const releasedListener = addEventListener<[]>("released_from_deck", () => {
-        toaster.toast({
-            title: "deckwire",
-            body: "Controls given back to Steam. The cable stays connected.",
-        });
+    const warningListener = addEventListener<[string]>("warning", (message) => {
+        toaster.toast({ title: "deckwire cable", body: message });
     });
-
     return {
         name: "deckwire",
         titleView: <div className={staticClasses.Title}>deckwire</div>,
         content: <Content />,
-        icon: <FaGamepad />,
+        icon: <FaPlug />,
         onDismount() {
-            keepAwake(false);
-            routerHook.removeGlobalComponent("DeckwireBlanker");
-            disposeBlanker();
-            removeEventListener("state", stateListener);
             removeEventListener("error", errorListener);
-            removeEventListener("released_from_deck", releasedListener);
+            removeEventListener("warning", warningListener);
         },
     };
 });

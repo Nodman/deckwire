@@ -1,84 +1,135 @@
 """deckwire: Decky backend (a fork of Deck as Controller 0.6.8 by jmedina21, MIT).
 
-Decky's bundled Python can't load the system D-Bus/GLib bindings, so the real
-work happens in a daemon (py_modules/sdcd) run by the system Python. This
-module supervises it, relays its state to the frontend and guarantees cleanup.
+The panel of deckwire-cable.service. The cable runs as that system unit, never in this
+process: the backend starts, stops, enables and reads it (py_modules/sdcd/service.py).
 """
 import asyncio
 import json
 import os
-import signal
+import time
 
 import decky
-from sdcd.gadget import GadgetError, parse_functions
-from sdcd.options import (DAEMON_OWNED_OPTIONS, DEFAULT_OPTIONS, NEXT_START_OPTIONS,
-                          RESTART_OPTIONS, validate)
-from sdcd.profiles import profile_list
+from sdcd import usb, wired
+from sdcd.service import Cable, CableError
 
-SYSTEM_PYTHON = "/usr/bin/python3"
-PROFILES = profile_list()
-USB_PROFILES = [p["id"] for p in PROFILES if p["usb"]]
-
-# Restarting bluetoothd makes WirePlumber briefly unresponsive. If Steam runs
-# `wpctl` in that window, the query can hang forever and freeze Steam's UI
-# (Steam waits for it on its main thread). We end such stuck queries.
-WPCTL_GUARD_SECONDS = 45
-WPCTL_STUCK_AFTER = 5.0
+WATCH_EVERY = 2.0  # seconds between looks at the cable's warnings, for toasts
+DECK_AS_CONTROLLER = ("deck as controller", "deck-as-controller")
 
 
-def _kill_stuck_wpctl():
-    clk = os.sysconf("SC_CLK_TCK")
-    with open("/proc/uptime") as f:
-        uptime = float(f.read().split()[0])
-    for pid in filter(str.isdigit, os.listdir("/proc")):
+def installed_plugins(plugins_dir: str) -> list[dict]:
+    """Name and folder of every Decky plugin, from their plugin.json."""
+    out = []
+    try:
+        folders = sorted(os.listdir(plugins_dir))
+    except OSError:
+        return out
+    for folder in folders:
         try:
-            with open(f"/proc/{pid}/comm") as f:
-                if f.read().strip() != "wpctl":
-                    continue
-            with open(f"/proc/{pid}/stat") as f:
-                started = int(f.read().rsplit(")", 1)[1].split()[19]) / clk
-        except (OSError, ValueError, IndexError):
+            with open(os.path.join(plugins_dir, folder, "plugin.json")) as f:
+                name = json.load(f).get("name", "")
+        except (OSError, ValueError, AttributeError):
             continue
-        if uptime - started > WPCTL_STUCK_AFTER:
-            decky.logger.warning("ending stuck wpctl (pid %s) so Steam doesn't freeze", pid)
-            try:
-                os.kill(int(pid), signal.SIGTERM)
-            except OSError:
-                pass
+        out.append({"folder": folder, "name": str(name)})
+    return out
 
 
-def _daemon_env() -> dict:
-    # Drop the loader's PyInstaller environment so the system Python starts cleanly.
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONNOUSERSITE")}
-    env["PYTHONPATH"] = os.path.join(decky.DECKY_PLUGIN_DIR, "py_modules")
-    env["PYTHONUNBUFFERED"] = "1"
-    return env
+def has_deck_as_controller(plugins: list[dict]) -> bool:
+    return any(p["name"].lower() in DECK_AS_CONTROLLER or p["folder"].lower() in DECK_AS_CONTROLLER
+               for p in plugins)
+
+
+class Traffic:
+    """Bits received per second on the cable and on Wi-Fi, between two calls."""
+
+    def __init__(self, sysfs: str = "/sys"):
+        self.sysfs = sysfs
+        self.last: tuple[float, dict] | None = None
+
+    def wifi(self) -> list[str]:
+        root = os.path.join(self.sysfs, "class/net")
+        try:
+            return [n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n, "wireless"))]
+        except OSError:
+            return []
+
+    def _rx(self, ifname: str) -> int | None:
+        try:
+            with open(os.path.join(self.sysfs, "class/net", ifname, "statistics/rx_bytes")) as f:
+                return int(f.read())
+        except (OSError, ValueError):
+            return None
+
+    def sample(self, cable_if: str | None, now: float | None = None) -> dict | None:
+        now = time.monotonic() if now is None else now
+        wifi = [self._rx(n) for n in self.wifi()]
+        counts = {"cable": self._rx(cable_if) if cable_if else None,
+                  "wifi": sum(x for x in wifi if x is not None) if any(
+                      x is not None for x in wifi) else None}
+        last, self.last = self.last, (now, counts)
+        if not last or not 0.3 <= now - last[0] <= 10:
+            return None
+        dt = now - last[0]
+        out = {}
+        for key, value in counts.items():
+            before = last[1].get(key)
+            ok = value is not None and before is not None and value >= before
+            out[f"{key}_mbps"] = round((value - before) * 8 / dt / 1e6, 1) if ok else None
+        return out
 
 
 class Plugin:
-    proc: asyncio.subprocess.Process | None = None
-    pump: asyncio.Task | None = None  # reads daemon output; finishes after cleanup
-    state: dict = {}
-    options: dict = {}
+    cable: Cable | None = None
+    lock: asyncio.Lock | None = None
+    watcher: asyncio.Task | None = None
+    traffic: Traffic | None = None
+    seen_warnings: set = set()
+    last_error: str | None = None
 
     # ---- lifecycle --------------------------------------------------------
 
     async def _main(self):
-        self.options = self._load_options()
-        self.state = self._idle_state()
-        await self._restore()  # clean up after a crash, if any
+        self.cable = Cable(decky.DECKY_PLUGIN_DIR,
+                           plugin_file=os.path.join(decky.DECKY_PLUGIN_DIR, "plugin.json"))
+        self.lock = asyncio.Lock()
+        self.traffic = Traffic()
+        self.seen_warnings = set()
+        try:
+            async with self.lock:
+                result = await asyncio.to_thread(self.cable.on_load)
+            decky.logger.info("load: %s", result)
+        except Exception as e:  # noqa: BLE001  the panel must load anyway
+            decky.logger.exception("load failed")
+            self.last_error = str(e)
+        self.watcher = asyncio.get_event_loop().create_task(self._watch())
 
     async def _unload(self):
-        await self.set_enabled(False)
+        # Decky reload, disable, restart, or the first half of an update: the cable is a
+        # system service and keeps running.
+        if self.watcher:
+            self.watcher.cancel()
 
     async def _uninstall(self):
-        await self._restore()
+        # Real uninstall AND every update: Decky calls this before both. A new version
+        # restores the cable from the note this leaves in /run/deckwire.
+        cable = self.cable or Cable(decky.DECKY_PLUGIN_DIR)
+        locked = False
+        if self.lock:
+            try:  # let a running action finish first, but stay inside Decky's 5 s
+                await asyncio.wait_for(self.lock.acquire(), 0.5)
+                locked = True
+            except asyncio.TimeoutError:
+                decky.logger.warning("uninstall: an action is still running")
+        try:
+            lines = await asyncio.to_thread(cable.on_uninstall)
+        finally:
+            if locked:
+                self.lock.release()
+        for line in lines:
+            decky.logger.warning("uninstall: %s", line)
 
     # ---- frontend API -----------------------------------------------------
 
     async def get_version(self) -> str:
-        """The installed plugin's version (from its package.json)."""
         try:
             with open(os.path.join(decky.DECKY_PLUGIN_DIR, "package.json")) as f:
                 return json.load(f).get("version", "")
@@ -86,213 +137,70 @@ class Plugin:
             return ""
 
     async def get_state(self) -> dict:
-        self.state = {**self.state, "usb": await self._drd("status")}
-        return self.state
+        return await asyncio.to_thread(self._state)
+
+    async def set_power(self, on: bool) -> dict:
+        return await self._act(self.cable.turn_on if on else self.cable.turn_off)
+
+    async def set_boot(self, on: bool) -> dict:
+        return await self._act(lambda: self.cable.set_boot(bool(on)))
+
+    async def set_mode(self, mode: str, keep_back: bool) -> dict:
+        return await self._act(lambda: self.cable.set_mode(str(mode), bool(keep_back)))
+
+    async def restart(self) -> dict:
+        return await self._act(self.cable.restart)
+
+    async def stop_outside(self) -> dict:
+        return await self._act(self.cable.stop_outside)
 
     async def set_usb_mode(self, enabled: bool) -> dict:
-        """Turn USB mode (BIOS USB Dual Role Device) on or off for the next boot."""
-        status = await self._drd("on" if enabled else "off")
-        if status.get("error"):
-            await decky.emit("error", status["error"])
-        await self._publish({**self.state, "usb": status})
-        return self.state
-
-    async def set_enabled(self, enabled: bool) -> dict:
-        if enabled and not self._running():
-            await self._start()
-        elif not enabled and self._running():
-            await self._send({"cmd": "stop"})
+        """USB mode (BIOS "USB Dual Role Device") for the next boot."""
+        def switch():
             try:
-                await asyncio.wait_for(self.proc.wait(), timeout=15)
-            except asyncio.TimeoutError:
-                decky.logger.warning("daemon did not stop in time; killing it")
-                self.proc.kill()
-                await self.proc.wait()
-        if not enabled and self.pump:
-            await self.pump  # wait for the restore, so a restart can't race it
-        return self.state
+                usb.set_drd(bool(enabled), decky.DECKY_PLUGIN_SETTINGS_DIR)
+            except (RuntimeError, OSError) as e:
+                raise CableError(str(e))
+        return await self._act(switch)
 
-    async def pair(self):
-        await self._send({"cmd": "pair"})
+    # ---- helpers ----------------------------------------------------------
 
-    async def connect(self, address: str = ""):
-        await self._send({"cmd": "connect", "address": address or None})
-
-    async def forget(self, address: str) -> dict:
-        if self._running():
-            await self._send({"cmd": "forget", "address": address})
-        else:
-            hosts = [h for h in self._load_hosts() if h["address"] != address]
-            os.makedirs(decky.DECKY_PLUGIN_SETTINGS_DIR, exist_ok=True)
-            with open(os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "hosts.json"), "w") as f:
-                json.dump(hosts, f)
-            proc = await asyncio.create_subprocess_exec(
-                "bluetoothctl", "remove", address,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            await proc.wait()
-            await self._publish({**self.state, "hosts": hosts})
-        return self.state
-
-    async def toggle_screen(self):
-        await self._send({"cmd": "screen"})
-
-    async def set_controller(self, on: bool):
-        """Wired: take the Deck's controller for the computer, or give it back to Steam,
-        while the cable (network, mouse, keyboard) stays up."""
-        await self._send({"cmd": "controller", "on": bool(on)})
-
-    async def type_text(self, text: str):
-        """Wired: type text on the computer through the gadget's keyboard (US layout)."""
-        await self._send({"cmd": "type", "text": str(text)[:2000]})
-
-    async def set_option(self, key: str, value) -> dict:
-        if key not in DEFAULT_OPTIONS or self.options.get(key) == value:
-            return self.state
-        if key == "usb_functions":
+    async def _act(self, fn) -> dict:
+        """One change at a time. The answer is the state read afterwards, never the request."""
+        async with self.lock:
             try:
-                value = ",".join(parse_functions(value))
-            except GadgetError as e:
+                await asyncio.to_thread(fn)
+                self.last_error = None
+            except CableError as e:
+                self.last_error = str(e)
                 await decky.emit("error", str(e))
-                return self.state
-        elif validate({key: value}).get(key) != value:
-            await decky.emit("error", f"Invalid value for {key}: {value!r}")
-            return self.state
-        self.options[key] = value
-        if self.options["connection"] == "usb" and self.options["profile"] not in USB_PROFILES:
-            self.options["profile"] = DEFAULT_OPTIONS["profile"]  # only the PS5 types work over USB
-        self._save_options()
-        self.state = {**self.state, "options": self.options}
-        if key in RESTART_OPTIONS:
-            if self._running():
-                await self.set_enabled(False)
-                await self.set_enabled(True)
-            else:
-                await self._publish(self.state)
-        elif key in NEXT_START_OPTIONS:
-            # Rebuilding the gadget would drop the cable's network: applies at the next start.
-            await self._publish(self.state)
-        else:
-            await self._send({"cmd": "options", key: value})
-        return self.state
+            except Exception as e:  # noqa: BLE001
+                decky.logger.exception("action failed")
+                self.last_error = f"Unexpected error: {e}"
+                await decky.emit("error", self.last_error)
+        return await self.get_state()
 
-    # ---- daemon -----------------------------------------------------------
+    def _state(self) -> dict:
+        s = self.cable.status()
+        link = s["link"] or {}
+        net = link.get("net") or {}
+        s["traffic"] = self.traffic.sample(net.get("ifname") or link.get("ncm_ifname"))
+        s["usb"] = usb.drd_status()
+        plugins_dir = os.path.dirname(decky.DECKY_PLUGIN_DIR.rstrip("/"))
+        s["deck_as_controller_installed"] = has_deck_as_controller(installed_plugins(plugins_dir))
+        s["action_error"] = self.last_error
+        return s
 
-    def _running(self) -> bool:
-        return self.proc is not None and self.proc.returncode is None
-
-    async def _guard_steam(self):
-        """Watch for a stuck wpctl for a while after bluetoothd restarts."""
-        for _ in range(WPCTL_GUARD_SECONDS):
-            _kill_stuck_wpctl()
-            await asyncio.sleep(1)
-
-    async def _start(self):
-        self.proc = await asyncio.create_subprocess_exec(
-            SYSTEM_PYTHON, "-m", "sdcd",
-            "--settings-dir", decky.DECKY_PLUGIN_SETTINGS_DIR,
-            "--options", json.dumps(self.options),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, env=_daemon_env())
-        await self._publish({**self.state, "running": True, "state": "starting", "error": None})
-        self.pump = asyncio.get_event_loop().create_task(self._pump_stdout(self.proc))
-        asyncio.get_event_loop().create_task(self._guard_steam())
-        asyncio.get_event_loop().create_task(self._pump_stderr(self.proc))
-
-    async def _send(self, msg: dict):
-        if not self._running():
-            return
-        self.proc.stdin.write((json.dumps(msg) + "\n").encode())
-        await self.proc.stdin.drain()
-
-    async def _pump_stdout(self, proc):
-        error = None
-        async for line in proc.stdout:
+    async def _watch(self):
+        """A toast for each new warning while the cable runs (Allow on the Mac, replug,
+        USB 2 cable), also with the panel closed. Reads one file; starts nothing."""
+        while True:
             try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            kind = event.pop("type", None)
-            if kind == "state":
-                await self._publish({**self.state, **event, "options": self.options, "running": True})
-            elif (kind == "option" and event.get("key") in DAEMON_OWNED_OPTIONS
-                  and validate({event["key"]: event.get("value")}).get(event["key"]) == event.get("value")):
-                # the daemon changed an option itself (the trackpad chord): keep it
-                self.options[event["key"]] = event.get("value")
-                self._save_options()
-                await self._publish({**self.state, "options": self.options})
-            elif kind == "error":
-                await decky.emit("error", event.get("message", ""))
-            elif kind == "released_from_deck":
-                await decky.emit("released_from_deck")
-            elif kind == "stopped":
-                reason = event.get("reason", "")
-                if reason.startswith("error"):
-                    error = reason
-                elif reason == "stopped from the Deck":
-                    await decky.emit("stopped_from_deck")
-        await proc.wait()
-        await self._restore()
-        await self._publish({**self._idle_state(), "hosts": self.state.get("hosts", []),
-                             "usb": self.state.get("usb"),
-                             "error": error or (f"daemon exited with code {proc.returncode}"
-                                                if proc.returncode else None)})
-
-    async def _pump_stderr(self, proc):
-        async for line in proc.stderr:
-            decky.logger.info("sdcd: %s", line.decode(errors="replace").rstrip())
-
-    async def _restore(self):
-        """Put Bluetooth, the controller and the screen back to normal. Idempotent."""
-        proc = await asyncio.create_subprocess_exec(
-            SYSTEM_PYTHON, "-m", "sdcd", "--restore",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=_daemon_env())
-        out, _ = await proc.communicate()
-        if proc.returncode:
-            decky.logger.error("restore failed: %s", out.decode(errors="replace"))
-        asyncio.get_event_loop().create_task(self._guard_steam())
-
-    async def _drd(self, action: str) -> dict:
-        """USB mode status, or switch it ("on"/"off"); see sdcd.usb."""
-        proc = await asyncio.create_subprocess_exec(
-            SYSTEM_PYTHON, "-m", "sdcd", "--drd", action,
-            "--settings-dir", decky.DECKY_PLUGIN_SETTINGS_DIR,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_daemon_env())
-        out, err = await proc.communicate()
-        try:
-            return json.loads(out)
-        except ValueError:
-            decky.logger.error("USB mode %s failed: %s", action, err.decode(errors="replace"))
-            return {"bios": "", "active": False, "configured": None, "error": "couldn't read USB mode"}
-
-    async def _publish(self, state: dict):
-        self.state = state
-        await decky.emit("state", state)
-
-    # ---- settings ---------------------------------------------------------
-
-    def _idle_state(self) -> dict:
-        return {"running": False, "state": "off", "host": "", "target": None,
-                "hosts": self._load_hosts(), "screen_off": False, "options": self.options,
-                "profiles": PROFILES, "usb": None, "wired": None, "mouse_available": False,
-                "keyboard_leds": 0, "error": None}
-
-    def _load_hosts(self) -> list:
-        try:
-            with open(os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "hosts.json")) as f:
-                return json.load(f)
-        except (OSError, ValueError):
-            return []
-
-    def _load_options(self) -> dict:
-        try:
-            with open(os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "options.json")) as f:
-                saved = json.load(f)
-            # a malformed value (hand-edited file, older version) falls back to its default
-            return {**DEFAULT_OPTIONS, **validate(saved if isinstance(saved, dict) else {})}
-        except (OSError, ValueError):
-            return dict(DEFAULT_OPTIONS)
-
-    def _save_options(self):
-        os.makedirs(decky.DECKY_PLUGIN_SETTINGS_DIR, exist_ok=True)
-        with open(os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "options.json"), "w") as f:
-            json.dump(self.options, f)
+                state = wired.read_state(self.cable.paths.state_file)
+                warnings = set((state or {}).get("warnings") or [])
+                for text in sorted(warnings - self.seen_warnings):
+                    await decky.emit("warning", text)
+                self.seen_warnings = warnings
+            except Exception:  # noqa: BLE001
+                decky.logger.exception("watch")
+            await asyncio.sleep(WATCH_EVERY)
