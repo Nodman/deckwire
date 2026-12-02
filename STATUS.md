@@ -198,14 +198,32 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   with no command, and 7958-byte don't-fragment pings pass both ways. With the gadget back at 1500
   (plugin panel) the Mac shows "Active MTU: 1500 (Current Setting: 7986)" and the link works: a
   stored value is harmless.
-- **Mac status and lid-closed play: built, reviewed, not on the device (2 December).** Patch 20
-  (status page, cable only), patch 21 (host holds the helper; web console toggle), helper
-  `deckwire-lidawake` (root LaunchDaemon), plugin 0.4.0 ("Mac" section, toasts). Unit-tested; the
-  helper's e2e tests run the real binary with a fake `pmset`; the host client ran against the
-  helper's test build. Independent reviews of the helper and of patch 21: no must-fix, 7 should-fix,
-  all fixed; a re-check of the last fixes is pending. Branches `patch-21`, `lid-awake`,
-  `mac-status`, not merged. Host with patches 1 to 21 is installed on the Mac but was not started.
-  Details and the test order: `HANDOFF.md`.
+- **Mac status and lid-closed play on the device (2 December, evening).** Host with patches 1 to
+  21, plugin 0.4.0 and helper `deckwire-lidawake` (b985e04) installed. Branches `patch-21`,
+  `lid-awake`, `mac-status`, not merged yet.
+  - **Patch 20, device-verified:** status page answers the Deck over the cable (`"patches":21`);
+    no answer on the Mac's Wi-Fi address or on `127.0.0.1`. Sampler cost about 3 ms CPU per 5 s
+    tick. Stream unchanged: send time p50 2.3 ms, p99 4.6 ms, zero drops.
+  - **Plugin 0.4.0, device-verified:** installs over 0.3.0 (link drops about 10 s and returns),
+    the "Mac" section shows the numbers (owner). Toasts: not seen yet, none was due.
+  - **Helper, device-verified:** manual tests 1 to 6 and 11 pass (0 after install, hold gives 1,
+    close and client kill give 0 within 1 s, 30 s ping timeout, daemon `kill -9` while held gives
+    0 on restart, other user gets `refused not-allowed`). Open: reboot (7, 8), battery floor (9),
+    uninstall (12).
+  - **Patch 21, device-verified:** hold at session start; lid closed on battery for 11 minutes,
+    no sleep, 84 to 90 new frames per second, chip 63 C, thermal nominal; stream end releases in
+    0.2 s; toggle off mid-stream releases after 4 s; host `kill -9` releases at once; the toggle
+    survives a host restart; cable pulled with the lid closed releases after 7.9 s; "Sleep host"
+    from the Deck releases at once (whether the Mac then slept is not confirmed).
+  - **Bug found on the device:** after the release with the lid already closed the Mac does **not**
+    sleep (4.5 minutes awake, `SleepDisabled` 0, `AppleClamshellState` Yes). macOS does not
+    re-check the lid. Earlier runs slept only because a third-party battery tool on this Mac
+    issued a software sleep. Fix in work: the helper requests sleep itself when it lets go and
+    the lid is closed. Lid-closed play is not safe to use before that fix is on the device.
+  - **Measured:** battery 80% to 69% in about 12 minutes of play with the lid closed.
+  - **Seen:** after a cable pull the Deck client probes the host over Wi-Fi every 10 s (no
+    session, no hold); one short dark wake of the Mac followed. For 8 s the host sent jumbo
+    packets on the Wi-Fi path ("Message too long"), then the session ended.
 - **Plugin 0.3.0 runs on the Deck (2 December, device-verified):** "Large packets" switch on wrote
   `--mtu 7986` to `cable.env`; `usb0` and the Mac's cable port both at 7986 with no hand step.
   "Check the cable" showed "Link works (0.71 ms). Large packets work (7986)." (owner's photo). Streams
@@ -322,3 +340,4 @@ was already acknowledged. Fixed in a89bc39 (reset on link down). Not yet confirm
 "T1 expires in 11h 59min"; the check now accepts about 12 h (cb876bc) and passed in run 46538500130.
 The text networkd really printed in the failing runs was not captured. The `deckwire mac tools` run
 46522159038 failed because GitHub gave its macOS jobs no runner; the re-run passed.
+| 20 | 2026-12-02 | After lid-closed play ends with the lid still closed, the Mac stays awake: macOS does not re-check the lid when `disablesleep` goes back to 0. | The helper requests sleep itself on every release when the lid is closed and no external screen is attached. |
