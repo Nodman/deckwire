@@ -45,6 +45,7 @@ has exited on its own (for example, refused because a console `up` owns the cabl
 | Status | Cable plugged in or not, USB speed, Mac address leased, firewall opened, the active MTU (with Large packets on; a warning if the kernel kept another), the controller mode the running process really got (`/proc/<pid>/cmdline`), received Mbit/s on the cable and on Wi-Fi. |
 | **Check the cable** | Shown while on. On click only: pings the Mac's leased address with don't-fragment, first at 1500 (shows the round trip), then at the active MTU if Large packets is on. Says in words what failed, e.g. "Large packets do not pass" when the Mac lost its MTU setting. A Mac firewall in stealth mode (off by default) drops pings: the check then says "No answer" even if the link works. |
 | Warnings | The daemon's hints from `/run/deckwire/link.json` ("Allow accessory", "replug", USB 2 cable, no DHCP request), why a start fails (last journal line), Deck as Controller or another gadget on the port, a cable started by hand or by the old `deckwire-gadget.service` (with a **Stop it** button), and "Wi-Fi busy, cable idle" while a cable is up (STATUS item 15). New warnings also come as toasts while the panel is closed. |
+| Mac | Shown while the Mac holds the cable's lease. Battery (charging, on power or on battery), CPU and GPU load, heat and chip °C, and lid-closed play when the host has it on. Read from the host over the cable ([Mac status](#mac-status)); "not available" with an older host. Toasts for low Mac battery, heat and lid-closed play, also while the panel is closed. |
 | **Update waiting** | The running cable uses older code than the plugin. **Restart the cable** brings the copy up to date. A running unit's files are never changed. |
 
 Everything shown is read from `systemctl show`, `/proc`, sysfs and `/run/deckwire`, never from
@@ -61,6 +62,20 @@ The switch runs the cable at MTU 7986 instead of 1500: fewer, bigger packets. De
 - **Measured** (Punktfunk; it sends jumbo shards from the second session on): send time p50
   4.0 → 2.2 ms (with `PUNKTFUNK_DELIVERY=burst` on the host), p99 11.2 → 4.2 ms, no loss.
 - **Switch off, Mac still at 7986:** harmless. The Mac falls back to 1500 by itself.
+
+### Mac status
+
+Needs the patched host with patch 20 (`mac-host/`); an older host shows "not available".
+
+- **Source:** `GET http://<Mac address>:47970/deckwire/v1/status`, a read-only JSON answer.
+  The address is the one the Mac leased on the cable. Code: `py_modules/sdcd/macstatus.py`.
+- **When:** only while the Mac holds the lease. Panel open: at most every 2 s. Panel closed:
+  every 10 s. Timeout 1 s. Cable off or no lease: no request.
+- **Toasts, once per crossing:** Mac battery at 25% and 15% while on battery (again after 5
+  points up, or after plugging in); "The Mac is hot and may slow down" (again after the heat is
+  back to normal); lid-closed play refused or stopping, with the reason; "The Mac went silent
+  after: …" when the Mac stops answering right after a stop.
+- A value the Mac can't read shows "n/a".
 
 **Taking over an install by `scripts/deckwire-service.py`:** the panel shows it as it is (on,
 started at boot, its mode, "update waiting" if its copy is older). Nothing is stopped or rewritten
@@ -135,6 +150,7 @@ encoding, rumble, haptics and every Bluetooth path. No new UEFI offsets were add
 | `py_modules/sdcd/pointer.py` | Trackpad-as-mouse logic, mode router and toggle chord. Pure, no I/O |
 | `py_modules/sdcd/net.py` | Address and NetworkManager handling of the NCM interface |
 | `py_modules/sdcd/dhcp.py` | DHCP packet build/parse, single-lease server logic, socket service |
+| `py_modules/sdcd/macstatus.py` | The Mac's status over the cable: fetch, parse, toast edges, cache |
 | `py_modules/sdcd/wired.py` | Gadget + network + DHCP as one unit, status, state file; shared by the daemon and the CLI |
 | `py_modules/sdcd/options.py` | Options, defaults and which ones apply live / at restart / at next start |
 | `bin/deckwire-gadget` | Standalone CLI |
@@ -713,6 +729,14 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
 23. **Check the cable** with Large packets on: "Link works (… ms). Large packets work (7986)." ___
 24. On the Mac `sudo networksetup -setMTU <cable interface> 1500`, then **Check the cable**:
     "Large packets do not pass …". Set it back to 7986: the check passes again. ___
+
+**Mac status** (host with patch 20)
+
+25. Cable on, Mac leased: the **Mac** section shows battery, CPU, GPU, heat and chip °C; the
+    values change with load (start the game). ___
+26. Quit the host on the Mac: within 10 s the section says "Mac status: not available …", with
+    no toast. Start it again: the values return. ___
+27. Mac on battery, panel closed, below 25%: one "Mac battery …" toast, not repeated. ___
 
 ## Device test checklist
 

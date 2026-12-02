@@ -73,6 +73,27 @@ type State = {
     traffic: { cable_mbps: number | null; wifi_mbps: number | null } | null;
     deck_as_controller_installed: boolean;
     action_error: string | null;
+    mac: MacView | null;
+};
+// The Mac's status from the host (mac-host patch 20), read by the backend over the cable.
+// Every number may be null: the Mac couldn't read it.
+type MacView = {
+    ok: boolean;
+    battery?: {
+        pct: number | null;
+        charging: boolean | null;
+        on_ac: boolean | null;
+        minutes_left: number | null;
+    };
+    cpu_pct?: number | null;
+    gpu_pct?: number | null;
+    thermal?: "nominal" | "fair" | "serious" | "critical" | null;
+    chip_c?: number | null;
+    lid_awake?: {
+        setting: boolean | null;
+        state: "off" | "on" | "refused" | "stopping" | "no-helper" | null;
+        reason: string | null;
+    };
 };
 type Run = (fn: () => Promise<State>) => () => void;
 
@@ -167,6 +188,49 @@ function pathHint(s: State): string | null {
             `it uses Wi-Fi: connect Punktfunk to ${MAC_IP}.`
         );
     return null;
+}
+
+const THERMAL_WORDS: Record<string, string> = {
+    nominal: "Normal",
+    fair: "Warm",
+    serious: "Hot, may slow down",
+    critical: "Very hot, slowing down",
+};
+
+function na(v: number | null | undefined, unit: string): string {
+    return v == null ? "n/a" : `${Math.round(v)}${unit}`;
+}
+
+function batteryText(b: MacView["battery"]): string {
+    if (!b || b.pct == null) return "n/a";
+    const pct = `${Math.round(b.pct)}%`;
+    if (b.charging) return `${pct}, charging`;
+    if (b.on_ac) return `${pct}, on power`;
+    if (b.on_ac === false) {
+        const m = b.minutes_left;
+        if (m == null || m <= 0) return `${pct}, on battery`;
+        const h = Math.floor(m / 60);
+        return `${pct}, on battery, about ${h ? `${h} h ` : ""}${Math.round(m % 60)} min left`;
+    }
+    return pct;
+}
+
+function lidText(l: NonNullable<MacView["lid_awake"]>): string {
+    const why = l.reason ? `: ${l.reason}` : "";
+    switch (l.state) {
+        case "on":
+            return "On: the Mac stays awake with the lid closed";
+        case "off":
+            return "Ready: starts with a stream";
+        case "refused":
+            return `Didn't start${why}`;
+        case "stopping":
+            return `Stopping, the Mac will sleep with the lid closed${why}`;
+        case "no-helper":
+            return "Not possible: the Mac's helper isn't installed";
+        default:
+            return "unknown";
+    }
 }
 
 function Row({ label, text }: { label?: string; text: string }) {
@@ -321,6 +385,28 @@ function StatusRows({ s }: { s: State }) {
                 />
             )}
             <CheckRows />
+        </PanelSection>
+    );
+}
+
+function MacRows({ s }: { s: State }) {
+    const m = s.mac;
+    if (!m) return null;
+    if (!m.ok)
+        return (
+            <PanelSection title="Mac">
+                <Row text="Mac status: not available (the host is not running or too old)" />
+            </PanelSection>
+        );
+    return (
+        <PanelSection title="Mac">
+            <Row label="Battery" text={batteryText(m.battery)} />
+            <Row label="Load" text={`CPU ${na(m.cpu_pct, "%")}, GPU ${na(m.gpu_pct, "%")}`} />
+            <Row
+                label="Heat"
+                text={`${m.thermal ? THERMAL_WORDS[m.thermal] : "n/a"}, chip ${na(m.chip_c, " °C")}`}
+            />
+            {m.lid_awake?.setting && <Row label="Lid-closed play" text={lidText(m.lid_awake)} />}
         </PanelSection>
     );
 }
@@ -546,6 +632,7 @@ function Content() {
                 <Problems s={s} run={run} />
             </PanelSection>
             <StatusRows s={s} />
+            <MacRows s={s} />
             <SettingsRows s={s} busy={busy} run={run} />
             <SetupRows s={s} run={run} />
             <AboutSection s={s} />
@@ -560,6 +647,9 @@ export default definePlugin(() => {
     const warningListener = addEventListener<[string]>("warning", (message) => {
         toaster.toast({ title: "deckwire cable", body: message });
     });
+    const macListener = addEventListener<[string]>("mac", (message) => {
+        toaster.toast({ title: "Mac", body: message });
+    });
     return {
         name: "deckwire",
         titleView: <div className={staticClasses.Title}>deckwire</div>,
@@ -568,6 +658,7 @@ export default definePlugin(() => {
         onDismount() {
             removeEventListener("error", errorListener);
             removeEventListener("warning", warningListener);
+            removeEventListener("mac", macListener);
         },
     };
 });
