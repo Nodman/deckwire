@@ -149,7 +149,7 @@ Written in the night of 2 December while the owner slept. Everything below marke
 and waiting for a hardware test; nothing from the improvement list is applied.
 
 1. **Test the pad patches (ready, in `~/Applications/deckwire-dev`, patches 1 to 18):**
-   - 16: client set to "DualSense" still gives back buttons in WoW (it becomes an Edge).
+   - 16: DONE, device-verified 2 December. Client "DualSense" keeps the back buttons in WoW.
    - 17: DONE, device-verified 2 December. Back buttons and rumble work in WoW. The client picker
      has no Elite entry; use the client preset "Cable Elite" (`"gamepad":"xboxelite"`).
    - 18: only a log line. `pf_inject=debug` is on in `host.env` (old file:
