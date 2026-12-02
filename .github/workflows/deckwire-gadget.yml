@@ -58,6 +58,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Type check
         run: pnpm typecheck
+      - name: Panel logic tests
+        run: pnpm test:ui
       - name: Build and package
         run: |
           scripts/package.sh

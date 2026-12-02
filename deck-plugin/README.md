@@ -16,8 +16,8 @@ an Apple Silicon Mac: the Deck's port becomes one composite USB device with
 system unit `deckwire-cable.service`; the panel turns it on and off, sets the mode and shows its
 real state. Nothing runs while the cable is off. See [The panel and the cable service](#the-panel-and-the-cable-service).
 Levels: the unit and the gadget are device-verified (run by hand, `scripts/deckwire-service.py`);
-the plugin is unit-tested and type-checked, the real-kernel test for the unit is written, and the
-plugin has **not** been loaded in Decky on a Deck yet. Test list: [Panel test list](#panel-test-list).
+the plugin is unit-tested and type-checked, the real-kernel test for the unit is written. 0.4.0
+runs on the owner's Deck; the 0.5.0 Mac card has only been rendered in a browser so far. Test list: [Panel test list](#panel-test-list).
 
 Quick links: [Panel](#the-panel-and-the-cable-service) · [Install](#installing-on-a-deck) · [Which mode for which step](#which-mode-for-which-step)
 · [Starting and leaving a stream](#starting-and-leaving-a-stream) · [CLI](#cli-bindeckwire-gadget)
@@ -42,14 +42,14 @@ has exited on its own (for example, refused because a console `up` owns the cabl
 | **Controller** | **Network only (controller over the stream)**, default: `--functions ncm`; the Punktfunk client forwards the pad as a virtual DualSense Edge (host with the HID virtual device entitlement). **USB controller shared with Steam**: `--functions ncm,dualsense --shared`, the fallback for a host without it. Changing it while on restarts the cable (asks first). |
 | **Keep the back buttons for Steam** | Shared mode only: adds `--mask l4,r4,l5,r5`. |
 | **Large packets** | Adds `--mtu 7986` (see [Large packets](#large-packets)). Works with every mode: a mode pick keeps it, the switch keeps the mode. Changing it while on restarts the cable (asks first). Default off. |
-| Status | Cable plugged in or not, USB speed, Mac address leased, firewall opened, the active MTU (with Large packets on; a warning if the kernel kept another), the controller mode the running process really got (`/proc/<pid>/cmdline`), received Mbit/s on the cable and on Wi-Fi. |
-| **Check the cable** | Shown while on. On click only: pings the Mac's leased address with don't-fragment, first at 1500 (shows the round trip), then at the active MTU if Large packets is on. Says in words what failed, e.g. "Large packets do not pass" when the Mac lost its MTU setting. A Mac firewall in stealth mode (off by default) drops pings: the check then says "No answer" even if the link works. |
+| **Details** | A button under the switch, closed by default. Opens: cable plugged in or not, USB speed, Mac address leased, firewall opened, the active MTU (with Large packets on; a warning if the kernel kept another), the controller mode the running process really got (`/proc/<pid>/cmdline`), Mbit/s on the cable (both ways) and received on Wi-Fi, and **Check the cable**. |
+| **Check the cable** | In Details, while on. On click only: pings the Mac's leased address with don't-fragment, first at 1500 (shows the round trip), then at the active MTU if Large packets is on. Says in words what failed, e.g. "Large packets do not pass" when the Mac lost its MTU setting. A Mac firewall in stealth mode (off by default) drops pings: the check then says "No answer" even if the link works. |
 | Warnings | The daemon's hints from `/run/deckwire/link.json` ("Allow accessory", "replug", USB 2 cable, no DHCP request), why a start fails (last journal line), Deck as Controller or another gadget on the port, a cable started by hand or by the old `deckwire-gadget.service` (with a **Stop it** button), and "Wi-Fi busy, cable idle" while a cable is up (STATUS item 15). New warnings also come as toasts while the panel is closed. |
-| Mac | Shown while the Mac holds the cable's lease. Battery (charging, on power or on battery), CPU and GPU load, heat and chip °C, and lid-closed play when the host has it on. Read from the host over the cable ([Mac status](#mac-status)); "not available" with an older host. Toasts for low Mac battery, heat and lid-closed play, also while the panel is closed. |
+| Mac card | First in the panel while the cable is set up by the Mac. Battery icon with percent and time left, CPU, GPU and heat bars, the link bar, a lid-closed play badge ([The Mac card](#the-mac-card)). One quiet line instead when the status can't be read. Toasts for low Mac battery, heat and lid-closed play, also while the panel is closed. |
 | **Update waiting** | The running cable uses older code than the plugin. **Restart the cable** brings the copy up to date. A running unit's files are never changed. |
 
 Everything shown is read from `systemctl show`, `/proc`, sysfs and `/run/deckwire`, never from
-what the panel last asked for. The panel polls once a second only while it is open.
+what the panel last asked for. The panel polls every 2 s, only while it is open.
 
 ### Large packets
 
@@ -76,6 +76,30 @@ Needs the patched host with patch 20 (`mac-host/`); an older host shows "not ava
   back to normal); lid-closed play refused or stopping, with the reason; "The Mac went silent
   after: …" when the Mac stops answering right after a stop.
 - A value the Mac can't read shows "n/a".
+
+### The Mac card
+
+Top of the panel, above the cable switch, so one look after ⋯ gives the Mac's state. Code:
+`src/card.tsx` (drawing), `src/levels.ts` (levels and texts, tested by `pnpm test:ui`).
+
+| Part | Shows | Colours |
+|---|---|---|
+| Battery | Own SVG in the Deck's style: outline, nub, fill by charge, a bolt while charging. Percent, then "2 h 10 min left", "Charging", "On power" or "On battery". | Fill: white normal and on power; green charging; yellow at 30% or less on battery; red at 10% or less on battery (the toast thresholds). |
+| CPU, GPU | Percent and a thin bar. | Green under 70%, yellow 70 to 89%, red 90% and up. |
+| Heat | Chip °C and a bar from 30 to 105 °C. | From the Mac's thermal state: green nominal, yellow fair, red serious or critical. |
+| Link | ↓ received and ↑ sent Mbit/s on the cable, the negotiated USB speed, a bar of the busier direction against that speed. | Blue; yellow when the link is USB 2 (under 5 Gbit/s). |
+| Lid badge | Only when the setting is on and the state is not "off": "Lid-closed play" (green), "refused" (yellow), "stopping" (red), "no helper" (grey); the reason in a line below. | |
+
+- One quiet line instead of the card: "waiting for the Mac to take its address", or "not
+  available: the host is not running or too old". Nothing when the cable is off or not set up.
+- Rates come from `/sys/class/net/<cable>/statistics/{rx,tx}_bytes`, read on each panel poll
+  only (every 2 s, panel open). The full scale is the USB signalling rate (10 Gbit/s): a 600 Mbit/s
+  stream fills about 6% of the bar.
+- No animation, no timers besides the 2 s poll. Colours use Steam's CSS variables
+  (`--gpColor-Green` and others) with fixed fallbacks; the variable names are not checked against
+  the Deck's Steam yet.
+- Render it outside Steam: `node tests/ui/harness/render.mjs out.html` (six states), then open
+  the file or screenshot it with a headless browser.
 
 **Taking over an install by `scripts/deckwire-service.py`:** the panel shows it as it is (on,
 started at boot, its mode, "update waiting" if its copy is older). Nothing is stopped or rewritten
@@ -429,7 +453,7 @@ Network only (default):
 1. In deckwire turn on **Cable to the Mac** and plug in the Mac. Click Allow on the Mac if it
    asks. The panel shows "Connected" and "10.77.90.2 given to the Mac".
 2. Start the stream from the Punktfunk client, to the host at 10.77.90.2, with **Forward
-   controllers** on. The panel's **Received** line shows the stream's Mbit/s on the cable.
+   controllers** on. The Mac card's **Link** row shows the stream's Mbit/s on the cable.
 3. Leave with the client's own leave chord or menu. The cable stays up until you turn it off.
 
 USB controller shared with Steam: see [Sharing the controller with
@@ -694,7 +718,7 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
 6. Switch on, plug in the Mac. Status: Cable "Plugged in, set up by the Mac", USB speed
    "USB 3 (10 Gbit/s)", Mac address "10.77.90.2 given to the Mac", Firewall "Opened for the
    cable", Controller "Network only". ___
-7. Stream from Punktfunk to 10.77.90.2: **Received** shows hundreds of Mbit/s on the cable. ___
+7. Stream from Punktfunk to 10.77.90.2: the card's **Link** row shows hundreds of Mbit/s ↓. ___
 8. Connect Punktfunk to the Mac's Wi-Fi address instead: the "Stream path" warning appears. ___
 9. Replug with a USB 2 cable: the USB 2 warning shows in the panel and as a toast. ___
 10. If the Mac asks "Allow accessory to connect?": the panel and a toast say to click Allow. ___
@@ -732,11 +756,20 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
 
 **Mac status** (host with patch 20)
 
-25. Cable on, Mac leased: the **Mac** section shows battery, CPU, GPU, heat and chip °C; the
-    values change with load (start the game). ___
-26. Quit the host on the Mac: within 10 s the section says "Mac status: not available …", with
-    no toast. Start it again: the values return. ___
+25. Cable on, Mac leased, open ⋯ → deckwire: the **Mac card** is the first thing, above the
+    cable switch; the switch has the focus. Battery, CPU, GPU, heat and chip °C change with load
+    (start the game). ___
+26. Quit the host on the Mac: within a few seconds (panel open) the card becomes one line "Mac status not
+    available …", with no toast. Start it again: the card returns. ___
 27. Mac on battery, panel closed, below 30%: one "Mac battery …" toast, not repeated. ___
+28. Card look next to the Deck's own battery in the QAM header: same style, readable, nothing
+    cut off at the panel's width. Note any colour that looks wrong. ___
+29. Battery states: plug the Mac in (green fill and a bolt, "Charging"), unplug (white fill,
+    time left). Below 30% on battery: yellow fill. ___
+30. During a stream the Link row shows hundreds of Mbit/s ↓ and "10 Gbit/s"; with a USB 2 cable
+    the bar is yellow and the scale says "480 Mbit/s". ___
+31. **Details** opens and closes; Check the cable works from there. No fps drop in the game's
+    overlay while the panel stays open for a minute. ___
 
 ## Device test checklist
 

@@ -18,6 +18,7 @@ import {
 } from "@decky/api";
 import { useEffect, useState } from "react";
 import { FaPlug } from "react-icons/fa";
+import { MacCard, MacReading, QuietLine } from "./card";
 
 // Everything shown is read by the backend from the unit and /run/deckwire
 // (py_modules/sdcd/service.py), never from what the panel last asked for.
@@ -70,31 +71,19 @@ type State = {
     leftovers: string[];
     usb_mode: boolean;
     usb: UsbStatus;
-    traffic: { cable_mbps: number | null; wifi_mbps: number | null } | null;
+    traffic: {
+        cable_mbps: number | null;
+        cable_tx_mbps?: number | null;
+        wifi_mbps: number | null;
+    } | null;
+    link_max_mbps: number | null;
     deck_as_controller_installed: boolean;
     action_error: string | null;
     mac: MacView | null;
 };
 // The Mac's status from the host (mac-host patch 20), read by the backend over the cable.
 // Every number may be null: the Mac couldn't read it.
-type MacView = {
-    ok: boolean;
-    battery?: {
-        pct: number | null;
-        charging: boolean | null;
-        on_ac: boolean | null;
-        minutes_left: number | null;
-    };
-    cpu_pct?: number | null;
-    gpu_pct?: number | null;
-    thermal?: "nominal" | "fair" | "serious" | "critical" | null;
-    chip_c?: number | null;
-    lid_awake?: {
-        setting: boolean | null;
-        state: "off" | "on" | "refused" | "stopping" | "no-helper" | null;
-        reason: string | null;
-    };
-};
+type MacView = MacReading;
 type Run = (fn: () => Promise<State>) => () => void;
 
 const getState = callable<[], State>("get_state");
@@ -109,7 +98,7 @@ const stopOutside = callable<[], State>("stop_outside");
 const setUsbMode = callable<[enabled: boolean], State>("set_usb_mode");
 const getVersion = callable<[], string>("get_version");
 
-const POLL_MS = 1000;
+const POLL_MS = 2000; // the Mac status is fetched at most every 2 s too
 const MAC_IP = "10.77.90.2";
 const MODES = [
     { data: "network", label: "Network only (controller over the stream)" },
@@ -188,49 +177,6 @@ function pathHint(s: State): string | null {
             `it uses Wi-Fi: connect Punktfunk to ${MAC_IP}.`
         );
     return null;
-}
-
-const THERMAL_WORDS: Record<string, string> = {
-    nominal: "Normal",
-    fair: "Warm",
-    serious: "Hot, may slow down",
-    critical: "Very hot, slowing down",
-};
-
-function na(v: number | null | undefined, unit: string): string {
-    return v == null ? "n/a" : `${Math.round(v)}${unit}`;
-}
-
-function batteryText(b: MacView["battery"]): string {
-    if (!b || b.pct == null) return "n/a";
-    const pct = `${Math.round(b.pct)}%`;
-    if (b.charging) return `${pct}, charging`;
-    if (b.on_ac) return `${pct}, on power`;
-    if (b.on_ac === false) {
-        const m = b.minutes_left;
-        if (m == null || m <= 0) return `${pct}, on battery`;
-        const h = Math.floor(m / 60);
-        return `${pct}, on battery, about ${h ? `${h} h ` : ""}${Math.round(m % 60)} min left`;
-    }
-    return pct;
-}
-
-function lidText(l: NonNullable<MacView["lid_awake"]>): string {
-    const why = l.reason ? `: ${l.reason}` : "";
-    switch (l.state) {
-        case "on":
-            return "On: the Mac stays awake with the lid closed";
-        case "off":
-            return "Ready: starts with a stream";
-        case "refused":
-            return `Didn't start${why}`;
-        case "stopping":
-            return `Stopping, the Mac will sleep with the lid closed${why}`;
-        case "no-helper":
-            return "Not possible: the Mac's helper isn't installed";
-        default:
-            return "unknown";
-    }
 }
 
 function Row({ label, text }: { label?: string; text: string }) {
@@ -356,11 +302,27 @@ function CheckRows() {
 }
 
 function StatusRows({ s }: { s: State }) {
+    const [open, setOpen] = useState(false);
     const l = s.link;
     if (!s.unit.on || !l) return null;
     const t = s.traffic;
+    if (!open)
+        return (
+            <PanelSection>
+                <PanelSectionRow>
+                    <ButtonItem layout="below" onClick={() => setOpen(true)}>
+                        Details
+                    </ButtonItem>
+                </PanelSectionRow>
+            </PanelSection>
+        );
     return (
-        <PanelSection title="Status">
+        <PanelSection title="Details">
+            <PanelSectionRow>
+                <ButtonItem layout="below" onClick={() => setOpen(false)}>
+                    Hide details
+                </ButtonItem>
+            </PanelSectionRow>
             <Row label="Cable" text={cableText(l)} />
             {l.udc_state === "configured" && (
                 <Row label="USB speed" text={SPEED_NAMES[l.speed ?? ""] ?? l.speed ?? "unknown"} />
@@ -380,8 +342,8 @@ function StatusRows({ s }: { s: State }) {
             <Row label="Controller" text={modeName(s.running)} />
             {t && (t.cable_mbps !== null || t.wifi_mbps !== null) && (
                 <Row
-                    label="Received"
-                    text={`Cable ${t.cable_mbps ?? "–"} Mbit/s, Wi-Fi ${t.wifi_mbps ?? "–"} Mbit/s`}
+                    label="Traffic"
+                    text={`Cable ↓ ${t.cable_mbps ?? "–"} ↑ ${t.cable_tx_mbps ?? "–"} Mbit/s, Wi-Fi ↓ ${t.wifi_mbps ?? "–"} Mbit/s`}
                 />
             )}
             <CheckRows />
@@ -389,24 +351,28 @@ function StatusRows({ s }: { s: State }) {
     );
 }
 
-function MacRows({ s }: { s: State }) {
+/** The Mac's figures, first in the panel while the cable is up. */
+function TopCard({ s }: { s: State }) {
+    if (!s.unit.on || s.link?.udc_state !== "configured") return null;
     const m = s.mac;
-    if (!m) return null;
-    if (!m.ok)
-        return (
-            <PanelSection title="Mac">
-                <Row text="Mac status: not available (the host is not running or too old)" />
-            </PanelSection>
-        );
+    let quiet: string | null = null;
+    if (!s.link?.net?.leased) quiet = "Mac status: waiting for the Mac to take its address";
+    else if (!m) quiet = "Mac status: waiting";
+    else if (!m.ok) quiet = "Mac status not available: the host is not running or too old";
     return (
-        <PanelSection title="Mac">
-            <Row label="Battery" text={batteryText(m.battery)} />
-            <Row label="Load" text={`CPU ${na(m.cpu_pct, "%")}, GPU ${na(m.gpu_pct, "%")}`} />
-            <Row
-                label="Heat"
-                text={`${m.thermal ? THERMAL_WORDS[m.thermal] : "n/a"}, chip ${na(m.chip_c, " °C")}`}
-            />
-            {m.lid_awake?.setting && <Row label="Lid-closed play" text={lidText(m.lid_awake)} />}
+        <PanelSection>
+            {quiet ? (
+                <QuietLine text={quiet} />
+            ) : (
+                <MacCard
+                    mac={m as MacView}
+                    link={{
+                        rx_mbps: s.traffic?.cable_mbps ?? null,
+                        tx_mbps: s.traffic?.cable_tx_mbps ?? null,
+                        max_mbps: s.link_max_mbps,
+                    }}
+                />
+            )}
         </PanelSection>
     );
 }
@@ -619,6 +585,7 @@ function Content() {
 
     return (
         <>
+            <TopCard s={s} />
             <PanelSection>
                 <PanelSectionRow>
                     <ToggleField
@@ -632,7 +599,6 @@ function Content() {
                 <Problems s={s} run={run} />
             </PanelSection>
             <StatusRows s={s} />
-            <MacRows s={s} />
             <SettingsRows s={s} busy={busy} run={run} />
             <SetupRows s={s} run={run} />
             <AboutSection s={s} />
