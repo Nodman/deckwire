@@ -1,0 +1,220 @@
+# lidawake: lid-closed play, fail-safe
+
+A small root helper. While a Deck stream holds it, the MacBook stays awake with the lid closed
+(`pmset -a disablesleep 1`). Everything else sets it back to 0.
+
+**State: written and unit-tested.** Nothing here has run as root yet. See "Not verified".
+
+- One Swift file, `lidawake.swift`. No dependencies. Built with `swiftc` from the Command Line Tools.
+- Runs as a LaunchDaemon: `/Library/PrivilegedHelperTools/deckwire-lidawake`, label
+  `io.github.deckwire.lidawake`.
+- Listens only on a Unix socket, `/var/run/deckwire/lidawake.sock`. Never on the network.
+- **The daemon owns the `disablesleep` setting.** If you set it yourself with `pmset`, the daemon
+  sets it back within 10 s.
+
+## Fail-safe
+
+`disablesleep 1` only while at least one connection holds it, pings, and no safety stop is active.
+
+| Event | Result | When |
+|---|---|---|
+| Daemon starts (boot, restart after crash, install; also with bad arguments) | Sets 0 | At start |
+| Last holder closes the socket (stream ends, host quits or crashes) | Sets 0 | At once |
+| A holder sends no `ping` for 30 s (host hangs) | Drops that hold, closes it | 30 s |
+| SIGTERM, SIGINT, SIGHUP (shutdown, `launchctl bootout`) | Sets 0, then exits | At once |
+| Daemon killed with `kill -9` or crashes | launchd restarts it; start sets 0 | Up to ~10 s (launchd throttle) |
+| Battery: on battery and charge ≤ 5% | `stopping battery 20`, then 0 | Checked every 10 s and at `hold`; 20 s grace |
+| Thermal: `ProcessInfo.thermalState` ≥ serious | `stopping thermal 20`, then 0 | Same |
+| Battery state unreadable | Treated as below the floor | Same |
+| `pmset` fails or the state does not read back as wanted | On: stop with `off error`. Off: retry every second, log loudly | At once |
+| State read back differs from what the daemon set (someone else ran `pmset`) | Held: stop with `off error readback`. Not held: set 0 again | Within 10 s |
+| `pmset` hangs | Killed after 5 s, counted as a failure | 5 s |
+| Uninstall | `uninstall.sh` sets 0 first | At uninstall |
+
+After a safety stop the daemon does not turn on again until every hold that was live at the stop
+has closed and a new `hold` arrives. No flapping.
+
+## Install
+
+Needs the Command Line Tools (`xcode-select --install`).
+
+```sh
+cd ~/repos/deckwire/mac-host/lidawake
+./test.sh                 # unprivileged; all tests must pass
+sudo ./install.sh         # shows the warning; type yes
+```
+
+- Run it again to update. It stops the old daemon (which sets 0), replaces the binary and plist,
+  and starts the new one.
+- macOS may show "Background Items Added". Leave the item allowed in System Settings › General ›
+  Login Items & Extensions, or the boot reset does not run.
+
+## Check
+
+```sh
+pmset -g | grep SleepDisabled                                   # 0 unless a stream holds it
+ls -l /var/run/deckwire/lidawake.sock                           # owned by you, srw-------
+sudo launchctl print system/io.github.deckwire.lidawake | grep -E 'state|pid'
+/usr/bin/log show --last 10m --predicate 'subsystem == "io.github.deckwire.lidawake"'
+```
+
+(`/usr/bin/log`, because `log` is a zsh builtin.) The log has one line per state change: `hold`, `refused`, `power on`, `power off`,
+`stopping in 20s: battery 5% floor 5%`, `stopped`, `timeout`. Failures are logged as faults.
+
+## Uninstall
+
+```sh
+sudo ~/repos/deckwire/mac-host/lidawake/uninstall.sh
+```
+
+Sets `disablesleep 0`, stops the daemon, removes the binary, the plist and `/var/run/deckwire`.
+
+## Client protocol
+
+For the host patch (`lid_awake.rs`) and for manual tests with `nc -U`.
+
+- Transport: Unix stream socket `/var/run/deckwire/lidawake.sock`. Only the installing user's uid
+  and root may connect (file mode 0600 and a peer-uid check). Others get `refused not-allowed`.
+- Lines are ASCII and end with `\n`. A client line may be at most 128 bytes, or the daemon closes the
+  connection. Case and surrounding spaces are ignored.
+- Client → daemon:
+  - `hold`: keep the Mac awake while this connection lives. On a connection that already holds, it
+    acts as `ping`.
+  - `ping`: keep-alive and state query. After `hold`, send it at least every 10 s.
+  - Any connection with no `hold` or `ping` for 30 s gets `off timeout no ping` and is closed.
+  - Anything else: answered `refused bad-command`; it does not count as a ping.
+- Daemon → client: exactly one state line per client line, plus unsolicited lines when the state
+  changes (`stopping`, `off`). Do not match replies to requests; keep the last line as the state.
+- State line grammar: `<state> <reason> [<seconds>] [detail…]`, split on spaces.
+
+  | Line | Meaning |
+  |---|---|
+  | `on` | Held. `disablesleep` is 1 and was read back. |
+  | `refused <reason> [detail]` | Hold not granted. Nothing changed. |
+  | `stopping <reason> <seconds> [detail]` | Safety stop. Off in `<seconds>`. Still held until then. |
+  | `off <reason> [detail]` | Not held by this connection. |
+
+- Reasons: `idle` (this connection never held), `battery`, `thermal`, `timeout`, `shutdown`,
+  `error`, `bad-command`, `busy` (more than 16 connections), `not-allowed`.
+  Detail is free text for logs, e.g. `battery 4% floor 5%`, `thermal serious`,
+  `error power-on-failed`, `error readback`, `timeout no ping`.
+- Release: close the connection. That is the only release.
+- After `refused`: the client may send `hold` again later on the same connection (at most once per
+  10 s), e.g. once the Mac is on AC.
+- After `off <reason>` on a connection that held: that connection is done. `hold` on it answers the
+  same `off`. Keep it open (and pinging) until the session ends, or close it. While it is open, new
+  holds on other connections are refused with the same reason. Do not reconnect to hold again in
+  the same session.
+- After `off timeout`: the daemon closes the connection.
+- After `off shutdown`, or EOF with no `off` (daemon stopped or crashed): the hold is gone. The
+  client may reconnect after 5 s and send `hold` again; the daemon checks battery and thermal
+  again at `hold`.
+- An unknown state word means off.
+
+Example:
+
+```
+→ hold
+← on
+→ ping
+← on
+                      (battery reaches 5%)
+← stopping battery 20 5% floor 5%
+→ ping
+← stopping battery 12 5% floor 5%
+← off battery 5% floor 5%
+→ ping
+← off battery 5% floor 5%
+```
+
+## Tests
+
+`./test.sh` runs everything without root and without the real `pmset`:
+
+- Unit (`tests/CoreTests.swift`): the decision logic as pure functions. Hold, refcount, ping timeout,
+  battery and thermal at `hold` and while held, grace, no re-on, immediate stop on errors, bad
+  input. Also reads the real `SleepDisabled` from IORegistry (must match `ioreg`) and the real
+  sensors, and checks the command timeout.
+- End-to-end (`tests/e2e.py`): the real daemon binary in its test build, a temp socket, and
+  `tests/fake-pmset.sh`, which records calls and can fail on request. Covers: start sets 0; hold →
+  1; EOF → 0; ping timeout → 0; two holds, one leaves → still 1; floor at hold → refused, never 1;
+  raised floor, and a floor below 5% is ignored; floor while held → stopping, then 0 after the
+  grace; no re-on after a stop; thermal; SIGTERM, SIGINT, SIGHUP → 0; `kill -9` then restart → 0;
+  `pmset` failure and a readback mismatch → `off error` and 0; off failure → retried; outside
+  changes corrected; bad and long lines; connection limit; socket mode 0600.
+- Release build: has no test hooks, and refuses to run without root.
+
+Test hooks:
+
+- Exist only when compiled with `-D LIDAWAKE_TEST_HOOKS`: the fake `pmset` path, a state file for
+  read-back, a sensor file, and short timings (`LIDAWAKE_TEST_*` environment variables).
+- The test build refuses to run as root, and refuses to start without a fake `pmset`.
+- `install.sh` builds without the flag. `test.sh` checks the release binary has no `LIDAWAKE_TEST`
+  string.
+- The one option in the release build is `--battery-floor N`. It can only raise the floor above
+  5%. The installer does not set it.
+
+## Manual tests on the Mac (owner, after install)
+
+Terminal A holds, terminal B checks. Run the steps in order.
+
+1. After install: `pmset -g | grep SleepDisabled` → 0. Socket owned by you, `srw-------`.
+2. Hold. A: `(echo hold; while sleep 5; do echo ping; done) | nc -U /var/run/deckwire/lidawake.sock`
+   prints `on` every 5 s. B: `pmset -g | grep SleepDisabled` → 1.
+3. Close. Ctrl-C in A. B → 0 at once.
+4. Kill the client. Start A again (→ 1). B: `pkill -9 -x nc` → 0 at once.
+5. Ping timeout. A: `(echo hold; sleep 45) | nc -U /var/run/deckwire/lidawake.sock` → `on`, then
+   after 30 s `off timeout no ping`. B → 0.
+6. Daemon killed while held. Start A (→ 1). B: `sudo pkill -9 -x deckwire-lidawake`. A ends.
+   Within ~10 s: `sudo launchctl print system/io.github.deckwire.lidawake | grep pid` shows a new
+   pid, and `pmset -g | grep SleepDisabled` → 0. Note how long it stayed 1.
+7. Reboot while held. Start A (→ 1), then `sudo reboot`. After boot → 0 (the SIGTERM path).
+8. Boot reset without SIGTERM:
+   `sudo launchctl bootout system/io.github.deckwire.lidawake; sudo pmset -a disablesleep 1; sudo reboot`.
+   After boot → 0 and the daemon runs.
+9. Battery floor, with a test floor of 100%:
+   - `sudo launchctl bootout system/io.github.deckwire.lidawake`
+   - C: `sudo /Library/PrivilegedHelperTools/deckwire-lidawake --uid "$(id -u)" --battery-floor 100`
+     (foreground; it logs to the terminal).
+   - Unplug power. A → `refused battery NN% floor 100%`. B → 0.
+   - Plug in. A → `on`. Unplug. Within 10 s A shows `stopping battery 20 …`, after 20 s
+     `off battery …`. B → 0.
+   - Plug in. A new A (second terminal) → `refused battery …` while the first A is still open.
+   - Ctrl-C in C → 0. Then
+     `sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.deckwire.lidawake.plist`.
+10. Lid. Hold in A, on battery, close the lid for 2 minutes, open: A printed all the time
+    (`pmset -g log | grep -iE 'sleep|wake'` shows no sleep). Then end A with the lid closed: the Mac
+    sleeps.
+11. Another user cannot connect: `sudo -u nobody nc -U /var/run/deckwire/lidawake.sock` → refused.
+12. Uninstall: `sudo ./uninstall.sh` → 0, files gone.
+
+## Not verified
+
+Everything that needs root. Checked only by tests with the fake `pmset`:
+
+- Real `pmset -a disablesleep 1/0` from the daemon, and that IORegistry `SleepDisabled` changes
+  within the 2 s read-back window. If it lags longer, every hold fails safe with
+  `off error power-on-failed`.
+- launchd: RunAtLoad and KeepAlive restart, its restart delay, bootstrap after bootout, and the
+  "Background Items" approval.
+- Socket in `/var/run/deckwire` with `chown` to the user; peer-uid refusal for another user.
+- `ProcessInfo.thermalState` inside a root daemon under real heat. Never forced.
+- Battery percent from IOPS on battery power, and the 5% stop on a real drain. Never test by
+  draining to 0.
+- What macOS does with `SleepDisabled = 1` at critical battery or thermal "sleeping" level. Unknown;
+  that is why the daemon stops first.
+- Lid-closed play with `disablesleep 1` set by hand worked on 2 December 2026 (one short run). Not yet
+  through this daemon.
+
+## Residual risks
+
+Paths where `disablesleep` could stay 1, and why they are accepted:
+
+- A local process of your own uid holds and pings forever (a stuck host that still pings, a
+  forgotten `nc` loop). The daemon cannot tell it from a live stream. Battery and thermal stops still
+  apply.
+- The daemon is SIGKILLed and launchd does not restart it (it was disabled first). Needs root.
+- The files are deleted by hand without `uninstall.sh` and the Mac then loses power while held.
+  Use `uninstall.sh`.
+- `pmset` keeps failing. The daemon retries every second and logs faults; nothing else can set 0.
+- A hang inside a system call the daemon does not time out (IOKit reads). No watchdog.
