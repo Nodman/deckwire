@@ -9,7 +9,7 @@ import os
 import time
 
 import decky
-from sdcd import macstatus, usb, wired
+from sdcd import gadget, macstatus, usb, wired
 from sdcd.service import Cable, CableError
 
 WATCH_EVERY = 2.0  # seconds between looks at the cable's warnings, for toasts
@@ -39,7 +39,8 @@ def has_deck_as_controller(plugins: list[dict]) -> bool:
 
 
 class Traffic:
-    """Bits received per second on the cable and on Wi-Fi, between two calls."""
+    """Bits per second on the cable (both ways) and received on Wi-Fi, between two calls.
+    Read only when the panel asks (get_state)."""
 
     def __init__(self, sysfs: str = "/sys"):
         self.sysfs = sysfs
@@ -52,17 +53,19 @@ class Traffic:
         except OSError:
             return []
 
-    def _rx(self, ifname: str) -> int | None:
+    def _bytes(self, ifname: str, way: str = "rx") -> int | None:
         try:
-            with open(os.path.join(self.sysfs, "class/net", ifname, "statistics/rx_bytes")) as f:
+            with open(os.path.join(self.sysfs, "class/net", ifname, f"statistics/{way}_bytes")) as f:
                 return int(f.read())
         except (OSError, ValueError):
             return None
 
     def sample(self, cable_if: str | None, now: float | None = None) -> dict | None:
+        """cable_mbps (received), cable_tx_mbps (sent), wifi_mbps (received)."""
         now = time.monotonic() if now is None else now
-        wifi = [self._rx(n) for n in self.wifi()]
-        counts = {"cable": self._rx(cable_if) if cable_if else None,
+        wifi = [self._bytes(n) for n in self.wifi()]
+        counts = {"cable": self._bytes(cable_if) if cable_if else None,
+                  "cable_tx": self._bytes(cable_if, "tx") if cable_if else None,
                   "wifi": sum(x for x in wifi if x is not None) if any(
                       x is not None for x in wifi) else None}
         last, self.last = self.last, (now, counts)
@@ -224,6 +227,8 @@ class Plugin:
         link = s["link"] or {}
         net = link.get("net") or {}
         s["traffic"] = self.traffic.sample(net.get("ifname") or link.get("ncm_ifname"))
+        s["link_max_mbps"] = (gadget.speed_mbps(link.get("speed"))
+                              if link.get("udc_state") == "configured" else None)
         s["usb"] = usb.drd_status()
         plugins_dir = os.path.dirname(decky.DECKY_PLUGIN_DIR.rstrip("/"))
         s["deck_as_controller_installed"] = has_deck_as_controller(installed_plugins(plugins_dir))

@@ -74,8 +74,10 @@ def test_load_reload_and_power(world):
         p = await load(main)
         s = await p.get_state()
         assert s["state"] == "off" and s["leftovers"] == [] and fake.verbs() == []
+        assert s["link_max_mbps"] is None
         s = await p.set_power(True)
         assert s["state"] == "on" and s["action_error"] is None
+        assert s["link_max_mbps"] == 10000  # the bar's full scale: the negotiated USB speed
         await unload(p)  # Decky reload: the cable keeps running
         assert fake.units[UNIT_NAME]["active"] == "active"
         p = await load(main)
@@ -173,15 +175,29 @@ def test_traffic_rates(tmp_path, monkeypatch):
         if wireless:
             os.makedirs(net / name / "wireless")
 
-    def rx(name, value):
-        (net / name / "statistics/rx_bytes").write_text(str(value))
+    def rx(name, value, way="rx"):
+        (net / name / f"statistics/{way}_bytes").write_text(str(value))
     t = main.Traffic(str(tmp_path))
     rx("usb0", 0)
+    rx("usb0", 0, "tx")
     rx("wlan0", 0)
     assert t.sample("usb0", now=0.0) is None
-    rx("usb0", 75_000_000)  # 600 Mbit in 1 s
-    rx("wlan0", 125_000)
-    assert t.sample("usb0", now=1.0) == {"cable_mbps": 600.0, "wifi_mbps": 1.0}
+    rx("usb0", 150_000_000)  # 600 Mbit in 2 s, the panel's poll
+    rx("usb0", 3_000_000, "tx")
+    rx("wlan0", 250_000)
+    assert t.sample("usb0", now=2.0) == {"cable_mbps": 600.0, "cable_tx_mbps": 12.0,
+                                         "wifi_mbps": 1.0}
+    rx("usb0", 100, "tx")  # counter reset (interface rebuilt): no negative rate
+    assert t.sample("usb0", now=4.0)["cable_tx_mbps"] is None
+    assert t.sample(None, now=6.0) == {"cable_mbps": None, "cable_tx_mbps": None,
+                                       "wifi_mbps": 0.0}
+
+
+def test_link_full_scale():
+    from sdcd import gadget
+    assert gadget.speed_mbps("super-speed-plus") == 10000
+    assert gadget.speed_mbps("high-speed") == 480
+    assert gadget.speed_mbps(None) is None and gadget.speed_mbps("weird") is None
 
 
 MAC_STATUS = {"battery": {"pct": 50.0, "charging": False, "on_ac": False, "minutes_left": 90.0},

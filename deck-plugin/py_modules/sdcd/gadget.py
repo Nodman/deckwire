@@ -279,6 +279,15 @@ def udc_attr(udc: str | None, name: str, sysfs: str = SYSFS) -> str | None:
 
 # Link speeds slowest first, as the kernel names them (current_speed, maximum_speed, max_speed).
 SPEED_ORDER = ("low-speed", "full-speed", "high-speed", "super-speed", "super-speed-plus")
+# Signalling rate per direction, the full scale of the panel's link bar.
+SPEED_MBPS = {"low-speed": 1.5, "full-speed": 12, "high-speed": 480, "super-speed": 5000,
+              "super-speed-plus": 10000}
+
+
+def speed_mbps(speed: str | None) -> float | None:
+    return SPEED_MBPS.get(speed or "")
+
+
 SLOW_NAMES = {"low-speed": "USB 1 (1.5 Mbit/s)", "full-speed": "USB 1 (12 Mbit/s)",
               "high-speed": "USB 2 (480 Mbit/s)"}
 
