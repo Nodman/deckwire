@@ -13,16 +13,17 @@ failures = []
 
 
 class Daemon:
-    def __init__(self, sensors="ac 80 0", args=(), state="0", lid="0 1"):
+    def __init__(self, sensors="ac 80 0", args=(), state="0", lid="0 1", fail0=False):
         # Short path: sun_path is 104 bytes.
         self.dir = tempfile.mkdtemp(prefix="lw.", dir="/tmp")
         self.sock = os.path.join(self.dir, "run", "s.sock")
         self.write("sensors", sensors)
         self.write("state", state)
         self.write("lid", lid)
+        if fail0: self.write("fail0", "")
         self.err = open(self.path("stderr"), "w")
         self.p = subprocess.Popen([BIN, "--socket", self.sock, *args], env=self.env(), stderr=self.err)
-        until(lambda: os.path.exists(self.sock), 3, "socket appears")
+        until(lambda: os.path.exists(self.sock), 8, "socket appears")
 
     def path(self, name): return os.path.join(self.dir, name)
 
@@ -734,13 +735,38 @@ def sleepnow_failure_logged():
 
 
 @test
-def sleepnow_timeout_not_alarming():
+def sleepnow_hang_without_sleep_is_loud():
     d = Daemon(lid="1 1")
     try:
         d.write("hangsleep", "")
         release_with_lid(d)
-        until(lambda: "gave no exit code within 5 s" in d.log(), 8, "logged as normal")
-        eq("ERROR pmset sleepnow" in d.log(), False, "not a fault")
+        until(lambda: "ERROR pmset sleepnow gave no exit code" in d.log(), 8, "fault: the Mac did not sleep")
+    finally: d.stop()
+
+
+@test
+def start_reset_failed_then_real_stream_sleeps():
+    d = Daemon(lid="1 1", state="0", fail0=True)
+    try:
+        until(lambda: "power off at start failed" in d.log(), 3, "start reset failed")
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold before any off succeeded")
+        os.remove(d.path("fail0"))
+        c.close()
+        until(lambda: d.state() == "0", 2, "off")
+        until(lambda: d.sleeps() == 1, 2, "ordinary off rule: sleep after the normal delay")
+    finally: d.stop()
+
+
+@test
+def held_again_not_loud():
+    d = Daemon(lid="garbage")
+    try:
+        release_with_lid(d)
+        b = d.client()
+        eq(b.cmd("hold"), "on", "hold within the delay")
+        until(lambda: "no sleep request: a hold is active again" in d.log(), 2, "plain note")
+        eq("lid state unreadable" in d.log(), False, "lid not read while held")
     finally: d.stop()
 
 

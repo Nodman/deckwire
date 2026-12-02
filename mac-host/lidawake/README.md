@@ -50,15 +50,18 @@ Lid sleep:
 - At daemon start it reads `SleepDisabled` before the reset. It checks the lid only if that was 1
   (a crash or power loss left it on) or unreadable (counted as 1: the Mac may be in a bag), and
   only after 15 s, above the host's 5 s reconnect. So a normal boot never requests sleep, and a
-  host that reconnects after a helper restart mid-stream cancels it. The first off after a failed
-  start reset also uses this rule.
+  host that reconnects after a helper restart mid-stream cancels it. If the start reset fails, the
+  first later off uses this rule, unless power was turned on in between (then it is an ordinary
+  off).
 - It runs `pmset sleepnow` (5 s timeout) only if: no hold is active again, `SleepDisabled` reads
   back 0, the lid is closed, and CausesSleep is Yes. CausesSleep No means an external display
   (clamshell mode): no sleep.
 - The 5 s delay lets the Deck reconnect after a quick session restart without the Mac sleeping.
 - Log: `lid closed: requesting sleep (power off: <why>)`. Skips with the lid closed are logged;
-  loudly (fault) when the lid state or `SleepDisabled` cannot be read. A `sleepnow` that gives no
-  exit code in 5 s is logged as normal: the timeout clock counts the sleep itself.
+  loudly (fault) when the lid state or `SleepDisabled` cannot be read. A `sleepnow` with no exit
+  code (killed after 5 s, or not started) is a note only if the Mac slept meanwhile (monotonic
+  clock ran over 1 s ahead of `CLOCK_UPTIME_RAW`); otherwise a fault. A hold active again at the
+  check is a plain note; the lid is not read then.
 - Not on SIGTERM: a shutdown or `bootout` does not request sleep.
 - A lid closed after the off needs nothing: with `disablesleep` 0 macOS sleeps on lid close.
 
@@ -178,7 +181,8 @@ Example:
   external display → none; lid unreadable → none, loud; new hold within the delay → none; a hold
   that comes and goes → one sleep; a refused hold does not block it; battery stop, thermal stop
   and ping timeout → sleep; SIGTERM → none; no read-back 0 → none, loud; `sleepnow` failure loud,
-  `sleepnow` timeout not; start: was 0 → none, was 1 or unreadable → sleep after the start
+  `sleepnow` hang without a sleep loud; hold active again → note only; failed start reset, then a
+  real stream → ordinary off rule; start: was 0 → none, was 1 or unreadable → sleep after the start
   delay, host reconnect inside it → none.
 - Unit tests also pin the defaults (10 s check, 20 s grace, 30 s ping timeout, 5 s `pmset` timeout,
   5 s lid-sleep delay, 15 s at start, 5% floor), cover the lid-sleep decision, read the real lid state (must

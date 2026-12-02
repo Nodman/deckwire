@@ -61,6 +61,16 @@ func shouldSleep(held: Bool, readback: Bool?, lid: Lid?) -> Bool {
     !held && readback == false && lid?.closed == true && lid?.causesSleep == true
 }
 
+// nil exit code is normal only if the Mac slept while pmset ran.
+func sleepnowResult(_ rc: Int32?, slept: Bool) -> (loud: Bool, text: String) {
+    switch rc {
+    case 0?: return (false, "pmset sleepnow done")
+    case let c?: return (true, "pmset sleepnow failed (exit \(c))")
+    case nil where slept: return (false, "pmset sleepnow returned after the Mac slept")
+    case nil: return (true, "pmset sleepnow gave no exit code (spawn failed, killed or hung 5 s); Mac did not sleep")
+    }
+}
+
 // Critical heat skips the grace.
 func isUrgent(_ s: Sensors) -> Bool { s.thermal >= 3 }
 
@@ -198,6 +208,7 @@ struct Core {
 // MARK: - System access
 
 func monotonicNow() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1e9 }
+func uptimeNow() -> Double { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 }  // stops during sleep
 
 let osLog = Logger(subsystem: LOG_SUBSYSTEM, category: "daemon")
 
@@ -582,6 +593,7 @@ final class Daemon {
         if core.wantOn && applied != true {
             if power.set(true) {
                 applied = true
+                startWasOn = nil  // the next off is an ordinary off
                 note("power on holders=\(core.holders)")
             } else {
                 applied = nil
@@ -635,22 +647,23 @@ final class Daemon {
     func lidSleep() {
         guard let due = sleepDue, monotonicNow() >= due.at else { return }
         sleepDue = nil
+        let held = core.wantOn || applied != false
+        if held { note("no sleep request: a hold is active again"); return }
         guard let lid = power.lid() else { loud("lid state unreadable; no sleep request"); return }
         let rb = power.read()
-        guard shouldSleep(held: core.wantOn || applied != false, readback: rb, lid: lid) else {
+        guard shouldSleep(held: held, readback: rb, lid: lid) else {
             if lid.closed {
-                let msg = "lid closed, no sleep request: causesSleep=\(lid.causesSleep) held=\(core.wantOn) readback=\(rb.map { $0 ? "1" : "0" } ?? "unknown")"
+                let msg = "lid closed, no sleep request: causesSleep=\(lid.causesSleep) readback=\(rb.map { $0 ? "1" : "0" } ?? "unknown")"
                 if rb == nil { loud(msg) } else { note(msg) }
             }
             return
         }
         note("lid closed: requesting sleep (power off: \(due.why))")
-        switch runCommand(cfg.pmset, ["sleepnow"], timeout: COMMAND_TIMEOUT_S) {
-        case 0?: break
-        // The timeout clock counts sleep, so a sleep while waiting ends here.
-        case nil: note("pmset sleepnow gave no exit code within 5 s (normal if the Mac slept meanwhile)")
-        case let rc?: loud("pmset sleepnow failed (exit \(rc))")
-        }
+        let m0 = monotonicNow(), u0 = uptimeNow()
+        let rc = runCommand(cfg.pmset, ["sleepnow"], timeout: COMMAND_TIMEOUT_S)
+        let slept = (monotonicNow() - m0) - (uptimeNow() - u0) > 1
+        let r = sleepnowResult(rc, slept: slept)
+        if r.loud { loud(r.text) } else if rc != 0 { note(r.text) }
     }
 
     var lastPhase: Phase = .normal

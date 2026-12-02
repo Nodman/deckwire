@@ -171,6 +171,14 @@ func testShouldSleep() {
     expect(!shouldSleep(held: false, readback: false, lid: nil), "lid unknown: no sleep")
 }
 
+func testSleepnowResult() {
+    expect(!sleepnowResult(0, slept: false).loud, "exit 0 is fine")
+    expect(sleepnowResult(1, slept: false).loud, "exit 1 is a fault")
+    expect(sleepnowResult(1, slept: true).loud, "exit 1 is a fault even after sleep")
+    expect(!sleepnowResult(nil, slept: true).loud, "no exit code after a sleep is normal")
+    expect(sleepnowResult(nil, slept: false).loud, "no exit code without a sleep is a fault")
+}
+
 func testDefaults() {
     let c = Config()
     expect(c.check == 10 && DEFAULT_CHECK_S == 10, "check every 10 s")
@@ -304,6 +312,7 @@ enum Tests {
         testStopWhileHeld()
         testCriticalSkipsGrace()
         testShouldSleep()
+        testSleepnowResult()
         testDefaults()
         testReleaseArgs()
         testHoldDuringGraceRefused()
