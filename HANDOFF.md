@@ -148,7 +148,7 @@ it work on the Deck and Mac; **CI**; **unit** = tests on the build Mac only; **n
 ### What is installed where, right now
 
 - **Mac, `~/Applications/deckwire-dev/Punktfunk Host.app`:** patches 1 to 21 (unsigned binary sha256
-  starts `2a6b987c`, branch commit 6efd05f, plus the new web console payload). Installed at about 13:10 UTC on 2 December and
+  starts `2a6b987c`, branch commit 2e64a90, plus the new web console payload). Installed at about 13:10 UTC on 2 December and
   **not started yet**: the owner left before starting it. Nothing of patches 20 and 21 has run in
   the installed host. The lid-closed setting is off; `pmset -g | grep SleepDisabled` is 0.
 - **Mac, helper:** **not installed.**
@@ -168,10 +168,10 @@ to `main`; `patch-21`, `lid-awake` and `mac-status` are pushed as branches.
 
 | Part | Branch (worktree) | Commit | Level |
 |---|---|---|---|
-| Patch 20: read-only Mac status, `GET /deckwire/v1/status` on port 47970, cable peers only | inside `patch-21` (`~/repos/deckwire-patch21`) | 6efd05f | unit; the reader ran on this Mac |
+| Patch 20: read-only Mac status, `GET /deckwire/v1/status` on port 47970, cable peers only | inside `patch-21` (`~/repos/deckwire-patch21`) | 2e64a90 | unit; the reader ran on this Mac |
 | Plugin 0.4.0: "Mac" section, toasts at 30% and 10% Mac battery, heat, lid-awake states | `mac-status` (`~/repos/deckwire-macstatus`) | ee901dc | unit; CI green (run 46881107937) |
 | Helper `deckwire-lidawake`: root LaunchDaemon in `mac-host/lidawake/` | `lid-awake` (`~/repos/deckwire-lidawake`) | b985e04 | unit 87, e2e 30 with a fake `pmset`; nothing ran as root |
-| Patch 21: the host holds the helper during a native session; toggle in the web console (Settings, System); real `lid_awake` state in the status JSON | `patch-21` | 6efd05f | unit; the client ran against the helper's test build |
+| Patch 21: the host holds the helper during a native session; toggle in the web console (Settings, System); real `lid_awake` state in the status JSON | `patch-21` | 2e64a90 | unit; the client ran against the helper's test build |
 
 - **Owner's decisions:** Deck toasts at 30% and 10% Mac battery. The helper stops at 5% battery
   (20 s warning first) and at thermal "serious" (at "critical" at once). The switch is a toggle in
@@ -179,7 +179,7 @@ to `main`; `patch-21`, `lid-awake` and `mac-status` are pushed as branches.
 - **Reviews:** an independent agent reviewed the helper (4 should-fix, all fixed in b985e04) and
   patch 21 (3 should-fix: a wedged stream thread kept the hold, toggle off mid-session, a Sleep
   race; all fixed in 2a04ce5). A re-check of those fixes confirmed them and found that GameStream
-  (Moonlight) sessions still took a hold with no wedge protection; fixed in 6efd05f: only native
+  (Moonlight) sessions still took a hold with no wedge protection; fixed in 2e64a90: only native
   and browser sessions hold. That last commit (4 small changes) is unit-tested and not re-reviewed.
   The reviewer's verdict for 2a04ce5: safe for a supervised test with the native client.
 - **Fail-safe summary:** sleep is allowed again at stream end and at host quit or crash (at once),
