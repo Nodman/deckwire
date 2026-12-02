@@ -14,7 +14,7 @@ import kit
 
 def test_deck_snapshot_records_the_live_gadget(tmp_path):
     script = os.path.join(kit.PHASE0, "deck_snapshot.sh")
-    with kit.Up("--functions", "ncm,dualsense,mousekbd", "--identity", "sony") as up:
+    with kit.Up() as up:
         up.wait_started()
         assert kit.host_device(0x054C, 0x0DF2)
         r = kit.sh("bash", script, "it-ncm-super", "--out", str(tmp_path), check=False, timeout=120)
@@ -27,15 +27,14 @@ def test_deck_snapshot_records_the_live_gadget(tmp_path):
         summary = files["summary.txt"]
         assert "dummy_udc.0: state=configured current_speed=super-speed maximum_speed=super-speed" in summary
         assert "gadget deckwire: idVendor=0x054c idProduct=0x0df2 max_speed=super-speed-plus UDC=dummy_udc.0" in summary
-        assert "hid.dualsense" in summary and "hid.mousekbd" in summary and "ncm.usb0" in summary
+        assert "ncm.usb0" in summary and "hid." not in summary
         assert "10.77.90.1/30" in summary
         status = json.loads(files["gadget_status.json"])
         assert status["owner"] == "deckwire-gadget" and status["speed"] == "super-speed"
         assert "speed: super-speed" in files["gadget_status.txt"]
         cfg = files["configfs.txt"]
-        assert "function link: hid.dualsense" in cfg and "function link: ncm.usb0" in cfg
-        assert "ifname: usb0" in cfg and "no_out_endpoint: 1" in cfg
-        assert "report_desc: (hex)  05 01" in cfg and "\ufffd" not in cfg  # readable text
+        assert "function link: ncm.usb0" in cfg and "function link: hid." not in cfg
+        assert "ifname: usb0" in cfg and "\ufffd" not in cfg  # readable text
         assert "== gadget netdev usb0" in files["net.txt"]
         assert "configfs-gadget" in files["kernel.txt"] or "deckwire" in files["kernel.txt"], \
             files["kernel.txt"][-2000:]
@@ -62,7 +61,7 @@ def test_deck_power_log_runs_and_summarises(tmp_path):
         for k, v in values.items():
             (d / k).write_text(v + "\n")
     script = os.path.join(kit.PHASE0, "deck_power_log.sh")
-    with kit.Up("--functions", "ncm", "--identity", "neutral") as up:
+    with kit.Up() as up:
         up.wait_started()
         r = kit.sh("bash", script, "--minutes", "1", "--interval", "5", "--label", "it",
                    "--out", str(tmp_path / "out"), check=False, timeout=150,

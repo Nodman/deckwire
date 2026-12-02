@@ -270,6 +270,12 @@ and repeat once (the deckwire gadget will provide both later).
 
 ## Test 3: one gadget carrying network and controller, and at what speed?
 
+> **Historical.** Run on the owner's Deck and Mac on 30 November 2026 with the tree at `7a065a1`
+> (results recorded in `76744d0`, see `STATUS.md`). The controller and mouse/keyboard functions and
+> the `--functions`, `--identity` and `--grab` flags it uses were removed in plugin 0.6.0; `up` now
+> accepts and ignores them, so the commands below build the network gadget only. To repeat this
+> test as it was, check out `7a065a1` (any commit before plugin 0.6.0 works).
+
 **Why:** the plan puts video (network), the controller and mouse/keyboard on one USB gadget.
 Unknowns: does macOS accept a DualSense that also has a network interface, does the Deck's port
 train at USB 3 speed in device mode, and how fast is the Mac to Deck direction (the one video

@@ -1,4 +1,4 @@
-"""The composite gadget on a real kernel: build, bind, what the host enumerates, status, down.
+"""The network gadget on a real kernel: build, bind, what the host enumerates, status, down.
 
 Proves: configfs accepts the plugin's attributes in the plugin's order; libcomposite binds the
 gadget to a UDC; Linux's USB host stack enumerates it with the descriptors asserted below at
@@ -14,9 +14,7 @@ import pytest
 
 import kit
 
-SETS = ["dualsense", "ncm,dualsense", "ncm,dualsense,mousekbd", "ncm"]
-EDGE_VID, EDGE_PID = 0x054C, 0x0DF2
-NEUTRAL_VID, NEUTRAL_PID = 0x1D6B, 0x0104
+EDGE_VID, EDGE_PID = 0x054C, 0x0DF2  # the identity the Mac knows (tests/test_identity.py)
 # speed option -> (sysfs `speed` on the host side, UDC current_speed, bcdUSB the host sees)
 # The bcdUSB the plugin writes is not what the host sees: composite.c sets it from the speed
 # actually connected at, on a SuperSpeed-capable controller (dummy_hcd here, dwc3 on the Deck)
@@ -25,113 +23,82 @@ NEUTRAL_VID, NEUTRAL_PID = 0x1D6B, 0x0104
 SPEEDS = {"high-speed": ("480", "high-speed", 0x0210),
           "super-speed": ("5000", "super-speed", 0x0320),
           "super-speed-plus": ("5000", "super-speed", 0x0320)}
-HID, CDC, CDC_DATA = 3, 2, 10
+CDC, CDC_DATA = 2, 10
+# What a cable.env from before 0.6.0 may hold: accepted, ignored, same gadget.
+OLD_FLAGS = ("--functions", "ncm,dualsense,mousekbd", "--identity", "neutral", "--shared",
+             "--mask", "l4,r4,l5,r5")
 
 
-def expected_interfaces(functions: str) -> list[tuple]:
-    out = []
-    names = functions.split(",")
-    if "dualsense" in names:
-        out.append(("dualsense", HID))
-    if "mousekbd" in names:
-        out.append(("mousekbd", HID))
-    if "ncm" in names:
-        out += [("ncm", CDC), ("ncm-data", CDC_DATA)]
-    return out
+def check_enumerated(up, speed: str, tag: str) -> str:
+    """The host's and the plugin's view of a running `up`; returns the host's device path."""
+    first = up.wait_started()
+    dev = kit.host_device(EDGE_VID, EDGE_PID)
+    assert dev, f"the host never enumerated {EDGE_VID:04x}:{EDGE_PID:04x}:\n{up.stderr()}"
+    host_speed, udc_speed, bcd = SPEEDS[speed]
+
+    desc = kit.parse_descriptors(dev)
+    kit.save(f"lsusb-{tag}.txt", kit.sh("lsusb", "-v", "-d", f"{EDGE_VID:04x}:{EDGE_PID:04x}",
+                                        check=False).stdout)
+    strings = kit.usb_strings(dev)
+    assert strings["speed"] == host_speed
+    assert desc["bcdUSB"] == bcd
+    assert (desc["idVendor"], desc["idProduct"]) == (EDGE_VID, EDGE_PID)
+    assert (desc["class"], desc["subclass"], desc["protocol"]) == (0xEF, 0x02, 0x01)
+    iads = desc["configs"][0]["iads"]
+    assert [(i["first"], i["count"], i["class"], i["subclass"]) for i in iads] == \
+        [(0, 2, CDC, 0x0D)], iads
+    assert strings["manufacturer"] == "Sony Interactive Entertainment"
+    assert strings["product"] == "DualSense Edge Wireless Controller"
+    assert strings["serial"]  # empty serial numbers upset Windows
+    assert len(desc["configs"]) == 1
+
+    got = kit.interfaces(desc)
+    assert [i["class"] for i in got] == [CDC, CDC_DATA]  # nothing but the network
+    assert got[0]["subclass"] == 0x0D  # NCM
+    data_alts = [i for i in kit.interfaces(desc, alt=None) if i["class"] == CDC_DATA]
+    assert [i["num_endpoints"] for i in data_alts] == [0, 2]  # alt 0 idle, alt 1 bulk
+    bulk = data_alts[1]["endpoints"]
+    assert {e["attributes"] & 3 for e in bulk} == {2}
+    assert {e["max_packet"] for e in bulk} == {1024 if host_speed == "5000" else 512}
+    assert kit.wait_for(lambda: kit.interface_driver(dev, 0) == "cdc_ncm", 10)
+
+    st = kit.status()
+    kit.save(f"status-{tag}.json", json.dumps(st, indent=2))
+    assert st["gadget"] is True and st["udc"] == kit.UDC
+    assert st["functions"] == ["ncm"]
+    assert st["udc_state"] == "configured"
+    assert st["speed"] == udc_speed and st["max_speed"] == speed
+    assert st["udc_max_speed"] == "super-speed"
+    assert st["owner"] == "deckwire-gadget" and st["owner_pid"] == up.proc.pid
+    assert first["speed"] == udc_speed and first["udc_state"] == "configured"
+    assert first["gadget"]["vendor_id"] == f"{EDGE_VID:04x}"
+    assert st["ncm_ifname"] == "usb0"  # nothing renamed the gadget's interface
+    assert st["net"]["deck_ip"] == "10.77.90.1" and st["net"]["mac_ip"] == "10.77.90.2"
+    assert "10.77.90.1/30" in kit.sh("ip", "-br", "addr", "show", "usb0").stdout
+    assert os.path.exists(kit.NM_CONF)
+    assert udc_speed in kit.cli("status", check=True).stdout
+    return dev
 
 
 @pytest.mark.parametrize("speed", list(SPEEDS))
-@pytest.mark.parametrize("identity", ["sony", "neutral"])
-@pytest.mark.parametrize("functions", SETS)
-def test_up_enumerates_and_down_leaves_nothing(functions, identity, speed):
-    vid, pid = (EDGE_VID, EDGE_PID) if identity == "sony" else (NEUTRAL_VID, NEUTRAL_PID)
-    tag = f"{functions.replace(',', '+')}-{identity}-{speed}"
-    with kit.Up("--functions", functions, "--identity", identity, "--speed", speed) as up:
-        first = up.wait_started()
-        dev = kit.host_device(vid, pid)
-        assert dev, f"the host never enumerated {vid:04x}:{pid:04x}:\n{up.stderr()}"
-        host_speed, udc_speed, bcd = SPEEDS[speed]
-
-        # --- the host's view: descriptors as enumerated ---------------------------------
-        desc = kit.parse_descriptors(dev)
-        kit.save(f"lsusb-{tag}.txt", kit.sh("lsusb", "-v", "-d", f"{vid:04x}:{pid:04x}",
-                                            check=False).stdout)
-        strings = kit.usb_strings(dev)
-        assert strings["speed"] == host_speed
-        assert desc["bcdUSB"] == bcd
-        assert (desc["idVendor"], desc["idProduct"]) == (vid, pid)
-        if "ncm" in functions:
-            assert (desc["class"], desc["subclass"], desc["protocol"]) == (0xEF, 0x02, 0x01)
-            iads = desc["configs"][0]["iads"]
-            ncm_first = len(expected_interfaces(functions)) - 2
-            assert [(i["first"], i["count"], i["class"], i["subclass"]) for i in iads] == \
-                [(ncm_first, 2, CDC, 0x0D)], iads
-        else:
-            assert desc["class"] == 0 and desc["configs"][0]["iads"] == []
-        if identity == "sony":
-            assert strings["manufacturer"] == "Sony Interactive Entertainment"
-            assert strings["product"] == "DualSense Edge Wireless Controller"
-        else:
-            assert strings["manufacturer"] == "deckwire"
-            assert strings["product"] == "deckwire composite device"
-        assert strings["serial"]  # empty serial numbers upset Windows
-        assert len(desc["configs"]) == 1
-
-        # interfaces, in order: the DualSense stays interface 0, as upstream
-        want = expected_interfaces(functions)
-        got = kit.interfaces(desc)
-        assert [i["class"] for i in got] == [c for _, c in want]
-        by_name = dict(zip([n for n, _ in want], got))
-        frame_us = 125  # high speed and SuperSpeed count bInterval in 125 us microframes
-        if "dualsense" in by_name:
-            ds = by_name["dualsense"]
-            eps = ds["endpoints"]
-            assert [(e["address"] & 0x80, e["attributes"] & 3) for e in eps] == [(0x80, 3), (0, 3)]
-            assert all(e["max_packet"] == 64 for e in eps)
-            assert all(2 ** (e["interval"] - 1) * frame_us == 1000 for e in eps)  # 1 ms
-        if "mousekbd" in by_name:
-            mk = by_name["mousekbd"]
-            # no_out_endpoint: one interrupt IN endpoint only; LEDs come over endpoint 0
-            assert [(e["address"] & 0x80, e["attributes"] & 3) for e in mk["endpoints"]] == [(0x80, 3)]
-            assert mk["endpoints"][0]["max_packet"] == 10
-            assert 2 ** (mk["endpoints"][0]["interval"] - 1) * frame_us == 1000
-        if "ncm" in by_name:
-            assert by_name["ncm"]["subclass"] == 0x0D  # NCM
-            data_alts = [i for i in kit.interfaces(desc, alt=None) if i["class"] == CDC_DATA]
-            assert [i["num_endpoints"] for i in data_alts] == [0, 2]  # alt 0 idle, alt 1 bulk
-            bulk = data_alts[1]["endpoints"]
-            assert {e["attributes"] & 3 for e in bulk} == {2}
-            assert {e["max_packet"] for e in bulk} == {1024 if host_speed == "5000" else 512}
-            assert kit.wait_for(lambda: kit.interface_driver(dev, len(want) - 2) == "cdc_ncm", 10)
-
-        # --- the plugin's view -------------------------------------------------------------
-        st = kit.status()
-        kit.save(f"status-{tag}.json", json.dumps(st, indent=2))
-        assert st["gadget"] is True and st["udc"] == kit.UDC
-        assert st["functions"] == [f for f in ("ncm", "dualsense", "mousekbd") if f in functions]
-        assert st["udc_state"] == "configured"
-        assert st["speed"] == udc_speed and st["max_speed"] == speed
-        assert st["udc_max_speed"] == "super-speed"
-        assert st["owner"] == "deckwire-gadget" and st["owner_pid"] == up.proc.pid
-        assert first["speed"] == udc_speed and first["udc_state"] == "configured"
-        assert first["gadget"]["vendor_id"] == f"{vid:04x}"
-        if "ncm" in functions:
-            assert st["ncm_ifname"] == "usb0"  # nothing renamed the gadget's interface
-            assert st["net"]["deck_ip"] == "10.77.90.1" and st["net"]["mac_ip"] == "10.77.90.2"
-            assert "10.77.90.1/30" in kit.sh("ip", "-br", "addr", "show", "usb0").stdout
-            assert os.path.exists(kit.NM_CONF)
-        human = kit.cli("status", check=True).stdout
-        assert udc_speed in human
-        # every HID function's /dev/hidgN exists and is the one configfs names
-        for fn in ("dualsense", "mousekbd"):
-            if fn in functions:
-                assert os.path.exists(kit.hidg_for(fn))
-
+def test_up_enumerates_and_down_leaves_nothing(speed):
+    with kit.Up("--speed", speed) as up:
+        dev = check_enumerated(up, speed, speed)
         assert kit.cli("down", check=True).returncode == 0
         assert up.proc.wait(20) == 0  # `down` stopped the owner, which cleaned up
     assert kit.host_gone(dev)
     kit.assert_clean()
     assert kit.status()["gadget"] is False
+
+
+def test_old_controller_flags_build_the_same_network_gadget():
+    """A stored cable.env from 0.5.x or older: `up` starts, network only, and says so once."""
+    with kit.Up(*OLD_FLAGS) as up:
+        dev = check_enumerated(up, "super-speed-plus", "old-flags")
+        assert "ignored (network only since 0.6.0)" in up.stderr()
+        assert up.stop() == 0
+    assert kit.host_gone(dev)
+    kit.assert_clean()
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
@@ -146,10 +113,10 @@ def test_signal_cleans_up(sig):
 
 
 def test_second_instance_is_refused_and_the_first_keeps_working():
-    with kit.Up("--functions", "ncm,dualsense") as first:
+    with kit.Up() as first:
         first.wait_started()
         dev = kit.host_device(EDGE_VID, EDGE_PID)
-        second = kit.cli("up", "--functions", "ncm", timeout=60)
+        second = kit.cli("up", timeout=60)
         assert second.returncode == 1
         assert "in use by deckwire-gadget" in second.stdout
         assert first.proc.poll() is None
