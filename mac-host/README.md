@@ -332,8 +332,8 @@ Keeps the MacBook awake with the lid closed while the Deck streams. **Not verifi
   streaming**, or `PUNKTFUNK_LID_AWAKE=1` in `host.env`. Default off. No restart: turning it
   on applies to the next session, turning it off drops the hold within 10 s.
 - What the host does: the first live session connects to `/var/run/deckwire/lidawake.sock` and
-  sends `hold`, then `ping` every 10 s. The last session leaving closes the socket. Native
-  sessions only; GameStream (Moonlight) sessions do not hold.
+  sends `hold`, then `ping` every 10 s. The last session leaving closes the socket. Native and
+  browser sessions only; GameStream (Moonlight) sessions do not hold.
 - Fail-safe:
   - The helper keeps the Mac awake only while the socket is held and pinged. A host quit or crash
     closes the socket at once; a hung host stops pinging and the helper lets go after 30 s.

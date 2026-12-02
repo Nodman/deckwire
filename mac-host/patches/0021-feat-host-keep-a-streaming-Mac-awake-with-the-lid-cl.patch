@@ -10,8 +10,8 @@ while a client holds its socket. The host now holds it for streams.
 - PUNKTFUNK_LID_AWAKE, default off, macOS only; a console toggle with
   the safety warning. On applies to the next session, off within one
   ping.
-- The first native session holds, the last one closes the socket.
-  Own refcount; connect and pings on a thread.
+- The first native or browser session holds, the last one closes the
+  socket. GameStream does not hold. Own refcount; pings on a thread.
 - Each share carries its session's stop flag. When every holder is
   stopping the hold ends, so a wedged stream thread cannot keep the
   Mac awake.
@@ -26,15 +26,15 @@ while a client holds its socket. The host now holds it for streams.
  crates/host/pf-host-config/src/registry.rs    |    4 +
  crates/host/punktfunk-host/src/hostsys.rs     |    2 +
  .../src/hostsys/deckwire_status.rs            |   15 +-
- .../punktfunk-host/src/hostsys/lid_awake.rs   | 1036 +++++++++++++++++
+ .../punktfunk-host/src/hostsys/lid_awake.rs   | 1093 +++++++++++++++++
  .../src/hostsys/sleep_inhibit.rs              |    3 +
  .../host/punktfunk-host/src/mgmt/actions.rs   |    3 +-
- .../src/telemetry/session_status.rs           |    7 +
+ .../src/telemetry/session_status.rs           |   12 +
  .../content/docs/(reference)/configuration.md |    1 +
  l10n/messages/web/en.json                     |    2 +
  l10n/rules.json                               |    1 +
  web/src/sections/HostSettings/copy.ts         |    4 +
- 11 files changed, 1074 insertions(+), 4 deletions(-)
+ 11 files changed, 1136 insertions(+), 4 deletions(-)
  create mode 100644 crates/host/punktfunk-host/src/hostsys/lid_awake.rs
 
 diff --git a/crates/host/pf-host-config/src/registry.rs b/crates/host/pf-host-config/src/registry.rs
@@ -133,10 +133,10 @@ index db896b9..c8c7d4a 100644
      // SAFETY: `kIOMainPortDefault` is IOKit's constant default port; the call consumes the
 diff --git a/crates/host/punktfunk-host/src/hostsys/lid_awake.rs b/crates/host/punktfunk-host/src/hostsys/lid_awake.rs
 new file mode 100644
-index 0000000..3fcb623
+index 0000000..18aff80
 --- /dev/null
 +++ b/crates/host/punktfunk-host/src/hostsys/lid_awake.rs
-@@ -0,0 +1,1036 @@
+@@ -0,0 +1,1093 @@
 +//! deckwire: lid-closed play. With `PUNKTFUNK_LID_AWAKE` on, the first live session holds the
 +//! deckwire lid-awake helper's socket and the last one leaving closes it; while held, the
 +//! helper keeps the Mac awake with the lid closed. Its own refcount, not the shared
@@ -192,11 +192,9 @@ index 0000000..3fcb623
 +/// wait up to [`SLEEP_CLEAR_WAIT`] for the helper to clear it. Blocking. No new hold until
 +/// every holding session has stopped.
 +pub fn release_now() {
-+    if holder().release_now() {
-+        let cleared = wait_until_clear(sleep_disabled, SLEEP_CLEAR_WAIT, Duration::from_millis(50));
-+        if !cleared {
-+            tracing::warn!("lid-awake: SleepDisabled not seen clear before the Sleep");
-+        }
++    holder().release_now();
++    if setting() && !wait_until_clear(sleep_disabled, SLEEP_CLEAR_WAIT, Duration::from_millis(50)) {
++        tracing::warn!("lid-awake: SleepDisabled not seen clear before the Sleep");
 +    }
 +}
 +
@@ -360,10 +358,17 @@ index 0000000..3fcb623
 +    fn release(&self, id: u64) {
 +        let mut inner = self.lock();
 +        inner.lives.retain(|l| l.id != id);
-+        if inner.lives.is_empty() {
-+            inner.power_released = false;
++        let empty = inner.lives.is_empty();
++        // A stale share of a wedged session must not hold the Mac until the next ping.
++        if empty || inner.all_stopping() {
++            if empty {
++                inner.power_released = false;
++            }
 +            let worker = inner.worker.take();
-+            self.set_locked(&mut inner, "off", None);
++            if empty || worker.is_some() {
++                let reason = (!empty).then(|| "session stopping".to_string());
++                self.set_locked(&mut inner, "off", reason);
++            }
 +            drop(inner);
 +            if let Some(w) = worker {
 +                w.stop();
@@ -681,9 +686,17 @@ index 0000000..3fcb623
 +    }
 +
 +    fn holder_with(socket: &std::path::Path, setting: Arc<AtomicBool>) -> &'static Holder {
++        holder_timed(socket, setting, 100 * MS)
++    }
++
++    fn holder_timed(
++        socket: &std::path::Path,
++        setting: Arc<AtomicBool>,
++        ping: Duration,
++    ) -> &'static Holder {
 +        Box::leak(Box::new(Holder::new(
 +            socket.into(),
-+            100 * MS,
++            ping,
 +            100 * MS,
 +            Box::new(move || setting.load(Ordering::Relaxed)),
 +        )))
@@ -966,6 +979,32 @@ index 0000000..3fcb623
 +        );
 +    }
 +
++    /// The last live session's end releases at once, even with a wedged share still counted.
++    #[test]
++    fn the_last_live_session_releases_beside_a_stale_share() {
++        let path = temp_socket("stale");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder_timed(
++            &path,
++            Arc::new(AtomicBool::new(true)),
++            Duration::from_secs(5),
++        );
++        let stop = live();
++        let _wedged = h.hold(Arc::clone(&stop));
++        let session = h.hold(live());
++        let mut fake = Fake::accept(&l);
++        assert_eq!(fake.line().as_deref(), Some("hold"));
++        fake.send("on");
++        assert_eq!(wait_for(h, "on").0, "on");
++        stop.store(true, Ordering::Relaxed);
++        drop(session);
++        assert!(
++            fake.eof_within(Duration::from_millis(500)),
++            "not one 5 s ping later"
++        );
++        assert_eq!(h.state(), ("off", Some("session stopping".into())));
++    }
++
 +    #[test]
 +    fn a_missing_helper_is_no_helper() {
 +        let path = temp_socket("missing");
@@ -1054,6 +1093,24 @@ index 0000000..3fcb623
 +        assert!(fake.eof_within(Duration::from_secs(2)));
 +    }
 +
++    /// GameStream raises its stop flag only after its loop: it takes no share at all.
++    #[tokio::test]
++    async fn a_gamestream_session_takes_no_hold() {
++        let _serial = crate::session_status::tests::REGISTRY.lock().await;
++        let path = temp_socket("gamestream");
++        let l = UnixListener::bind(&path).unwrap();
++        let h = holder(&path);
++        TEST_HOLDER.with(|t| t.set(Some(h)));
++        let guard = crate::session_status::register(crate::session_status::Registration {
++            plane: crate::events::Plane::Gamestream,
++            ..crate::session_status::Registration::fake("gs-test")
++        });
++        TEST_HOLDER.with(|t| t.set(None));
++        assert!(no_connection_for(&l, 300 * MS));
++        assert_eq!(h.state(), ("off", None));
++        drop(guard);
++    }
++
 +    #[test]
 +    fn without_a_test_holder_hold_is_free() {
 +        let hold = hold(live());
@@ -1085,7 +1142,7 @@ index 0000000..3fcb623
 +    fn matches_the_real_helper() {
 +        let bin = std::env::var("LIDAWAKE_HELPER_BIN").expect("LIDAWAKE_HELPER_BIN");
 +        let fake = std::env::var("LIDAWAKE_FAKE_PMSET").expect("LIDAWAKE_FAKE_PMSET");
-+        let dir = PathBuf::from(format!("/tmp/pflid.{}", std::process::id()));
++        let dir = std::env::temp_dir().join(format!("pflid-{}", std::process::id()));
 +        let _ = std::fs::remove_dir_all(&dir);
 +        std::fs::create_dir_all(&dir).unwrap();
 +        let file = |n: &str| dir.join(n);
@@ -1202,34 +1259,39 @@ index 6399049..6d6ba78 100644
              .await
              .unwrap_or_else(|e| Err(format!("executor task panicked: {e}")));
 diff --git a/crates/host/punktfunk-host/src/telemetry/session_status.rs b/crates/host/punktfunk-host/src/telemetry/session_status.rs
-index af1a5bd..6d1819c 100644
+index af1a5bd..38271c2 100644
 --- a/crates/host/punktfunk-host/src/telemetry/session_status.rs
 +++ b/crates/host/punktfunk-host/src/telemetry/session_status.rs
-@@ -657,6 +657,8 @@ pub fn register(reg: Registration) -> LiveSessionGuard {
+@@ -657,6 +657,13 @@ pub fn register(reg: Registration) -> LiveSessionGuard {
          peer,
      } = reg;
      let id = next_id();
 +    #[cfg(target_os = "macos")]
-+    let lid_stop = life.stop_flag().clone();
++    // Streams over `punktfunk/1` only; GameStream raises its stop flag late, after its loop.
++    let lid_stop = matches!(
++        plane,
++        crate::events::Plane::Native | crate::events::Plane::Web
++    )
++    .then(|| life.stop_flag().clone());
      let session = LiveSession {
          id,
          mode,
-@@ -710,6 +712,8 @@ pub fn register(reg: Registration) -> LiveSessionGuard {
+@@ -710,6 +717,8 @@ pub fn register(reg: Registration) -> LiveSessionGuard {
      LiveSessionGuard {
          id,
          _sleep: crate::sleep_inhibit::hold(),
 +        #[cfg(target_os = "macos")]
-+        _lid: crate::hostsys::lid_awake::hold(lid_stop),
++        _lid: lid_stop.map(crate::hostsys::lid_awake::hold),
      }
  }
  
-@@ -742,6 +746,9 @@ pub struct LiveSessionGuard {
+@@ -742,6 +751,9 @@ pub struct LiveSessionGuard {
      /// Sleep inhibit for the session lifetime: a passive viewer must not let
      /// the box auto-suspend ([`crate::sleep_inhibit`]).
      _sleep: crate::sleep_inhibit::StreamHold,
 +    /// deckwire: the lid-awake helper's hold, when that setting is on.
 +    #[cfg(target_os = "macos")]
-+    _lid: crate::hostsys::lid_awake::LidHold,
++    _lid: Option<crate::hostsys::lid_awake::LidHold>,
  }
  
  impl Drop for LiveSessionGuard {
