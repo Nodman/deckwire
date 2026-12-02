@@ -141,14 +141,14 @@ All of this ran on the real Deck over the cable, in Game Mode. Log lines and num
   The USB shared-controller mode (`--shared`, `--mask`) works and stays as the fallback without the
   entitlement.
 - **The owner starts streams from Punktfunk's own UI** and does not want a one-click shortcut.
-- **CI:** green for all 18 patches at fe519fd (`deckwire mac-host` run 46802004334). Patches 16 to 18 are CI-run, not yet run on the Deck.
+- **CI:** green for patches 1 to 18 at fe519fd (`deckwire mac-host` run 46802004334). Patches 16, 17 and 19 are device-verified (2 December); 18 is a log line only. Patch 19's CI run follows its push.
 
 ## Next steps, in order
 
 Written in the night of 2 December while the owner slept. Everything below marked "ready" is built
 and waiting for a hardware test; nothing from the improvement list is applied.
 
-1. **Test the pad patches (ready, in `~/Applications/deckwire-dev`, patches 1 to 18):**
+1. **Test the pad patches (ready, in `~/Applications/deckwire-dev`, patches 1 to 19):**
    - 16: DONE, device-verified 2 December. Client "DualSense" keeps the back buttons in WoW.
    - 17: DONE, device-verified 2 December. Back buttons and rumble work in WoW. The client picker
      has no Elite entry; use the client preset "Cable Elite" (`"gamepad":"xboxelite"`).

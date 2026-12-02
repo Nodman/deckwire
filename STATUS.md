@@ -208,8 +208,11 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   minute: `new_fps` mostly 87-90, encoder wait p50 4.7 ms, dropped sends 0, no thermal or
   performance warning in `pmset -g therm`, energy mode 0 (automatic). Not measured: battery drain,
   heat over a long session. The setting is system-wide and stays until set back to 0.
-- **Open: the first stream after a host start uses small packets.** Punktfunk keeps the jumbo proof
-  in memory for 6 h (`wire_mtu.rs`). Patch 19 is in work to make the first session jumbo.
+- **Patch 19 (first session starts jumbo): device-verified 2 December.** Host restarted, one stream:
+  `wire MTU: session starts at the jumbo shard — this connection's MTU discovery reached the jumbo
+  size before the session began … shard_payload=7912 live_udp_mtu=7958`; bringup `welcome+45` (was
+  +7), total 532 ms. Dropped sends 0, `pace_us_p50` about 1.7-2.3 ms. macOS asked for no grant again.
+  Unit-tested (23 `wire_mtu` tests); CI for the 19-patch series follows this push.
 - **`PUNKTFUNK_DELIVERY=burst` with jumbo: kept (2 December, device-verified).** In `host.env` on the
   Mac. All frames "immediate"; `pace_us_p50` 3.6 → 2.2 ms, p99 about 4.2 ms; `new_fps` 87-90; dropped
   sends 0. Against the start of the day: typical send time 4.0 → 2.2 ms, worst 1% 11.2 → 4.2 ms.
