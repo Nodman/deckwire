@@ -203,6 +203,11 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   "Check the cable" showed "Link works (0.71 ms). Large packets work (7986)." (owner's photo). Streams
   after it start at `shard_payload=7912`; the host had not been restarted, so the first one did too.
   Not run: test list items 21, 22 and 24 (switch off again, mode change keeps it, Mac set back to 1500).
+- **Lid closed on battery works with `sudo pmset -a disablesleep 1` (2 December, device-verified,
+  one short run).** Same session went on through closing the lid; owner saw no slowdown. Log, last
+  minute: `new_fps` mostly 87-90, encoder wait p50 4.7 ms, dropped sends 0, no thermal or
+  performance warning in `pmset -g therm`, energy mode 0 (automatic). Not measured: battery drain,
+  heat over a long session. The setting is system-wide and stays until set back to 0.
 - **Open: the first stream after a host start uses small packets.** Punktfunk keeps the jumbo proof
   in memory for 6 h (`wire_mtu.rs`). Patch 19 is in work to make the first session jumbo.
 - **`PUNKTFUNK_DELIVERY=burst` with jumbo: kept (2 December, device-verified).** In `host.env` on the
@@ -285,6 +290,7 @@ Add to this list as soon as a workaround is typed into a console.
 | 15 | 2026-12-01, shared controller | With cable and Wi-Fi both up, a reconnect from the client's host list went to the Mac over Wi-Fi (`peer=` was the Deck's Wi-Fi address, loss up to 15.9%, rate cut to about 150 Mbit/s). The cable was healthy the whole time. Nothing on screen says which path is in use. | The product must pin the stream to the cable address (10.77.90.2) and show the path; never fall back to Wi-Fi without saying so. | open |
 | 16 | 2026-12-01, shared controller | With "Forward controllers" off (needed for the shared controller mode) the client's own pad shortcuts are gone: no statistics overlay, no leave chord. | The product needs its own way to reach the client's overlay and to leave the stream (Steam Input key bindings, or the plugin). | open |
 | 17 | 2026-12-02 | Jumbo frames need two hand steps: `--mtu 7986` on the gadget (not in the panel) and `sudo ifconfig <cable if> mtu 7986` on the Mac after every plug; the Mac ignores DHCP option 26. | The panel offers the MTU; the Mac side sets its cable MTU by itself (host app or a one-time `networksetup -setMTU`), or the product documents the one-time step. |
+| 18 | 2026-12-02 | Playing with the MacBook's lid closed on battery needs `sudo pmset -a disablesleep 1` by hand, and `0` afterwards; forgetting the second leaves the Mac awake in a bag. | A host option "stay awake with the lid closed while a client streams": on at session start, off at session end, host quit and crash. Needs a privileged helper. |
 
 ## Where the CI evidence lives
 
