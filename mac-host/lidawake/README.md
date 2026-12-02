@@ -60,10 +60,15 @@ Lid sleep:
     clamshell mode: awake with the lid closed and `SleepDisabled` 0), or CausesSleep No (external
     display on AC). Unreadable counts as not desk mode: the bag case matters more.
   - Later holds while power is on do not sample again. The next power on does.
+  - A power on while a lid check is still pending (a re-hold inside the 5 s delay, or the host
+    re-holding inside the 15 s start delay after a helper restart) does not read the lid: the lid
+    may have closed under the last hold. It keeps the pending check's value; a pending start check
+    gives "not desk mode".
 - It runs `pmset sleepnow` (5 s timeout) only if: no hold is active again, `SleepDisabled` reads
   back 0, the lid is closed, and the power-on sample was not desk mode. The live CausesSleep is
   logged but not used.
-- Start path (a crash left 1, no sample): it uses the live CausesSleep instead.
+- Start path (a crash left 1, no sample): it uses the live CausesSleep instead. A skip there with
+  the lid closed and CausesSleep No is logged as a fault.
 - The 5 s delay lets the Deck reconnect after a quick session restart without the Mac sleeping.
 - Log: `desk mode <true|false> at power on (lid closed=… causesSleep=…)`, and
   `lid closed: requesting sleep (power off: <why>; deskMode=… causesSleep=…)`. Skips with the lid closed are logged;
@@ -302,12 +307,18 @@ Paths where `disablesleep` could stay 1, or the Mac could stay awake with the li
 - A Deck that reconnects later than 5 s after the off finds the Mac asleep. Intended.
 - Desk mode is sampled once, at power on. Known cost: a desk user who closes the lid during a
   stream (external display, AC), or attaches a display mid-stream, gets a sleep at stream end.
-- Start path on AC: no sample, so the live CausesSleep is used. On AC it may read No after the lid
-  closed, and the Mac stays awake. Accepted: a Mac on a charger is rarely in a bag.
+- Start path on AC with no re-hold: no sample, so the live CausesSleep is used. On AC it may read
+  No after the lid closed, and the Mac stays awake (logged as a fault). Accepted: a Mac on a
+  charger is rarely in a bag.
+- A re-hold after the lid check already ran, with the lid still closed and the Mac awake (the
+  sleep failed or was skipped): it samples a closed lid, so desk mode, and that stream's end
+  requests no sleep. The earlier failure or skip is already in the log.
 - Start path, what is left:
   - A crash or power loss left 1, then boot with the lid closed on a desk: if the external
     display is not up 15 s after the daemon starts, the Mac is put to sleep once.
   - A helper restart mid-stream with the lid closed, and the host reconnects later than 15 s:
     the Mac sleeps mid-stream.
+  - A helper restart mid-stream and the host re-holds inside 15 s: "not desk mode" is kept, so a
+    desk user in clamshell mode gets a sleep at that stream's end.
 - A `pmset` child stuck in the kernel that survives SIGKILL. The daemon waits 1 s, logs it, leaves
   it, and goes on; the next attempt spawns a new child.

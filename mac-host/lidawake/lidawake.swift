@@ -602,12 +602,18 @@ final class Daemon {
 
     func applyPower() {
         if core.wantOn && applied != true {
-            let lid = power.lid()
-            desk = deskMode(lid)
-            note("desk mode \(desk!) at power on (lid \(lid.map { "closed=\($0.closed) causesSleep=\($0.causesSleep)" } ?? "unreadable"))")
+            if let due = sleepDue {
+                // Re-hold inside the delay: the lid may have closed under the last hold, so keep its value.
+                desk = due.desk ?? false
+                note("desk mode \(desk!) at power on (kept from the pending lid check)")
+            } else {
+                let lid = power.lid()
+                desk = deskMode(lid)
+                note("desk mode \(desk!) at power on (lid \(lid.map { "closed=\($0.closed) causesSleep=\($0.causesSleep)" } ?? "unreadable"))")
+            }
+            startWasOn = nil  // the next off is an ordinary off
             if power.set(true) {
                 applied = true
-                startWasOn = nil  // the next off is an ordinary off
                 note("power on holders=\(core.holders)")
             } else {
                 applied = nil
@@ -646,6 +652,8 @@ final class Daemon {
     var startWasOn: Bool?  // set at start; the first off after start uses it
 
     func offDone(_ why: String) {
+        let sample = desk
+        desk = nil
         applied = false
         note("power off (\(why))")
         if let wasOn = startWasOn {
@@ -654,8 +662,7 @@ final class Daemon {
             sleepDue = wasOn ? (monotonicNow() + cfg.startSleepDelay, "start, was on", nil) : nil
             return
         }
-        sleepDue = (monotonicNow() + cfg.sleepDelay, why, desk)
-        desk = nil
+        sleepDue = (monotonicNow() + cfg.sleepDelay, why, sample)
     }
 
     // Delayed, so a quick reconnect cancels it.
@@ -670,7 +677,8 @@ final class Daemon {
         guard shouldSleep(held: held, readback: rb, lid: lid, desk: due.desk) else {
             if lid.closed {
                 let msg = "lid closed, no sleep request: \(vals) readback=\(rb.map { $0 ? "1" : "0" } ?? "unknown")"
-                if rb == nil { loud(msg) } else { note(msg) }
+                // Start path on AC: the Mac stays awake with the lid closed.
+                if rb == nil || (due.desk == nil && !lid.causesSleep) { loud(msg) } else { note(msg) }
             }
             return
         }

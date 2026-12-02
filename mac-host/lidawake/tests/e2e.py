@@ -675,12 +675,59 @@ def later_hold_does_not_resample():
 
 
 @test
+def rehold_in_delay_keeps_sample():
+    d = Daemon(lid="0 1")
+    try:
+        a = d.client()
+        eq(a.cmd("hold"), "on", "hold A, lid open")
+        d.write("lid", "1 0")
+        a.close()
+        until(lambda: d.state() == "0", 1, "off")
+        time.sleep(0.1)
+        b = d.client()
+        eq(b.cmd("hold"), "on", "hold B inside the delay, lid closed")
+        eq("kept from the pending lid check" in d.log(), True, "sample kept, not taken again")
+        b.close()
+        until(lambda: d.sleeps() == 1, 2, "one sleep after B")
+        time.sleep(0.4)
+        eq(d.sleeps(), 1, "only one")
+    finally: d.stop()
+
+
+@test
+def rehold_in_start_delay_not_desk():
+    d = Daemon(lid="1 0", state="1")
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "host re-holds after a helper crash, lid closed, live No")
+        eq("desk mode false at power on (kept from the pending lid check)" in d.log(), True, "start check gives false")
+        c.close()
+        until(lambda: d.sleeps() == 1, 2, "sleep at release")
+    finally: d.stop()
+
+
+@test
+def failed_power_on_clears_start_rule():
+    d = Daemon(lid="0 1", state="1", fail0=True)
+    try:
+        until(lambda: "power off at start failed" in d.log(), 3, "start reset failed")
+        d.write("fail1", "")
+        c = d.client()
+        eq(c.cmd("hold"), "off error power-on-failed", "set 1 fails")
+        d.write("lid", "1 0")
+        os.remove(d.path("fail0"))
+        until(lambda: d.state() == "0", 2, "off once 0 works")
+        until(lambda: d.sleeps() == 1, 2, "ordinary rule with the power-on sample, not the start rule")
+    finally: d.stop()
+
+
+@test
 def start_path_uses_live_flag():
     d = Daemon(lid="1 0", state="1")
     try:
         time.sleep(1.3)
         eq(d.sleeps(), 0, "start, live No: no sleep (residual on AC)")
-        eq("lid closed, no sleep request: deskMode=none causesSleep=false" in d.log(), True, "logged")
+        eq("ERROR lid closed, no sleep request: deskMode=none causesSleep=false" in d.log(), True, "logged as a fault")
     finally: d.stop()
 
 
