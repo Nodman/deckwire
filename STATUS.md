@@ -179,6 +179,12 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
 - **CI is green for patches 16 to 18** (fe519fd): `deckwire mac-host` run 46802004334, jobs native,
   host, gates. The run before failed in gates only: patch 16's commit subject was 76 characters,
   upstream's limit is 72. Subject shortened; code unchanged. `deckwire mac tools` green (run 46757733927).
+- **Client frame hold off: kept (2 December, device-verified by feel).** `flatpak override --user
+  --env=PUNKTFUNK_VRR_PACE=0 io.unom.punktfunk` on the Deck; the client process has the variable.
+  Owner: "feels more direct, no stutter". No overlay number read. Undo: `--unset-env=PUNKTFUNK_VRR_PACE`.
+- **Jumbo frames, read-only check (2 December):** Mac `networksetup -listValidMTURange` on the cable
+  interface: 1280-1500. Deck `usb0`: maxmtu 15412; the gadget's NCM function has `max_segment_size`
+  = 1514. So the Mac's limit comes from what the gadget advertises. Next: set it in the gadget, look again.
 - **Decky plugin 0.2.0 runs on the Deck (2 December, device-verified, partly):** installed from
   `deckwire.zip` in Decky developer mode. Take-over: after "Restart the cable" the unit has
   `ConditionPathExists=…/plugins/deckwire/plugin.json` and `down --only-pid`. Switch off: unit
