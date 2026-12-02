@@ -148,6 +148,14 @@ class Plugin:
     async def set_mode(self, mode: str, keep_back: bool) -> dict:
         return await self._act(lambda: self.cable.set_mode(str(mode), bool(keep_back)))
 
+    async def set_large(self, on: bool) -> dict:
+        return await self._act(lambda: self.cable.set_large(bool(on)))
+
+    async def check_link(self) -> dict:
+        """"Check the cable": two pings to the Mac, on demand only."""
+        async with self.lock:
+            return await asyncio.to_thread(self.cable.check_link)
+
     async def restart(self) -> dict:
         return await self._act(self.cable.restart)
 

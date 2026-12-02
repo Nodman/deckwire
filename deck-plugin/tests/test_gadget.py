@@ -241,3 +241,68 @@ def test_build_spec_rejects_bad_values():
         g.build_spec("ncm", "high-speed", "microsoft", EDGE, SERIAL, "x")
     with pytest.raises(g.GadgetError):
         g.build_spec("dualsense", "high-speed", "sony", get_profile("xbox_elite"), SERIAL, "x")
+
+
+# ---- MTU (experiment) ----------------------------------------------------------------
+
+def test_mtu_range():
+    assert (g.MTU_MIN, g.MTU_MAX) == (1280, 7986)  # f_ncm: max_segment_size <= 8000 = MTU + 14
+    assert g.check_mtu("7986") == 7986 and g.check_mtu(1280) == 1280
+    for bad in (1279, 7987, "9000", "big", None):
+        with pytest.raises(g.GadgetError):
+            g.check_mtu(bad)
+    with pytest.raises(g.GadgetError):
+        g.build_spec("ncm", "high-speed", "neutral", EDGE, SERIAL, "x", mtu=9000)
+    assert g.build_spec("ncm", "high-speed", "neutral", EDGE, SERIAL, "x").mtu is None
+
+
+def test_mtu_written_before_the_function_is_linked(tree):
+    fs, gadget, _, _, _ = tree
+    gadget.build(g.build_spec("ncm", "super-speed-plus", "neutral", EDGE, SERIAL,
+                              "FVAA12345678", mtu=7986))
+    ncm = [e for e in fs.log if "ncm.usb0" in e[1]]
+    assert ncm == [
+        ("mkdir", "deckwire/functions/ncm.usb0", None),
+        ("write", "deckwire/functions/ncm.usb0/dev_addr", DEV_MAC),
+        ("write", "deckwire/functions/ncm.usb0/host_addr", HOST_MAC),
+        ("write", "deckwire/functions/ncm.usb0/max_segment_size", 8000),
+        ("symlink", "deckwire/configs/c.1/ncm.usb0", "deckwire/functions/ncm.usb0"),
+    ]
+    assert gadget.ncm_mtu == 7986
+    fs.log.clear()
+    gadget.build(spec("ncm"))  # a rebuild without --mtu forgets it
+    assert gadget.ncm_mtu is None
+    assert not any(e[1].endswith("max_segment_size") for e in fs.log)
+
+
+def test_fake_refuses_segment_size_like_the_kernel(tree):
+    fs, gadget, _, _, _ = tree
+    gadget.build(spec("ncm"))
+    path = os.path.join(gadget.root, "functions/ncm.usb0/max_segment_size")
+    with pytest.raises(OSError) as e:
+        fs.write(path, 1514)  # linked: EBUSY
+    assert e.value.errno == 16
+
+
+def test_mtu_without_the_attribute_keeps_1500(tmp_path, caplog):
+    fs = FakeConfigfs(str(tmp_path / "config"), ncm_attrs=("dev_addr", "host_addr", "qmult"))
+    gadget = g.Gadget(configfs=fs.configfs, sysfs=str(tmp_path), fs=fs, run=lambda *a: None)
+    gadget.build(g.build_spec("ncm", "super-speed-plus", "neutral", EDGE, SERIAL, "x", mtu=4000))
+    assert gadget.ncm_mtu is None
+    assert gadget.linked_functions() == ["ncm"]
+    assert "no NCM max_segment_size" in caplog.text
+
+
+def test_mtu_refused_by_the_kernel_keeps_1500(tree, caplog):
+    fs, gadget, _, _, _ = tree
+    real_write = fs.write
+
+    def write(path, value):
+        if path.endswith("max_segment_size"):
+            raise OSError(22, "Invalid argument")
+        real_write(path, value)
+    fs.write = write
+    gadget.build(g.build_spec("ncm", "super-speed-plus", "neutral", EDGE, SERIAL, "x", mtu=4000))
+    assert gadget.ncm_mtu is None
+    assert gadget.linked_functions() == ["ncm"]
+    assert "refused NCM max_segment_size 4014" in caplog.text

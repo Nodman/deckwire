@@ -51,6 +51,10 @@ def test_check_args(svc):
     assert "not valid" in svc.check_args(["--shared", "--mask", "steam"])
     assert "not valid" in svc.check_args(["--grab", "--shared"])
     assert "systemd" in svc.check_args(["--functions", "$HOME"])
+    # the MTU experiment goes through the config file as is
+    args = svc.parse_config('DECKWIRE_UP_ARGS="--functions ncm --mtu 7986"\n')
+    assert args == ["--functions", "ncm", "--mtu", "7986"] and svc.check_args(args) is None
+    assert "not valid" in svc.check_args(["--mtu", "9000"])
 
 
 def test_copy_app(svc, tmp_path):

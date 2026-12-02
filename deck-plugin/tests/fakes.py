@@ -23,7 +23,7 @@ GADGET_GROUPS = ("configs", "functions", "strings", "os_desc")
 STRING_ATTRS = ("manufacturer", "product", "serialnumber")
 CONFIG_ATTRS = ("MaxPower", "bmAttributes")
 HID_ATTRS = ("protocol", "subclass", "report_length", "report_desc", "interval", "no_out_endpoint")
-NCM_ATTRS = ("dev_addr", "host_addr", "qmult")
+NCM_ATTRS = ("dev_addr", "host_addr", "qmult", "max_segment_size")
 HIDG_MAJOR = 236
 
 
@@ -36,6 +36,7 @@ class FakeConfigfs(Fs):
       has user-made subdirectories or links, while a function is still linked from a
       configuration, or for a default group itself
     - binding (writing a name to UDC) names the NCM interface, as the kernel does
+    - NCM max_segment_size: EBUSY once the function is linked, EINVAL above 8000 (f_ncm)
     - with `devfs`: binding creates /dev/hidgN for each HID function a moment later (udev),
       unbinding removes them, as f_hid creates its char device at bind and removes it at
       unbind (checked against Linux 7.2 with dummy_hcd, tests/integration). They are FIFOs,
@@ -45,7 +46,7 @@ class FakeConfigfs(Fs):
     """
 
     def __init__(self, configfs: str, ifname: str = "usb0", hid_attrs=HID_ATTRS,
-                 devfs: str | None = None, udev_delay: float = 0.05):
+                 devfs: str | None = None, udev_delay: float = 0.05, ncm_attrs=NCM_ATTRS):
         self.configfs = configfs
         self.gadgets = os.path.join(configfs, "usb_gadget")
         os.makedirs(self.gadgets)
@@ -54,6 +55,7 @@ class FakeConfigfs(Fs):
         self.next_minor = 0
         self.ifname = ifname
         self.hid_attrs = hid_attrs
+        self.ncm_attrs = ncm_attrs
         self.on_write = None  # hook(rel, value) for tests that check timing
         self.devfs, self.udev_delay = devfs, udev_delay
         self.preloaded: dict[str, dict] = {}
@@ -116,7 +118,8 @@ class FakeConfigfs(Fs):
             self.next_minor += 1
         elif len(parts) == 3 and parts[1] == "functions" and parts[2].startswith("ncm."):
             os.mkdir(path)
-            self._attrs(path, NCM_ATTRS + ("ifname",), {"ifname": "(unnamed net_device)"})
+            self._attrs(path, self.ncm_attrs + ("ifname",),
+                        {"ifname": "(unnamed net_device)", "max_segment_size": "1514"})
             self._group(os.path.join(path, "os_desc"))
         else:
             raise PermissionError(errno.EPERM, "configfs: can't mkdir here", path)
@@ -126,6 +129,11 @@ class FakeConfigfs(Fs):
         if not os.path.isfile(path):
             raise PermissionError(errno.EACCES, "not an attribute", path)
         data = value if isinstance(value, bytes) else str(value).encode()
+        if path.endswith(os.sep + "max_segment_size"):
+            if self._linked(os.path.dirname(path)):
+                raise OSError(errno.EBUSY, "function in use", path)
+            if int(data) > 8000:
+                raise OSError(errno.EINVAL, "Invalid argument", path)
         with open(path, "wb") as f:
             f.write(data)
         rel = self.rel(path)

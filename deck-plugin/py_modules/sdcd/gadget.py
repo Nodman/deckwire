@@ -56,6 +56,12 @@ DEFAULT_IDENTITY = "sony"
 NEUTRAL_VENDOR_ID, NEUTRAL_PRODUCT_ID = 0x1D6B, 0x0104
 NEUTRAL_MANUFACTURER, NEUTRAL_PRODUCT = "deckwire", "deckwire composite device"
 
+# f_ncm max_segment_size (Linux 6.8+) is the whole Ethernet frame: MTU + ETH_HLEN, at most
+# MAX_DATAGRAM_SIZE (8000). The kernel refuses it once the function is linked (-EBUSY).
+ETH_HLEN = 14
+NCM_MAX_SEGMENT = 8000
+MTU_MIN, MTU_MAX = 1280, NCM_MAX_SEGMENT - ETH_HLEN  # 1280: what macOS allows at the low end
+
 MAX_POWER_MA = 500
 HID_INTERVAL = 4  # bInterval at high and super speed: 2^(4-1) x 125 us = 1 ms
 DUALSENSE_REPORT_LENGTH = 64
@@ -92,6 +98,17 @@ def parse_functions(value) -> tuple[str, ...]:
     if not names:
         raise GadgetError("no USB functions selected")
     return tuple(n for n in FUNCTIONS if n in names)
+
+
+def check_mtu(value) -> int:
+    """An NCM MTU the kernel can take (MTU_MIN..MTU_MAX), else GadgetError."""
+    try:
+        mtu = int(value)
+    except (TypeError, ValueError):
+        raise GadgetError(f"MTU {value!r} is not a number")
+    if not MTU_MIN <= mtu <= MTU_MAX:
+        raise GadgetError(f"MTU {mtu} is out of range ({MTU_MIN}-{MTU_MAX})")
+    return mtu
 
 
 def derive_mac(serial: str, role: str) -> str:
@@ -139,6 +156,7 @@ class GadgetSpec:
     mousekbd_report_length: int = 0
     host_mac: str = ""
     dev_mac: str = ""
+    mtu: int | None = None  # NCM MTU to ask for; None: the kernel's 1500 (experiment)
     # GET_REPORT answers preloaded into f_hid right after binding, per function: hosts ask
     # for them while enumerating (see WiredStack.preload_reports)
     get_reports: dict = None
@@ -154,10 +172,11 @@ class GadgetSpec:
 
 
 def build_spec(functions, speed: str, identity: str, profile, serial: str,
-               mac_seed: str, pairing_mac: bytes = bytes(6)) -> GadgetSpec:
+               mac_seed: str, pairing_mac: bytes = bytes(6), mtu: int | None = None) -> GadgetSpec:
     """The gadget for these options. `profile` is the DualSense profile (identity and HID
     descriptor), `serial` the USB serial number string, `mac_seed` what the NCM MACs come from,
-    `pairing_mac` the address the DualSense's pairing-info feature report gives."""
+    `pairing_mac` the address the DualSense's pairing-info feature report gives, `mtu` the NCM
+    MTU to ask for (None: the kernel's default)."""
     from . import mousekbd
     functions = parse_functions(functions)
     if speed not in SPEEDS:
@@ -166,7 +185,8 @@ def build_spec(functions, speed: str, identity: str, profile, serial: str,
         raise GadgetError(f"unknown USB identity {identity!r} (choose from {', '.join(IDENTITIES)})")
     if "dualsense" in functions and not profile.usb_descriptor:
         raise GadgetError(f"{profile.id} has no USB descriptor")
-    spec = GadgetSpec(functions=functions, speed=speed, identity=identity, serial=serial)
+    spec = GadgetSpec(functions=functions, speed=speed, identity=identity, serial=serial,
+                      mtu=check_mtu(mtu) if mtu else None)
     if identity == "sony":
         spec.vendor_id, spec.product_id = profile.vendor_id, profile.product_id
         spec.manufacturer, spec.product = profile.provider, profile.bt_name
@@ -299,6 +319,7 @@ class Gadget:
         self.root = os.path.join(self.gadgets, name)
         self.fs = fs or Fs()
         self.run = run
+        self.ncm_mtu: int | None = None  # the MTU the last build() got the kernel to take
 
     def _p(self, *parts: str) -> str:
         return os.path.join(self.root, *parts)
@@ -320,6 +341,7 @@ class Gadget:
         """Create the gadget (not yet bound to the UDC). Removes an old one of ours first."""
         self.teardown()
         self.ensure_configfs()
+        self.ncm_mtu = None
         fs, p = self.fs, self._p
         fs.mkdir(self.root)
         fs.write(p("idVendor"), f"0x{spec.vendor_id:04x}")
@@ -352,6 +374,8 @@ class Gadget:
             if name == "ncm":
                 fs.write(os.path.join(fdir, "dev_addr"), spec.dev_mac)
                 fs.write(os.path.join(fdir, "host_addr"), spec.host_mac)
+                if spec.mtu:
+                    self.ncm_mtu = self._ncm_segment(fdir, spec.mtu)
             elif name == "dualsense":
                 self._hid(fdir, DUALSENSE_REPORT_LENGTH, spec.dualsense_descriptor)
             else:
@@ -371,6 +395,22 @@ class Gadget:
         fs.write(os.path.join(fdir, "report_length"), report_length)
         fs.write(os.path.join(fdir, "interval"), HID_INTERVAL)
         fs.write(os.path.join(fdir, "report_desc"), descriptor)
+
+    def _ncm_segment(self, fdir: str, mtu: int) -> int | None:
+        """Ask for `mtu` through max_segment_size (before linking). None: MTU 1500 stays."""
+        path = os.path.join(fdir, "max_segment_size")
+        if not self.fs.exists(path):
+            log.warning("MTU %d asked, but this kernel has no NCM max_segment_size; "
+                        "the link stays at MTU 1500", mtu)
+            return None
+        try:
+            self.fs.write(path, mtu + ETH_HLEN)
+        except OSError as e:
+            log.warning("the kernel refused NCM max_segment_size %d (%s); "
+                        "the link stays at MTU 1500", mtu + ETH_HLEN, e)
+            return None
+        log.info("NCM max_segment_size %d (MTU %d)", mtu + ETH_HLEN, mtu)
+        return mtu
 
     def _optional(self, path: str, value):
         if self.fs.exists(path):

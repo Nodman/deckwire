@@ -123,6 +123,7 @@ def test_mode_change_while_on_restarts_with_new_args(env):
                                                                       ("start", UNIT_NAME)]
     s = cable.status()
     assert s["running"] == {"mode": "shared", "keep_back": True, "mask": "l4,r4,l5,r5",
+                            "large": False,
                             "args": "--functions ncm,dualsense --shared --mask l4,r4,l5,r5"}
     fake.calls.clear()
     cable.set_mode("shared", keep_back=True)  # the same again: nothing
@@ -134,6 +135,48 @@ def test_mode_change_while_off_only_writes_the_config(env):
     cable.set_mode("shared")
     assert fake.verbs() == [] and not os.path.exists(p.unit_file)
     assert cable.status()["config"]["mode"] == "shared"
+
+
+def test_large_packets_combine_with_every_mode(env):
+    cable, fake, p, _ = env
+    config = lambda: service.parse_config(open(p.config_file).read())  # noqa: E731
+    cable.set_large(True)  # off: only the config
+    assert fake.verbs() == []
+    assert config() == ["--functions", "ncm", "--mtu", "7986"]
+    c = cable.status()["config"]
+    assert (c["mode"], c["large"]) == ("network", True)  # not "custom"
+    cable.set_mode("shared", keep_back=True)  # a mode pick keeps it
+    assert config() == ["--functions", "ncm,dualsense", "--shared", "--mask", "l4,r4,l5,r5",
+                        "--mtu", "7986"]
+    c = cable.status()["config"]
+    assert (c["mode"], c["keep_back"], c["large"]) == ("shared", True, True)
+    cable.set_large(False)  # and the switch keeps the mode
+    assert config() == ["--functions", "ncm,dualsense", "--shared", "--mask", "l4,r4,l5,r5"]
+    cable.set_mode("network")
+    assert cable.status()["config"]["large"] is False
+
+
+def test_large_packets_change_while_on_restarts(env):
+    cable, fake, _, _ = env
+    cable.turn_on()
+    fake.calls.clear()
+    cable.set_large(True)
+    assert [v for v in fake.verbs() if v[0] in ("stop", "start")] == [("stop", UNIT_NAME),
+                                                                      ("start", UNIT_NAME)]
+    r = cable.status()["running"]
+    assert (r["mode"], r["large"], r["args"]) == ("network", True, "--functions ncm --mtu 7986")
+    fake.calls.clear()
+    cable.set_large(True)  # the same again: nothing
+    assert fake.verbs() == []
+
+
+def test_large_packets_keep_a_custom_mode(env):
+    cable, _, p, _ = env
+    service.write_file(p.config_file, service.config_text("--functions ncm --speed high-speed"))
+    cable.set_large(True)
+    assert service.parse_config(open(p.config_file).read()) == [
+        "--functions", "ncm", "--speed", "high-speed", "--mtu", "7986"]
+    assert cable.status()["config"]["mode"] == "custom"
 
 
 def write_script_install(cable: Cable, fake: FakeSystemd, args: str = "--functions ncm"):
@@ -345,6 +388,14 @@ def test_describe_and_mode_args():
     assert d["mode"] == "shared" and d["keep_back"] is True
     assert service.describe_args(["--functions", "ncm,dualsense", "--shared",
                                   "--mask", "l4"])["keep_back"] is False
+    d = service.describe_args(["--functions", "ncm,dualsense", "--shared", "--mtu", "7986",
+                               "--mask", "l4,r4,l5,r5"])
+    assert (d["mode"], d["keep_back"], d["large"]) == ("shared", True, True)
+    assert service.describe_args(["--functions", "ncm"])["large"] is False
+    assert service.LARGE_ARGS == ["--mtu", "7986"]
+    assert service.with_large(["--functions", "ncm", "--mtu", "4000"], True) == \
+        ["--functions", "ncm", "--mtu", "7986"]
+    assert service.with_large(["--mtu", "7986", "--functions", "ncm"], False) == ["--functions", "ncm"]
 
 
 def test_config_keeps_the_boot_key():
@@ -422,3 +473,67 @@ def test_turn_off_stops_a_unit_whose_file_is_gone(env):
     fake.calls.clear()
     cable.turn_off()
     assert ("stop", UNIT_NAME) in fake.verbs()
+
+
+# ---- "Check the cable" ------------------------------------------------------------------
+
+PING_OK = ("2 packets transmitted, 2 received, 0% packet loss, time 1001ms\n"
+           "rtt min/avg/max/mdev = 0.512/0.800/1.088/0.288 ms")
+NET = {"leased": True, "mac_ip": "10.77.90.2", "mtu": 7986, "mtu_asked": 7986}
+
+
+class Pinger:
+    """Answers pings up to `largest` bytes of payload."""
+
+    def __init__(self, largest: int):
+        self.largest, self.calls = largest, []
+
+    def __call__(self, argv, timeout=30.0):
+        self.calls.append((argv, timeout))
+        assert argv[:3] == ["ping", "-M", "do"] and timeout <= 5
+        if int(argv[argv.index("-s") + 1]) > self.largest:
+            return 1, "2 packets transmitted, 0 received, 100% packet loss"
+        return 0, PING_OK
+
+
+def test_check_link_works_with_large_packets():
+    run = Pinger(7958)
+    r = service.check_link(True, NET, run)
+    assert r == {"ok": True, "rtt_ms": 0.8,
+                 "lines": ["Link works (0.8 ms).", "Large packets work (7986)."]}
+    assert [c[0] for c in run.calls] == [
+        ["ping", "-M", "do", "-s", "1472", "-c", "2", "-W", "1", "10.77.90.2"],
+        ["ping", "-M", "do", "-s", "7958", "-c", "2", "-W", "1", "10.77.90.2"]]
+
+
+def test_check_link_mac_still_at_1500():
+    r = service.check_link(True, NET, Pinger(1472))
+    assert not r["ok"] and r["lines"] == ["Link works (0.8 ms).", service.NO_LARGE]
+
+
+def test_check_link_no_answer():
+    run = Pinger(0)
+    r = service.check_link(True, NET, run)
+    assert r == {"ok": False, "rtt_ms": None, "lines": ["No answer from the Mac."]}
+    assert len(run.calls) == 1
+
+
+def test_check_link_normal_size_only_without_active_large_packets():
+    for net in ({**NET, "mtu": 1500, "mtu_asked": None},
+                {**NET, "mtu": 1500}):  # asked, but the kernel kept 1500: the warning says so
+        run = Pinger(1472)
+        r = service.check_link(True, net, run)
+        assert r["ok"] and r["lines"] == ["Link works (0.8 ms)."] and len(run.calls) == 1
+
+
+def test_check_link_needs_the_cable_and_a_lease(env):
+    run = Pinger(9000)
+    assert service.check_link(False, None, run)["lines"] == ["The cable is off."]
+    assert service.check_link(True, {**NET, "leased": False}, run)["lines"] == [
+        "The Mac has no address from the cable yet."]
+    assert service.check_link(True, None, run)["ok"] is False
+    assert run.calls == []
+    cable, fake, _, _ = env
+    assert cable.check_link()["lines"] == ["The cable is off."]
+    cable.turn_on()
+    assert cable.check_link()["lines"] == ["The Mac has no address from the cable yet."]

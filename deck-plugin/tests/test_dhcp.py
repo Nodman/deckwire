@@ -247,3 +247,13 @@ def test_service_on_loopback():
     finally:
         svc.stop()
         client.close()
+
+
+def test_interface_mtu_option_only_when_set():
+    offer, _ = one(discover(server()))
+    assert dhcp.OPT_INTERFACE_MTU not in offer.options
+    s = server(mtu=7986)
+    offer, _ = one(discover(s))
+    assert offer.options[dhcp.OPT_INTERFACE_MTU] == struct.pack("!H", 7986)
+    ack, _ = one(select(s))
+    assert ack.message_type == ACK and ack.options[dhcp.OPT_INTERFACE_MTU] == b"\x1f\x32"

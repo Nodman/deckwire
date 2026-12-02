@@ -33,6 +33,7 @@ DEFAULT_OPTIONS = {
     "usb_speed": DEFAULT_SPEED,
     "usb_identity": DEFAULT_IDENTITY,
     "usb_net": True,
+    "usb_mtu": 0,  # NCM MTU; 0: the kernel's 1500. Only `deckwire-gadget up --mtu` sets it.
     # Trackpads: change at any time
     "pad_mode": DEFAULT_MODE,
     "toggle_chord": DEFAULT_CHORD,
@@ -61,7 +62,7 @@ def validate(options: dict) -> dict:
     """Known options with the default's type, everything else dropped. A malformed value
     (wrong type, unknown choice, NaN) falls back to the default instead of failing later."""
     from .deck import parse_mask
-    from .gadget import IDENTITIES, SPEEDS, GadgetError, parse_functions
+    from .gadget import IDENTITIES, MTU_MAX, MTU_MIN, SPEEDS, GadgetError, parse_functions
     from .pointer import CHORD_BUTTONS, MODES
     choices = {"connection": ("bluetooth", "usb"), "usb_speed": tuple(SPEEDS),
                "usb_identity": IDENTITIES, "pad_mode": MODES,
@@ -84,6 +85,8 @@ def validate(options: dict) -> dict:
                 ok = value is not None
             except ValueError:
                 ok = False
+        elif key == "usb_mtu":
+            ok = type(value) is int and (value == 0 or MTU_MIN <= value <= MTU_MAX)
         elif key == "usb_functions":
             try:
                 value = ",".join(parse_functions(value)) if isinstance(value, (str, list)) else None

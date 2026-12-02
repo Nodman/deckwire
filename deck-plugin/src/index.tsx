@@ -23,7 +23,7 @@ import { FaPlug } from "react-icons/fa";
 // (py_modules/sdcd/service.py), never from what the panel last asked for.
 
 type Mode = "network" | "shared" | "custom";
-type Args = { mode: Mode; keep_back: boolean; mask: string; args: string };
+type Args = { mode: Mode; keep_back: boolean; mask: string; large: boolean; args: string };
 type Unit = {
     installed: boolean;
     active: string;
@@ -43,6 +43,8 @@ type Link = {
         deck_ip: string;
         mac_ip: string;
         leased: boolean;
+        mtu?: number | null;
+        mtu_asked?: number | null;
         firewall?: {
             firewalld: string | null;
             zone: string | null;
@@ -78,7 +80,10 @@ const getState = callable<[], State>("get_state");
 const setPower = callable<[on: boolean], State>("set_power");
 const setBoot = callable<[on: boolean], State>("set_boot");
 const setMode = callable<[mode: string, keepBack: boolean], State>("set_mode");
+const setLarge = callable<[on: boolean], State>("set_large");
 const restart = callable<[], State>("restart");
+type Check = { ok: boolean; rtt_ms: number | null; lines: string[] };
+const checkLink = callable<[], Check>("check_link");
 const stopOutside = callable<[], State>("stop_outside");
 const setUsbMode = callable<[enabled: boolean], State>("set_usb_mode");
 const getVersion = callable<[], string>("get_version");
@@ -145,6 +150,13 @@ function firewallText(l: Link): string {
     return `Not opened (zone ${fw.zone ?? "none"})`;
 }
 
+/** "Large packets" asked, but the Deck's kernel kept the link at another MTU. */
+function mtuWarning(l: Link | null): string | null {
+    const n = l?.net;
+    if (!n?.mtu_asked || n.mtu == null || n.mtu === n.mtu_asked) return null;
+    return `Large packets are on, but the cable runs at MTU ${n.mtu} (asked ${n.mtu_asked}). The Deck's kernel didn't take it.`;
+}
+
 /** The cable is up but the traffic comes over Wi-Fi (STATUS item 15). */
 function pathHint(s: State): string | null {
     const t = s.traffic;
@@ -196,6 +208,7 @@ function useBackendState(): [State | null, (s: State) => void] {
 
 function Problems({ s, run }: { s: State; run: Run }) {
     const hint = pathHint(s);
+    const mtu = mtuWarning(s.link);
     return (
         <>
             {s.action_error && <Row label="⚠ Last action" text={s.action_error} />}
@@ -206,6 +219,7 @@ function Problems({ s, run }: { s: State; run: Run }) {
                 <Row key={w} label="⚠ Check" text={w} />
             ))}
             {hint && <Row label="⚠ Stream path" text={hint} />}
+            {mtu && <Row label="⚠ Large packets" text={mtu} />}
             {s.conflicts.map((c) => (
                 <Row key={c} label="⚠ USB port" text={c} />
             ))}
@@ -251,6 +265,32 @@ function Problems({ s, run }: { s: State; run: Run }) {
     );
 }
 
+/** "Check the cable": pings the Mac on demand (a dropped Mac MTU setting shows here). */
+function CheckRows() {
+    const [result, setResult] = useState<Check | null>(null);
+    const [checking, setChecking] = useState(false);
+    const check = async () => {
+        setChecking(true);
+        try {
+            setResult(await checkLink());
+        } finally {
+            setChecking(false);
+        }
+    };
+    return (
+        <>
+            <PanelSectionRow>
+                <ButtonItem layout="below" disabled={checking} onClick={check}>
+                    {checking ? "Checking…" : "Check the cable"}
+                </ButtonItem>
+            </PanelSectionRow>
+            {result && (
+                <Row label={result.ok ? "Check" : "⚠ Check"} text={result.lines.join(" ")} />
+            )}
+        </>
+    );
+}
+
 function StatusRows({ s }: { s: State }) {
     const l = s.link;
     if (!s.unit.on || !l) return null;
@@ -268,6 +308,9 @@ function StatusRows({ s }: { s: State }) {
                         text={l.net.leased ? `${l.net.mac_ip} given to the Mac` : "Not given out yet"}
                     />
                     <Row label="Firewall" text={firewallText(l)} />
+                    {l.net.mtu_asked != null && (
+                        <Row label="Large packets" text={`MTU ${l.net.mtu ?? "unknown"}`} />
+                    )}
                 </>
             )}
             <Row label="Controller" text={modeName(s.running)} />
@@ -277,6 +320,7 @@ function StatusRows({ s }: { s: State }) {
                     text={`Cable ${t.cable_mbps ?? "–"} Mbit/s, Wi-Fi ${t.wifi_mbps ?? "–"} Mbit/s`}
                 />
             )}
+            <CheckRows />
         </PanelSection>
     );
 }
@@ -286,6 +330,11 @@ function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
     const change = (mode: string, keepBack: boolean) => {
         const go = run(() => setMode(mode, keepBack));
         if (s.unit.on) confirm("Change the controller mode?", RESTART_NOTE, "Change and restart", go);
+        else go();
+    };
+    const changeLarge = (on: boolean) => {
+        const go = run(() => setLarge(on));
+        if (s.unit.on) confirm("Change the packet size?", RESTART_NOTE, "Change and restart", go);
         else go();
     };
     const boot = s.unit.enabled
@@ -322,6 +371,15 @@ function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
                     />
                 </PanelSectionRow>
             )}
+            <PanelSectionRow>
+                <ToggleField
+                    label="Large packets"
+                    description="Fewer, bigger packets on the cable. The Mac needs a one-time setup (see README)."
+                    checked={c.large}
+                    disabled={busy}
+                    onChange={changeLarge}
+                />
+            </PanelSectionRow>
             {s.unit.on && s.running && s.running.args !== c.args && (
                 <Row text={`Running with “${s.running.args}”; the next start uses “${c.args}”.`} />
             )}

@@ -17,6 +17,7 @@ def test_defaults_are_valid():
     ("pad_mode", "trackball"), ("toggle_chord", "steam"), ("usb_speed", "full-speed"),
     ("usb_identity", "apple"), ("usb_functions", "rndis"), ("usb_functions", 3),
     ("connection", "wifi"), ("profile", 7), ("usb_net", "no"),
+    ("usb_mtu", 9000), ("usb_mtu", 1000), ("usb_mtu", "7986"), ("usb_mtu", True), ("usb_mtu", None),
 ])
 def test_malformed_values_fall_back(key, bad):
     assert validate({key: bad}) == {key: DEFAULT_OPTIONS[key]}
@@ -27,3 +28,8 @@ def test_good_values_kept_and_unknown_dropped():
                     "toggle_chord": "off", "nonsense": 1})
     assert out == {"pointer_speed": 2.0, "pad_mode": "mouse", "usb_functions": "ncm,mousekbd",
                    "toggle_chord": "off"}
+
+
+def test_usb_mtu():
+    assert DEFAULT_OPTIONS["usb_mtu"] == 0  # unset: nothing written, the kernel's 1500
+    assert validate({"usb_mtu": 7986}) == {"usb_mtu": 7986}

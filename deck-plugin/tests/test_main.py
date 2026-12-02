@@ -85,6 +85,20 @@ def test_load_reload_and_power(world):
     run(scenario())
 
 
+def test_large_packets_switch(world):
+    main, decky, fake, paths, _ = world
+
+    async def scenario():
+        p = await load(main)
+        s = await p.set_large(True)
+        assert s["config"]["large"] is True and s["config"]["mode"] == "network"
+        s = await p.set_mode("shared", False)
+        assert s["config"]["large"] is True and s["config"]["mode"] == "shared"
+        assert (await p.check_link())["lines"] == ["The cable is off."]
+        await unload(p)
+    run(scenario())
+
+
 def test_errors_reach_the_panel_and_a_toast(world):
     main, decky, fake, paths, _ = world
     fake.units[service.OLD_UNIT].update(active="active", sub="running", pid=77)
