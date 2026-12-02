@@ -179,6 +179,12 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
 - **CI is green for patches 16 to 18** (fe519fd): `deckwire mac-host` run 46802004334, jobs native,
   host, gates. The run before failed in gates only: patch 16's commit subject was 76 characters,
   upstream's limit is 72. Subject shortened; code unchanged. `deckwire mac tools` green (run 46757733927).
+- **Decky plugin 0.2.0 runs on the Deck (2 December, device-verified, partly):** installed from
+  `deckwire.zip` in Decky developer mode. Take-over: after "Restart the cable" the unit has
+  `ConditionPathExists=…/plugins/deckwire/plugin.json` and `down --only-pid`. Switch off: unit
+  inactive and disabled, no process, no gadget in configfs, no `usb0`, firewall zone undone, UDC
+  "not attached". Switch on: link, lease and firewall back; a stream played over the cable. "Deck as
+  Controller" untouched. Not run: boot, sleep, dock, shared mode from the panel, update, uninstall.
 - **Patch 16 (pad choice on macOS): device-verified 2 December.** Client set to "DualSense": back
   buttons work in WoW (owner). Before that: unit-tested, built, CI-run.
 - **A virtual Xbox Elite can carry four paddles in GameController: measured on the Mac** with a signed

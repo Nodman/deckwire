@@ -156,11 +156,11 @@ and waiting for a hardware test; nothing from the improvement list is applied.
      `host.env.before-inject-debug`). If a click is missed again, grep the host log for
      "mouse button edge swallowed". Likely cause of the one miss so far: after an overlay or the
      Steam menu, the first click only gives the pointer back to the stream.
-2. **Install and test the Decky plugin (ready):** branch `plugin-panel`, CI green there (run
-   46752855090, with the real-systemd VM test). Zip: `~/deckwire-phase0/plugin/deckwire.zip` on the
-   Mac; copy it to the Deck's `~/Downloads` (keep the name). Install steps and the 19-line test list:
-   `deck-plugin/README.md` on that branch. Merge to `main` only after it ran on the Deck. The owner
-   keeps the original "Deck as Controller" plugin installed; ours must never disturb it.
+2. **Decky plugin: installed on the Deck and merged to `main` (2 December).** Device-run: install,
+   take-over of the script's service, "off" leaves nothing, "on" restores the link, stream plays.
+   Not yet run: the rest of the 19-line list in `deck-plugin/README.md` (boot, sleep, dock, modes,
+   update, uninstall). "Start with the Deck" is off by the owner's choice. The original "Deck as
+   Controller" plugin stays installed; ours must never disturb it.
 3. **Improvements, one at a time, each with its test** (`docs/research-notes/improvements.md`):
    a. Client frame hold off: `flatpak override --user --env=PUNKTFUNK_VRR_PACE=0 io.unom.punktfunk`
       on the Deck (undo: `--unset-env`). Compare overlay end-to-end and judder.
