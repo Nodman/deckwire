@@ -70,7 +70,7 @@ All measured on the two machines above. One setup, so read them as "what happene
 |---|---|
 | Picture | 1280×800, 90 Hz, 8-bit, 4:4:4, PyroWave |
 | Bitrate | 599 Mbit/s at 90 Hz, 399 Mbit/s at 60 Hz |
-| Stream start | first frame on the wire about 0.4 s after connecting |
+| Stream start | about half a second from connecting to the first frame on the wire (377 ms and 532 ms in two runs) |
 | Encoder cost on the Mac | about 1 ms of GPU time per frame |
 | What the cable can carry | 3 Gbit/s of UDP with no loss; 5.6 Gbit/s TCP (USB 3 cable, 10 Gbit/s link) |
 | On a USB 2 cable | works; the bitrate moves between 280 and 400 Mbit/s by itself |

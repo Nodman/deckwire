@@ -45,7 +45,7 @@ The full dated history, with logs and numbers, is in [`docs/test-ledger.md`](doc
 | 89 to 90 new frames per second in calm scenes (patch 13) | device | 1 Dec |
 | HDR, 10-bit 4:2:0 (patch 11): negotiates and streams. Colours not checked against a reference | device, partly | 1 Dec |
 | Sound in Game Mode; the Mac's pointer moves from the Deck | device | 1 Dec |
-| Large packets from the first session after a host start (patch 19); bring-up 532 ms | device | 2 Dec |
+| Large packets from the first session after a host start (patch 19) | device | 2 Dec |
 | Mac status page answers on the cable only, not on Wi-Fi or localhost (patch 20) | device | 2 Dec |
 | Series 1 to 27 applies, builds, passes tests, lint and Punktfunk's own gates; app bundle built | CI | 3 Dec |
 | Loopback session on the hosted Mac: virtual display, capture, encoder, reference client (60 Hz) | CI | |
@@ -97,6 +97,7 @@ All on the test machines. Read them as "what happened here".
 | Encoder GPU time per frame on the Mac | about 1.0 ms at 4:4:4, 0.25 ms at 4:2:0 | 3 Dec |
 | Decoder GPU time per frame on the Deck (file decode) | about 0.5 ms | 1 Dec |
 | Host send time per frame, large packets and burst | typical 2.2 ms, worst 1% 4.2 ms (before: 4.0 and 11.2 ms) | 2 Dec |
+| Stream start, connect to first frame on the wire | 532 ms and 377 ms, one run each | 2 and 3 Dec |
 | Raw cable (USB 3, no stream) | TCP 5.6 Gbit/s to the Deck, 6.8 back; UDP to the Deck without loss up to 3 Gbit/s | 3 Dec |
 | Battery of the Mac, lid-closed play | 80% to 69% in about 12 minutes | 2 Dec |
 | Busy scene at 4:4:4, Mac GPU at 93% | median 83 to 87 new frames per second; 10 to 37% of 2 s windows under 80 | 3 Dec |

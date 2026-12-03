@@ -27,11 +27,14 @@ two at a time.
 2. **Developer mode in Decky.** ⋯ → Decky (plug icon) → ⚙ → General → Other → Developer mode: on.
 3. **Install.** ⚙ → Developer → Third-Party Plugins → Install Plugin from ZIP File → Browse, pick
    `Deckwire.zip`, confirm.
-4. **USB device mode.** Open ⋯ → Deckwire. If the panel says USB mode is off, turn it on there;
-   the Deck restarts. This changes one firmware setting ("USB Dual Role Device"). It is mapped
-   for the Deck OLED with BIOS F7G0114 only. While it is on, USB drives, hubs and docks may not
-   work on that port. The same switch from a console:
-   `sudo python3 bin/deckwire-gadget usb-mode on` ([CLI](#cli-bindeckwire-gadget)).
+4. **USB device mode.** The port must be allowed to act as a USB device. This is one firmware
+   setting ("USB Dual Role Device"), mapped for the Deck OLED with BIOS F7G0114 only. While it
+   is on, USB drives, hubs and docks may not work on that port.
+   - Tested way, from a console in Desktop Mode: `sudo python3 bin/deckwire-gadget usb-mode on`
+     ([CLI](#cli-bindeckwire-gadget)), then restart the Deck. The test Deck was switched with
+     the command line.
+   - The panel offers the same switch when it finds USB mode off. That switch has not been
+     tested on a device.
 5. **Turn on *Cable to the Mac*** and plug in the Mac. If macOS asks "Allow accessory to
    connect?", click Allow. The panel shows "10.77.90.2 given to the Mac".
 
