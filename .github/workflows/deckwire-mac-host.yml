@@ -171,6 +171,7 @@ jobs:
           bash scripts/gen-l10n-hostui.sh
           swift build -c release --arch arm64 --package-path packaging/macos/HostUI
 
+      # LIDAWAKE_REQUIRE_LAUNCHD stays unset: a runner that cannot bootstrap a job skips that test.
       - name: Lid-awake helper tests (unit, end to end with a fake pmset, release checks)
         run: bash repo/mac-host/lidawake/test.sh
 

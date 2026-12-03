@@ -21,17 +21,17 @@ script. The menu bar panel now installs, updates and removes it.
   not answering and tries again.
 ---
  .../src/hostsys/deckwire_status.rs            |   2 +-
- .../punktfunk-host/src/hostsys/lid_awake.rs   |  57 ++++-
- l10n/messages/tools/en.json                   |  17 ++
+ .../punktfunk-host/src/hostsys/lid_awake.rs   |  57 +++-
+ l10n/messages/tools/en.json                   |  26 ++
  l10n/messages/tools/notes.json                |   5 +
- .../Sources/PunktfunkHostUI/HostStore.swift   |  74 +++++-
- .../Sources/PunktfunkHostUI/LidAwake.swift    |  41 +++-
- .../PunktfunkHostUI/LidAwakeHelper.swift      | 220 ++++++++++++++++++
+ .../Sources/PunktfunkHostUI/HostStore.swift   |  73 ++++-
+ .../Sources/PunktfunkHostUI/LidAwake.swift    |  41 ++-
+ .../PunktfunkHostUI/LidAwakeHelper.swift      | 257 ++++++++++++++++++
  .../Sources/PunktfunkHostUI/PanelView.swift   |  35 ++-
  .../Sources/PunktfunkHostUI/Preview.swift     |  22 +-
- .../PunktfunkHostUITests/ModelTests.swift     | 136 +++++++++--
+ .../PunktfunkHostUITests/ModelTests.swift     | 157 ++++++++++-
  packaging/macos/bundle.sh                     |  18 +-
- 11 files changed, 580 insertions(+), 47 deletions(-)
+ 11 files changed, 646 insertions(+), 47 deletions(-)
  create mode 100644 packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwakeHelper.swift
 
 diff --git a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
@@ -174,10 +174,10 @@ index 18aff80..311cf21 100644
      fn a_missing_helper_is_no_helper() {
          let path = temp_socket("missing");
 diff --git a/l10n/messages/tools/en.json b/l10n/messages/tools/en.json
-index 3835964..6715cf2 100644
+index 3835964..9dcfca5 100644
 --- a/l10n/messages/tools/en.json
 +++ b/l10n/messages/tools/en.json
-@@ -544,6 +544,23 @@
+@@ -544,6 +544,32 @@
  	"tray_mac_lid_awake_stopped": "Stopped: {reason}",
  	"tray_mac_lid_awake_env": "Set in host.env.",
  	"tray_mac_lid_awake_failed": "Couldn't change the lid setting — {why}",
@@ -198,6 +198,15 @@ index 3835964..6715cf2 100644
 +	"tray_mac_lid_awake_remove_failed": "Couldn't remove the helper — {why}",
 +	"tray_mac_lid_awake_stream_holds": "A stream holds the Mac awake. Try again after it ends.",
 +	"tray_mac_lid_awake_unsigned": "The bundled helper has no signature this app can check.",
++	"tray_mac_lid_awake_exit_arguments": "The helper refused its arguments.",
++	"tray_mac_lid_awake_exit_test_build": "The bundled helper is a test build.",
++	"tray_mac_lid_awake_exit_launchctl": "launchd couldn't start or stop the helper.",
++	"tray_mac_lid_awake_exit_sleep_reset": "Removed, but sleep was not turned back on. Run: sudo pmset -a disablesleep 0",
++	"tray_mac_lid_awake_exit_file": "A helper file couldn't be written or removed.",
++	"tray_mac_lid_awake_exit_not_root": "The command did not run as root.",
++	"tray_mac_lid_awake_exit_stage": "The install folder couldn't be made.",
++	"tray_mac_lid_awake_exit_copy": "The helper couldn't be copied.",
++	"tray_mac_lid_awake_exit_signature": "The helper's signature does not match this app.",
  	"tray_mac_open_logs": "Open Logs Folder",
  	"tray_mac_restart": "Restart Punktfunk Host",
  	"tray_mac_restart_failed": "Couldn't restart Punktfunk Host — {why}",
@@ -218,7 +227,7 @@ index 173ea7a..417ac09 100644
  	"tray_mac_restart": "macOS menu bar panel: restarts the host program, not the computer. Apple title case in English.",
  	"tray_mac_restart_failed": "macOS menu bar panel and macOS host setup window: error line. {why}: the host's reason, in English.",
 diff --git a/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift b/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift
-index ac77cc8..1034a20 100644
+index ac77cc8..0d63378 100644
 --- a/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift
 +++ b/packaging/macos/HostUI/Sources/PunktfunkHostUI/HostStore.swift
 @@ -42,6 +42,10 @@ public final class HostStore {
@@ -258,7 +267,7 @@ index ac77cc8..1034a20 100644
          apply(try? await api.pairing())
          pending = (try? await api.pending()) ?? []
          if updateCheckedAt.map({ Date.now.timeIntervalSince($0) > 600 }) ?? true {
-@@ -253,15 +258,76 @@ public final class HostStore {
+@@ -253,15 +258,75 @@ public final class HostStore {
          }
      }
  
@@ -320,16 +329,15 @@ index ac77cc8..1034a20 100644
 +            lid?.helperError = failed(String(localized: L10n.trayMacLidAwakeUnsigned))
 +            return false
 +        }
-+        let command = RootCommand.shell(source: bundled.path, requirement: requirement, action: action, uid: getuid())
++        let command = RootCommand.shell(source: bundled.path, requirement: requirement, action: action, uid: getuid(),
++                                        bundleId: Bundle.main.bundleIdentifier)
 +        switch rootRunner.run(command, prompt: prompt) {
 +        case .done:
 +            return true
 +        case .cancelled:
 +            return false
-+        case .failed(let code, _) where code == HelperCLI.exitStreamHolds:
-+            lid?.helperError = failed(String(localized: L10n.trayMacLidAwakeStreamHolds))
-+        case .failed(_, let message):
-+            lid?.helperError = failed(message)
++        case .failed(let code, let message):
++            lid?.helperError = failed(HelperCLI.reason(code: code).map { String(localized: $0) } ?? message)
 +        }
 +        return false
 +    }
@@ -433,10 +441,10 @@ index 874c4ab..640e81f 100644
              return L10n.trayMacLidAwakeStopped(reason: reason)
 diff --git a/packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwakeHelper.swift b/packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwakeHelper.swift
 new file mode 100644
-index 0000000..5559f59
+index 0000000..acf916c
 --- /dev/null
 +++ b/packaging/macos/HostUI/Sources/PunktfunkHostUI/LidAwakeHelper.swift
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,257 @@
 +// deckwire: install, update and remove the lid-awake helper from the panel. Root runs only
 +// fixed system commands, then a copy of the bundled helper in a root-owned folder whose code
 +// signature was checked after the copy.
@@ -455,6 +463,36 @@ index 0000000..5559f59
 +    static let minInstallable = 2
 +    /// `--install` or `--uninstall` refused: a stream holds the Mac awake.
 +    static let exitStreamHolds = 75
++    /// The root script's own codes, clear of the helper's 64–77.
++    static let exitStage = 90
++    static let exitCopy = 91
++    static let exitSignature = 92
++    static let exitAction = 93
++
++    /// The panel's words for an exit code of the helper or the root script; nil: macOS's own.
++    static func reason(code: Int) -> LocalizedStringResource? {
++        switch code {
++        case 64: L10n.trayMacLidAwakeExitArguments
++        case 69: L10n.trayMacLidAwakeExitTestBuild
++        case 70: L10n.trayMacLidAwakeExitLaunchctl
++        case 71: L10n.trayMacLidAwakeExitSleepReset
++        case 73: L10n.trayMacLidAwakeExitFile
++        case exitStreamHolds: L10n.trayMacLidAwakeStreamHolds
++        case 77: L10n.trayMacLidAwakeExitNotRoot
++        case exitStage: L10n.trayMacLidAwakeExitStage
++        case exitCopy: L10n.trayMacLidAwakeExitCopy
++        case exitSignature: L10n.trayMacLidAwakeExitSignature
++        default: nil
++        }
++    }
++
++    /// The host's bundle id as `--bundle-id` takes it: letters, digits, `.` and `-`, at most 255.
++    static func bundleId(_ id: String?) -> String? {
++        guard let id, !id.isEmpty, id.count <= 255,
++              id.unicodeScalars.allSatisfy({ ($0.isASCII && CharacterSet.alphanumerics.contains($0)) || $0 == "." || $0 == "-" })
++        else { return nil }
++        return id
++    }
 +
 +    /// `--version` printed `deckwire-lidawake N`. The script-installed helper refuses without
 +    /// root; that is version 1.
@@ -493,29 +531,36 @@ index 0000000..5559f59
 +enum RootCommand {
 +    enum Action: String { case install, uninstall }
 +
-+    /// `$1` source, `$2` requirement, `$3` action, `$4` uid. The check runs on the root-owned copy.
++    /// `$1` source, `$2` requirement, `$3` action, `$4` uid, `$5` bundle id or empty. The check
++    /// runs on the root-owned copy.
 +    static func script(dir: String = HelperCLI.stageDir) -> String {
 +        """
 +        set -eu; PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH; umask 077
-+        SRC=$1; REQ=$2; ACTION=$3; UID_ARG=$4
-+        mkdir -p -m 755 \(quote(dir))
-+        d=$(mktemp -d \(quote(dir))/.deckwire.XXXXXX)
++        SRC=$1; REQ=$2; ACTION=$3; UID_ARG=$4; BUNDLE_ID=$5
++        mkdir -p -m 755 \(quote(dir)) || exit \(HelperCLI.exitStage)
++        d=$(mktemp -d \(quote(dir))/.deckwire.XXXXXX) || exit \(HelperCLI.exitStage)
 +        trap 'rm -rf "$d"' EXIT
-+        cp "$SRC" "$d/deckwire-lidawake"
-+        codesign --verify --strict -R="$REQ" "$d/deckwire-lidawake"
++        cp "$SRC" "$d/deckwire-lidawake" || exit \(HelperCLI.exitCopy)
++        codesign --verify --strict -R="$REQ" "$d/deckwire-lidawake" || exit \(HelperCLI.exitSignature)
 +        case $ACTION in
-+        install) "$d/deckwire-lidawake" --install --uid "$UID_ARG" ;;
++        install)
++          if [ -n "$BUNDLE_ID" ]; then
++            "$d/deckwire-lidawake" --install --uid "$UID_ARG" --bundle-id "$BUNDLE_ID"
++          else
++            "$d/deckwire-lidawake" --install --uid "$UID_ARG"
++          fi ;;
 +        uninstall) "$d/deckwire-lidawake" --uninstall ;;
-+        *) exit 64 ;;
++        *) exit \(HelperCLI.exitAction) ;;
 +        esac
 +        """
 +    }
 +
 +    /// The `/bin/sh -c` command line root runs.
-+    static func shell(source: String, requirement: String, action: Action, uid: uid_t,
++    static func shell(source: String, requirement: String, action: Action, uid: uid_t, bundleId: String?,
 +                      dir: String = HelperCLI.stageDir) -> String
 +    {
-+        (["/bin/sh", "-c", script(dir: dir), "deckwire-lidawake", source, requirement, action.rawValue, String(uid)])
++        let id = HelperCLI.bundleId(bundleId) ?? ""
++        return (["/bin/sh", "-c", script(dir: dir), "deckwire-lidawake", source, requirement, action.rawValue, String(uid), id])
 +            .map(quote).joined(separator: " ")
 +    }
 +
@@ -759,7 +804,7 @@ index 3cf7898..a99f0a5 100644
          }
          return s
 diff --git a/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift b/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift
-index 6d0db45..3ddc07a 100644
+index 6d0db45..956f52d 100644
 --- a/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift
 +++ b/packaging/macos/HostUI/Tests/PunktfunkHostUITests/ModelTests.swift
 @@ -275,12 +275,12 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
@@ -827,7 +872,7 @@ index 6d0db45..3ddc07a 100644
      }
  
      /// Closing or opening the panel drops a pending turn-on question; other questions stay.
-@@ -345,4 +345,110 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+@@ -345,4 +345,131 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
          store.panelOpen = true
          #expect(store.confirm == .release)
      }
@@ -906,14 +951,22 @@ index 6d0db45..3ddc07a 100644
 +        #expect(try sh("/usr/bin/codesign", ["-s", "-", "-i", HelperCLI.identifier, fake.path]) == 0)
 +        let hash = try #require(Helper.cdhash(of: fake))
 +        let run = { (requirement: String, action: RootCommand.Action, env: [String: String]) in
-+            try sh("/bin/sh", ["-c", RootCommand.shell(source: fake.path, requirement: requirement, action: action, uid: 501, dir: stage)], env: env)
++            try sh("/bin/sh", ["-c", RootCommand.shell(source: fake.path, requirement: requirement, action: action, uid: 501,
++                                                       bundleId: "io.example.host", dir: stage)], env: env)
 +        }
 +        #expect(try run("cdhash H\"\(hash)\"", .install, [:]) == 0)
-+        #expect(try String(contentsOfFile: record, encoding: .utf8) == "--install --uid 501\n")
++        #expect(try String(contentsOfFile: record, encoding: .utf8) == "--install --uid 501 --bundle-id io.example.host\n")
++        let noId = RootCommand.shell(source: fake.path, requirement: "cdhash H\"\(hash)\"", action: .install, uid: 501,
++                                     bundleId: "bad id;rm", dir: stage)
++        #expect(try sh("/bin/sh", ["-c", noId]) == 0)
++        #expect(try String(contentsOfFile: record, encoding: .utf8) == "--install --uid 501\n", "a bad id is left out")
 +        #expect(try run("cdhash H\"\(hash)\"", .uninstall, ["FAKE_EXIT": "75"]) == Int32(HelperCLI.exitStreamHolds))
 +        #expect(try String(contentsOfFile: record, encoding: .utf8) == "--uninstall\n")
 +        try fm.removeItem(atPath: record)
-+        #expect(try run("cdhash H\"\(String(repeating: "0", count: 40))\"", .install, [:]) != 0)
++        #expect(try run("cdhash H\"\(String(repeating: "0", count: 40))\"", .install, [:]) == Int32(HelperCLI.exitSignature))
++        let missing = RootCommand.shell(source: fake.path + ".gone", requirement: "cdhash H\"\(hash)\"", action: .install,
++                                        uid: 501, bundleId: nil, dir: stage)
++        #expect(try sh("/bin/sh", ["-c", missing]) == Int32(HelperCLI.exitCopy))
 +        #expect(!fm.fileExists(atPath: record), "a copy that fails the check never runs")
 +        #expect(try fm.contentsOfDirectory(atPath: stage).isEmpty, "no staging folder left behind")
 +    }
@@ -936,6 +989,19 @@ index 6d0db45..3ddc07a 100644
 +            store.panelOpen = true
 +            #expect(store.confirm == nil)
 +        }
++    }
++
++    /// Every exit code has words, and the root script's own never collide with the helper's.
++    @Test func helperExitCodes() {
++        let helper = [64, 69, 70, 71, 73, 75, 77]
++        let script = [HelperCLI.exitStage, HelperCLI.exitCopy, HelperCLI.exitSignature, HelperCLI.exitAction]
++        #expect(Set(helper).isDisjoint(with: script))
++        #expect(!script.contains { $0 < 2 || $0 >= 126 }, "not sh's or a signal's")
++        for code in helper + script.dropLast() { #expect(HelperCLI.reason(code: code) != nil, "\(code)") }
++        #expect(HelperCLI.reason(code: 1) == nil, "macOS's own message")
++        #expect(HelperCLI.bundleId("io.example.host-2") == "io.example.host-2")
++        #expect(HelperCLI.bundleId("a b") == nil && HelperCLI.bundleId("x;y") == nil && HelperCLI.bundleId("") == nil)
++        #expect(HelperCLI.bundleId(String(repeating: "a", count: 256)) == nil)
 +    }
  }
 diff --git a/packaging/macos/bundle.sh b/packaging/macos/bundle.sh
