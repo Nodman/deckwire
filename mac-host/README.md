@@ -21,7 +21,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 
 | Path | What |
 |---|---|
-| `patches/0001…0024-*.patch` | The series, from `git format-patch --zero-commit --no-signature`, in order |
+| `patches/0001…0025-*.patch` | The series, from `git format-patch --zero-commit --no-signature`, in order |
 | `apply.sh` | Applies the series onto a clean checkout of the pin, as commits on a branch. POSIX `sh`; on failure it puts the checkout back as it found it |
 | `ci/decode_check.mm`, `ci/build-decode-check.sh` | Decodes PyroWave AUs with upstream's Metal decoder and compares them with the input (PSNR per plane, and against swapped chroma). `--p010` checks the HDR smoke test's 10-bit dump, `--yuv444` the 4:4:4 one. CI and owner tool, not part of the series |
 | `ci/relax-gpu-family.sh` | **CI only:** lets a Mac2-family (paravirtual) GPU past upstream's Apple7 gate. Never in a build for a real Mac |
@@ -55,6 +55,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 | 22 | `feat(host/macos): lid-closed switch in the menu bar panel` | macOS only. The menu bar panel gets the lid-closed switch beside Start at Login. It reads and patches `lid_awake` through `/api/v1/host/settings`, the web console's own path. Turning it on shows the safety warning first (Cancel, Turn On); off asks nothing. Without the helper's socket the switch cannot turn on and says the helper is missing. A line shows the live state from `/api/v1/status`, which now carries `lid_awake` (setting, state, reason) for the operator only, not for paired devices. A failed settings read keeps the switch; closing the panel drops a pending turn-on question |
 | 23 | `feat(capture/macos): count what ScreenCaptureKit delivers per window` | *Diagnosis only.* Every 2 s under `PUNKTFUNK_PERF`, a `capture source` line: the window's ScreenCaptureKit frames by status (`complete`, `idle`, `blank`, `suspended`, `other`), display-time gaps over 1.5 periods (`gaps`) and the refreshes in them (`missed`), and complete frames replaced in the one-deep mailbox before the loop took them (`replaced`). `missed` ≈ `idle`: the screen had nothing new; `missed` ≫ `idle`: frames were skipped before delivery. No behaviour change. Also raises the status page's `patches` to 23 (patch 22 left it at 21) |
 | 24 | `feat(host/macos): install the lid-awake helper from the menu bar` | macOS only. The menu bar panel installs, updates and removes the lid-awake helper. Root runs one fixed script: copy the bundled `Contents/Helpers/deckwire-lidawake` into a root-owned folder, check the copy with `codesign --verify --strict -R` (the running host's team and identifier `io.github.deckwire.lidawake`; an ad hoc host pins the helper's cdhash), then run the copy's `--install --uid` or `--uninstall`. Password dialog through `NSAppleScript` `do shell script … with administrator privileges`. Update offered, never forced; Update and Remove only while no stream holds the Mac awake. `bundle.sh -k <helper>` bundles and signs it. The host reports a helper that does not answer 5 s after `hold` as `no-helper` / `helper not answering`. Installs helper version 2 (`mac-host/lidawake/`, `--install --uid <uid> --bundle-id <host's id>`); a bundled helper below version 2 keeps the patch 22 behaviour. Exit codes 64–77 are the helper's, 90–93 the root script's (stage folder, copy, signature, action); each has a short panel text |
+| 25 | `feat(host/macos): give a client's Xbox choice the Xbox Elite` | macOS only. The client's picker offers Xbox 360 and Xbox One, not the Elite; those pads have no paddle slot, so a Deck's back buttons were lost with an Xbox choice. An explicit `xbox360` or `xboxone` now gets the Xbox Elite (patch 17: R4/R5/L4/L5 → GameController `paddleButton1…4`). `PUNKTFUNK_GAMEPAD=xbox360` or `xboxone` in `host.env` keeps the plain pad. Auto (Xbox Wireless), `xboxelite`, every other choice and other OSes unchanged; a Deck on Automatic still sends `steamdeck` and gets the Edge. The Elite has no Share button: the Deck's `…` has no slot on it. Status `patches` 25 |
 
 ## On the Mac: get the app, run it, stream
 
@@ -220,13 +221,13 @@ HDR (patch 11) is on by default once the client asks for it:
   buffer `format=BGRA`. With `PUNKTFUNK_PERF=1`: `pyrowave-metal 4:4:4 conversion per frame (no CPU wait)`
   with `cpu_us` and `gpu_us`.
 
-Gamepad (patches 15 to 17): the client's **Controller type** picks the pad. On macOS:
+Gamepad (patches 15 to 17, 25): the client's **Controller type** picks the pad. On macOS:
 
 | Client choice | Pad on the Mac | Deck back buttons L4/R4/L5/R5 |
 |---|---|---|
 | Automatic (a Deck sends `steamdeck`), DualSense, DualSense Edge, and every type macOS cannot build | DualSense Edge | Kept, as raw HID: L4/R4 → Edge back left/right, L5/R5 → Edge Fn left/right. Games that read the pad themselves (SDL, WoW) see them; Apple's GameController lists no paddles for the Edge |
-| Xbox Elite | Xbox Elite Series 2 (`0B05`) | Kept, in GameController too: `paddleButton1…4` = R4, R5, L4, L5. SDL reads the same |
-| Xbox One, Xbox 360 | Xbox One S / Xbox Wireless | Dropped |
+| Xbox 360, Xbox One, Xbox Elite (patch 25) | Xbox Elite Series 2 (`0B05`) | Kept, in GameController too: `paddleButton1…4` = R4, R5, L4, L5. SDL reads the same |
+| Xbox 360 or Xbox One with `PUNKTFUNK_GAMEPAD=xbox360` or `xboxone` in `host.env` | Xbox Wireless / Xbox One S | Dropped |
 | DualShock 4 | DualShock 4 | Dropped |
 | Switch Pro, Joy-Con pair, Switch 2 pads | Switch Pro | Dropped |
 
