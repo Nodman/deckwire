@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deckwire <deckwire@localhost>
 Date: Thu, 3 Dec 2026 21:00:00 +0000
-Subject: [PATCH 27/27] feat(host): let the saved PyroWave quality outrank the cable
- default
+Subject: [PATCH 27/27] feat(host): let the saved PyroWave quality outrank the
+ cable default
 
 The console's "PyroWave quality" field only reached a client that sent
 no quality, and the stock client always sends one. The field is now an
@@ -14,16 +14,22 @@ override the owner can read.
 - A saved value counts even at the row's 1.6. Only a reset row is
   automatic, so the console shows Reset for every saved value.
 - A saved value is a choice by hand: the USB 2 cable cap does not bind.
+- A value saved before this build did nothing for a client that sends
+  a quality. It now applies on every network, so the host says so in
+  one warning at start.
+- The console sends an edit that ends on the shown number while nothing
+  is saved.
 - The row is named "PyroWave quality override". Its hint prices 4.0 at
   1280x800, 90 Hz, 4:4:4. A line under it says automatic or saved.
 - The session's log line names the source "setting".
 
 The deckwire status's patch count is 27.
 ---
- crates/host/pf-host-config/src/lib.rs         |  8 +++
- crates/host/pf-host-config/src/store.rs       | 34 ++++++++---
+ crates/host/pf-host-config/src/lib.rs         |  8 ++
+ crates/host/pf-host-config/src/store.rs       | 42 ++++++++--
  .../src/hostsys/deckwire_status.rs            |  2 +-
- .../host/punktfunk-host/src/native/bitrate.rs | 58 +++++++++++++------
+ crates/host/punktfunk-host/src/native.rs      |  1 +
+ .../host/punktfunk-host/src/native/bitrate.rs | 81 +++++++++++++++----
  l10n/messages/web/de.json                     |  6 +-
  l10n/messages/web/en.json                     |  6 +-
  l10n/messages/web/es.json                     |  6 +-
@@ -31,8 +37,11 @@ The deckwire status's patch count is 27.
  l10n/messages/web/it.json                     |  6 +-
  l10n/messages/web/notes.json                  |  6 +-
  l10n/messages/web/pt-BR.json                  |  6 +-
- web/src/sections/HostSettings/view.tsx        | 14 ++++-
- 12 files changed, 116 insertions(+), 42 deletions(-)
+ web/src/sections/HostSettings/controls.tsx    | 15 +++-
+ .../sections/HostSettings/saveOnPause.test.ts | 14 ++++
+ web/src/sections/HostSettings/saveOnPause.ts  | 11 ++-
+ web/src/sections/HostSettings/view.tsx        | 14 +++-
+ 16 files changed, 185 insertions(+), 45 deletions(-)
 
 diff --git a/crates/host/pf-host-config/src/lib.rs b/crates/host/pf-host-config/src/lib.rs
 index bb4d6de..0a326f5 100644
@@ -61,10 +70,10 @@ index bb4d6de..0a326f5 100644
          self.vdisplay_hz_mult = get("vdisplay_hz_mult")
              .as_u64()
 diff --git a/crates/host/pf-host-config/src/store.rs b/crates/host/pf-host-config/src/store.rs
-index 485d37c..9680cce 100644
+index 485d37c..ec3ad6f 100644
 --- a/crates/host/pf-host-config/src/store.rs
 +++ b/crates/host/pf-host-config/src/store.rs
-@@ -701,23 +701,41 @@ mod tests {
+@@ -701,23 +701,49 @@ mod tests {
          }
      }
  
@@ -100,6 +109,14 @@ index 485d37c..9680cce 100644
 +        apply_patch(&mut file, &obj(json!({"pyrowave_bpp": null}))).unwrap();
 +        let reset = build(&env_of(&[]), &file, &[]).config;
 +        assert_eq!(reset.pyrowave_bpp_setting, None);
++        // A stored value outside the row's range is ignored, not clamped into an override.
++        for junk in [json!(9), json!(0.1), json!("4")] {
++            let c = build(&env_of(&[]), &obj(json!({"pyrowave_bpp": junk})), &[]).config;
++            assert_eq!(
++                (c.pyrowave_bpp, c.pyrowave_bpp_setting),
++                (registry::PYROWAVE_BPP, None)
++            );
++        }
          for (raw, want) in [("3", 3.0), ("2.5", 2.5), ("9", 4.0)] {
              let c = build(&env_of(&[("PUNKTFUNK_PYROWAVE_BPP", raw)]), &console, &[]).config;
              assert_eq!(
@@ -127,20 +144,32 @@ index 7f07574..32ffcda 100644
  
  #[derive(Serialize, Default, Debug, Clone, PartialEq)]
  struct Battery {
+diff --git a/crates/host/punktfunk-host/src/native.rs b/crates/host/punktfunk-host/src/native.rs
+index 708bd32..3bd14f5 100644
+--- a/crates/host/punktfunk-host/src/native.rs
++++ b/crates/host/punktfunk-host/src/native.rs
+@@ -252,6 +252,7 @@ pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
+ 
+ pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
+     let knobs = HostKnobs::get();
++    bitrate::log_saved_quality();
+     Punktfunk1Options {
+         port: cfg.port,
+         source: knobs.source,
 diff --git a/crates/host/punktfunk-host/src/native/bitrate.rs b/crates/host/punktfunk-host/src/native/bitrate.rs
-index 63e465a..1fece8d 100644
+index be37a15..ddf6e23 100644
 --- a/crates/host/punktfunk-host/src/native/bitrate.rs
 +++ b/crates/host/punktfunk-host/src/native/bitrate.rs
-@@ -148,6 +148,8 @@ const CABLE_PYROWAVE_BPP: f64 = 4.0;
+@@ -155,6 +155,8 @@ const CABLE_PREFIX: u8 = 30;
  pub(super) enum Chosen {
      /// `PUNKTFUNK_PYROWAVE_BPP` or `PUNKTFUNK_DELIVERY`.
      Env,
-+    /// The console's saved row `pyrowave_bpp`.
++    /// The value the console saved in row `pyrowave_bpp`.
 +    Setting,
      /// The deckwire cable's default.
      Cable,
      Client,
-@@ -159,6 +161,7 @@ impl Chosen {
+@@ -166,6 +168,7 @@ impl Chosen {
      fn name(self) -> &'static str {
          match self {
              Chosen::Env => "env",
@@ -148,38 +177,38 @@ index 63e465a..1fece8d 100644
              Chosen::Cable => "cable default",
              Chosen::Client => "client",
              Chosen::Stock => "stock",
-@@ -217,7 +220,8 @@ pub(super) fn session_pyrowave_ceiling(
-     };
-     let link_mbps = punktfunk_core::transport::ifinfo::link_facts(ip).mbps;
-     let class = cable_class(link_mbps);
--    let by_hand = pf_host_config::config().pyrowave_bpp_override.is_some();
-+    let c = pf_host_config::config();
-+    let by_hand = c.pyrowave_bpp_override.or(c.pyrowave_bpp_setting).is_some();
-     let cap = pick_cable_ceiling(operator, class, by_hand);
-     tracing::info!(
-         link_mbps,
-@@ -230,7 +234,8 @@ pub(super) fn session_pyrowave_ceiling(
+@@ -223,6 +226,18 @@ pub(super) fn session_cable(
+     Some((link_mbps, cable_class(link_mbps)))
  }
  
- /// The session's PyroWave bits per pixel: `PUNKTFUNK_PYROWAVE_BPP` from the environment when
--/// set, else [`CABLE_PYROWAVE_BPP`] on the deckwire cable, else the client's quality
-+/// set, else the value the console saved, else [`CABLE_PYROWAVE_BPP`] on the deckwire cable,
-+/// else the client's quality
++/// Says at host start that a saved row `pyrowave_bpp` is an override: before this build it
++/// reached only a client that sent no quality.
++pub(super) fn log_saved_quality() {
++    if let Some(bpp) = pf_host_config::config().pyrowave_bpp_setting {
++        tracing::warn!(
++            pyrowave_bpp = bpp,
++            "saved PyroWave quality applies to every PyroWave session — reset it in Host \
++             settings, Video, for automatic"
++        );
++    }
++}
++
+ /// What a session streams at, and where each value came from.
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub(super) struct StreamChoice {
+@@ -234,19 +249,23 @@ pub(super) struct StreamChoice {
+     pub(super) ceiling: Option<u32>,
+ }
+ 
+-/// The session's PyroWave bits per pixel: `forced` (`PUNKTFUNK_PYROWAVE_BPP`), else
+-/// [`CABLE_PYROWAVE_BPP`] on the deckwire cable, else the client's quality
++/// The session's PyroWave bits per pixel: `forced` (`PUNKTFUNK_PYROWAVE_BPP`), else `saved`
++/// (the console's value), else [`CABLE_PYROWAVE_BPP`] on the deckwire cable, else the
++/// client's quality
  /// ([`EXT_TAG_PYROWAVE_QUALITY`](punktfunk_core::quic::EXT_TAG_PYROWAVE_QUALITY)) held inside
- /// `[BPP_FLOOR, BPP_MAX]`, else the host's row `pyrowave_bpp`. Fixed for the session, so a
- /// mode switch re-pins at the same quality.
-@@ -240,20 +245,24 @@ pub(super) fn session_pyrowave_bpp(client_x100: u16, on_cable: bool) -> (f64, Ch
-         client_x100,
-         c.pyrowave_bpp,
-         c.pyrowave_bpp_override,
-+        c.pyrowave_bpp_setting,
-         on_cable,
-     )
- }
- 
--/// [`session_pyrowave_bpp`] on given rows. `forced` and the cable may pass `BPP_MAX`: the
--/// stock client's decode slot holds 6 bits a pixel, so the row stops at 4.0.
-+/// [`session_pyrowave_bpp`] on given rows. `forced`, `saved` and the cable may pass
+-/// `[BPP_FLOOR, BPP_MAX]`, else the host's row. `forced` and the cable may pass `BPP_MAX`:
+-/// the stock client's decode slot holds 6 bits a pixel, so the row stops at 4.0.
++/// `[BPP_FLOOR, BPP_MAX]`, else the host's row. `forced`, `saved` and the cable may pass
 +/// `BPP_MAX`: the stock client's decode slot holds 6 bits a pixel, so the row stops at 4.0.
  fn pick_pyrowave_bpp(
      client_x100: u16,
@@ -195,48 +224,82 @@ index 63e465a..1fece8d 100644
      } else if on_cable {
          (CABLE_PYROWAVE_BPP, Chosen::Cable)
      } else if let Some(bpp) = punktfunk_core::pyrowave::bpp_of_x100(client_x100) {
-@@ -900,22 +909,35 @@ mod tests {
-         assert!(!on_cable(Some(ip("fe80::1")), ip("fe80::2")));
- 
-         assert_eq!(
--            pick_pyrowave_bpp(200, 1.6, None, true),
-+            pick_pyrowave_bpp(200, 1.6, None, None, true),
-+            (4.0, Chosen::Cable)
-+        );
-+        assert_eq!(
-+            pick_pyrowave_bpp(0, 1.6, None, None, true),
-             (4.0, Chosen::Cable)
-         );
--        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, true), (4.0, Chosen::Cable));
-         assert_eq!(
--            pick_pyrowave_bpp(200, 3.0, Some(3.0), true),
-+            pick_pyrowave_bpp(200, 3.0, Some(3.0), None, true),
-             (3.0, Chosen::Env)
-         );
-         assert_eq!(
--            pick_pyrowave_bpp(200, 1.6, None, false),
-+            pick_pyrowave_bpp(200, 1.6, None, None, false),
-             (2.0, Chosen::Client)
-         );
--        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, false), (1.6, Chosen::Stock));
-+        assert_eq!(
-+            pick_pyrowave_bpp(0, 1.6, None, None, false),
-+            (1.6, Chosen::Stock)
-+        );
- 
+@@ -273,11 +292,18 @@ fn pick_stream(
+     client_x100: u16,
+     host_bpp: f64,
+     forced_bpp: Option<f64>,
++    saved_bpp: Option<f64>,
+     env_delivery: Option<Forced>,
+     operator: Option<u32>,
+     cable: Option<CableClass>,
+ ) -> StreamChoice {
+-    let bpp = pick_pyrowave_bpp(client_x100, host_bpp, forced_bpp, cable.is_some());
++    let bpp = pick_pyrowave_bpp(
++        client_x100,
++        host_bpp,
++        forced_bpp,
++        saved_bpp,
++        cable.is_some(),
++    );
+     let usb2 = cable == Some(CableClass::Usb2) && bpp.1 == Chosen::Cable;
+     StreamChoice {
+         bpp,
+@@ -298,6 +324,7 @@ pub(super) fn session_stream(
+         client_x100,
+         c.pyrowave_bpp,
+         c.pyrowave_bpp_override,
++        c.pyrowave_bpp_setting,
+         crate::send_pacing::forced(),
+         operator,
+         cable.map(|(_, class)| class),
+@@ -938,7 +965,7 @@ mod tests {
+     fn the_cable_sets_quality_and_delivery_under_the_env() {
+         use CableClass::{Unknown, Usb2, Usb3};
+         let pick = |client, env_bpp, env_delivery, cable| {
+-            let c = pick_stream(client, 1.6, env_bpp, env_delivery, None, cable);
++            let c = pick_stream(client, 1.6, env_bpp, None, env_delivery, None, cable);
+             (c.bpp, c.delivery)
+         };
          let burst = Some(Forced::Shape(Shape::Burst));
-         let auto = Some(Forced::Shape(Shape::Auto));
-+        // The console's saved value: under the env, over the cable and the client.
-+        let pick = |env, saved, cable| pick_pyrowave_bpp(200, 1.6, env, saved, cable);
-+        assert_eq!(pick(None, Some(3.0), true), (3.0, Chosen::Setting));
-+        assert_eq!(pick(None, Some(1.6), true), (1.6, Chosen::Setting));
-+        assert_eq!(pick(None, Some(0.5), false), (0.5, Chosen::Setting));
-+        assert_eq!(pick(Some(2.5), Some(3.0), true), (2.5, Chosen::Env));
+@@ -963,6 +990,28 @@ mod tests {
+             pick(0, None, Some(Forced::Capped), None).1,
+             (Some(Forced::Capped), Chosen::Env)
+         );
 +
-         assert_eq!(pick_delivery(None, true), (burst, Chosen::Cable));
-         assert_eq!(pick_delivery(None, false), (None, Chosen::Client));
-         assert_eq!(pick_delivery(auto, true), (auto, Chosen::Env));
-@@ -975,13 +997,13 @@ mod tests {
++        // The console's saved value: under the env, over the cable and the client, on any
++        // network, even at the row's default. A choice by hand, so USB 2 does not cap it.
++        let saved = |env_bpp, saved, cable| {
++            let c = pick_stream(200, 1.6, env_bpp, saved, None, None, cable);
++            (c.bpp, c.ceiling)
++        };
++        assert_eq!(saved(None, Some(3.0), Some(Usb3)).0, (3.0, Chosen::Setting));
++        assert_eq!(saved(None, Some(1.6), Some(Usb3)).0, (1.6, Chosen::Setting));
++        assert_eq!(saved(None, Some(0.5), None).0, (0.5, Chosen::Setting));
++        assert_eq!(
++            saved(Some(2.5), Some(3.0), Some(Usb3)).0,
++            (2.5, Chosen::Env)
++        );
++        assert_eq!(
++            saved(None, Some(4.0), Some(Usb2)),
++            ((4.0, Chosen::Setting), None)
++        );
++        assert_eq!(
++            saved(None, None, Some(Usb2)),
++            ((4.0, Chosen::Cable), Some(300_000))
++        );
+     }
+ 
+     /// A USB 2 cable caps the cable's default at 300 Mbit/s, at the start and under the
+@@ -979,7 +1028,7 @@ mod tests {
+         assert_eq!(cable_class(2_500), Usb3);
+ 
+         let ceiling = |env_bpp, operator, cable| {
+-            pick_stream(200, 1.6, env_bpp, None, operator, cable).ceiling
++            pick_stream(200, 1.6, env_bpp, None, None, operator, cable).ceiling
+         };
+         assert_eq!(ceiling(None, None, Some(Usb2)), Some(300_000));
+         assert_eq!(ceiling(Some(4.0), None, Some(Usb2)), None);
+@@ -1040,13 +1089,13 @@ mod tests {
      #[test]
      fn the_env_pyrowave_bpp_outranks_the_client() {
          use crate::encode::{ChromaFormat, Codec};
@@ -256,7 +319,7 @@ index 63e465a..1fece8d 100644
              1.0,
              "it may lower too"
          );
-@@ -999,7 +1021,7 @@ mod tests {
+@@ -1064,7 +1113,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv420,
                  8,
@@ -265,7 +328,7 @@ index 63e465a..1fece8d 100644
                  ceiling,
              )
          };
-@@ -1038,7 +1060,7 @@ mod tests {
+@@ -1103,7 +1152,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv420,
                  depth,
@@ -274,7 +337,7 @@ index 63e465a..1fece8d 100644
                  None,
              )
          };
-@@ -1073,7 +1095,7 @@ mod tests {
+@@ -1138,7 +1187,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv444,
                  8,
@@ -284,7 +347,7 @@ index 63e465a..1fece8d 100644
              )
          };
 diff --git a/l10n/messages/web/de.json b/l10n/messages/web/de.json
-index 3cf172f..9cb5a91 100644
+index 3cf172f..b2de86d 100644
 --- a/l10n/messages/web/de.json
 +++ b/l10n/messages/web/de.json
 @@ -1402,8 +1402,10 @@
@@ -293,7 +356,7 @@ index 3cf172f..9cb5a91 100644
  	"setting_kwin_paced_hint": "Einschalten, wenn KWin bei Mausbewegung Bilder verliert.",
 -	"setting_pyrowave_bpp": "PyroWave-Qualität",
 -	"setting_pyrowave_bpp_hint": "1,6 sieht sauber aus. Niedrigere Werte sparen Bandbreite und machen das Bild weicher.",
-+	"setting_pyrowave_bpp": "PyroWave-Qualität (Vorgabe)",
++	"setting_pyrowave_bpp": "PyroWave-Qualität (Übersteuerung)",
 +	"setting_pyrowave_bpp_hint": "Bits pro Pixel für jeden PyroWave-Stream. 4,0 sind etwa 600 Mbit/s bei 1280×800, 90 Hz, 4:4:4.",
 +	"setting_pyrowave_bpp_auto": "Automatisch: 4,0 am Deck-Kabel, ein USB-2-Kabel ist auf etwa 300 Mbit/s begrenzt. Die angezeigte Zahl gilt erst, wenn du sie änderst.",
 +	"setting_pyrowave_bpp_saved": "Gespeicherter Wert gilt ab der nächsten Sitzung, auch am USB-2-Kabel. Zurücksetzen stellt wieder auf automatisch.",
@@ -402,6 +465,97 @@ index 7355e63..4ee406b 100644
  	"setting_pyrowave_max_mbps": "Limite de taxa de bits do PyroWave",
  	"setting_pyrowave_max_mbps_hint": "Limita toda transmissão PyroWave. 0 significa sem limite.",
  	"setting_instant_replay_pause": "Pausar o Instant Replay",
+diff --git a/web/src/sections/HostSettings/controls.tsx b/web/src/sections/HostSettings/controls.tsx
+index 15247b9..ee9821d 100644
+--- a/web/src/sections/HostSettings/controls.tsx
++++ b/web/src/sections/HostSettings/controls.tsx
+@@ -5,7 +5,7 @@
+ // blur or Enter. A number does the same and also saves once it has been still for a moment, so
+ // stepping it or typing in it needs no click elsewhere. Neither sends a request per keystroke.
+ import { Plus, X } from "lucide-react";
+-import { type FC, useEffect, useState } from "react";
++import { type FC, useEffect, useRef, useState } from "react";
+ import type { SettingState } from "@/api/gen/model";
+ import { Button } from "@/components/ui/button";
+ import { Input } from "@/components/ui/input";
+@@ -114,7 +114,17 @@ const SAVE_AFTER_MS = 600;
+ const NumberControl: FC<ControlProps> = ({ row, disabled, onSet }) => {
+ 	const committed = Number(row.value);
+ 	const [draft, setDraft] = useState(committed);
+-	const [saver] = useState(() => saveOnPause<number>(SAVE_AFTER_MS, committed));
++	// An unsaved `pyrowave_bpp` shows the default while the host runs on automatic.
++	const shownOnly = useRef(false);
++	shownOnly.current = row.id === "pyrowave_bpp" && row.stored == null;
++	const edited = useRef(false);
++	const [saver] = useState(() =>
++		saveOnPause<number>(
++			SAVE_AFTER_MS,
++			committed,
++			() => shownOnly.current && edited.current,
++		),
++	);
+ 	useEffect(() => {
+ 		if (saver.follow(committed)) setDraft(committed);
+ 	}, [saver, committed]);
+@@ -136,6 +146,7 @@ const NumberControl: FC<ControlProps> = ({ row, disabled, onSet }) => {
+ 				inputMode={decimal ? "decimal" : "numeric"}
+ 				disabled={disabled}
+ 				onChange={(n) => {
++					if (n !== draft) edited.current = true;
+ 					setDraft(n);
+ 					saver.change(n, onSet);
+ 				}}
+diff --git a/web/src/sections/HostSettings/saveOnPause.test.ts b/web/src/sections/HostSettings/saveOnPause.test.ts
+index 66136a5..59ec1fc 100644
+--- a/web/src/sections/HostSettings/saveOnPause.test.ts
++++ b/web/src/sections/HostSettings/saveOnPause.test.ts
+@@ -86,3 +86,17 @@ test("the answer to a save is shown, once no edit waits", () => {
+ 	jest.advanceTimersByTime(WAIT);
+ 	expect(saver.follow(2)).toBe(true);
+ });
++
++test("a value the host only shows is sent when an edit ends on it", () => {
++	const sent: number[] = [];
++	let shownOnly = true;
++	const saver = saveOnPause<number>(WAIT, 1.6, () => shownOnly);
++	saver.change(1.7, (v) => sent.push(v));
++	saver.change(1.6, (v) => sent.push(v));
++	jest.advanceTimersByTime(WAIT);
++	expect(sent).toEqual([1.6]);
++	shownOnly = false;
++	saver.change(1.6, (v) => sent.push(v));
++	saver.flush();
++	expect(sent).toEqual([1.6]);
++});
+diff --git a/web/src/sections/HostSettings/saveOnPause.ts b/web/src/sections/HostSettings/saveOnPause.ts
+index a06940e..1c2e92e 100644
+--- a/web/src/sections/HostSettings/saveOnPause.ts
++++ b/web/src/sections/HostSettings/saveOnPause.ts
+@@ -2,8 +2,13 @@
+ //
+ // `host` is what the host holds. A change back to it sends nothing. `follow` says whether the
+ // field may show a new host value: not while an edit waits, or the answer to the last save
+-// would overwrite what the player is typing.
+-export function saveOnPause<T>(ms: number, host: T) {
++// would overwrite what the player is typing. `sendSame` says the host's value is only shown, not
++// saved: then an edit that ends on it is sent too.
++export function saveOnPause<T>(
++	ms: number,
++	host: T,
++	sendSame: () => boolean = () => false,
++) {
+ 	let edit: { value: T; send: (value: T) => void } | null = null;
+ 	let timer: ReturnType<typeof setTimeout> | undefined;
+ 
+@@ -12,7 +17,7 @@ export function saveOnPause<T>(ms: number, host: T) {
+ 		clearTimeout(timer);
+ 		const e = edit;
+ 		edit = null;
+-		if (e && e.value !== host) e.send(e.value);
++		if (e && (e.value !== host || sendSame())) e.send(e.value);
+ 	};
+ 
+ 	return {
 diff --git a/web/src/sections/HostSettings/view.tsx b/web/src/sections/HostSettings/view.tsx
 index efdbb9e..576655d 100644
 --- a/web/src/sections/HostSettings/view.tsx

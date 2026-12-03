@@ -142,8 +142,10 @@ owner asked that every console workaround found in testing is added there at onc
     `punktfunk-host-27`, `web-27/.output` (goes to `Contents/Resources/web/.output`). HostUI
     dylib and its bundle are unchanged from 25.
   - Device test: remove the bpp and delivery lines from `host.env`, stream on each cable type,
-    read the log lines `session quality and delivery chosen` and `deckwire cable class from
-    the interface label`; then save a value in the console and start a new session.
+    read the log line `session quality and delivery chosen` (`cable_class`,
+    `pyrowave_cap_kbps`, `bpp_from`); then save a value in the console and start a new session.
+  - Burst on the cable applies to H.265 and AV1 too. A value saved in the console applies on
+    Wi-Fi too; the host warns at start when one is saved. CI: pending.
 - **Still open on the device:** Cancel and wrong password in the helper dialog, battery floor,
   desk check, "Sleep host" really sleeps, toasts over a stream.
 
