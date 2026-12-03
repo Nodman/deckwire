@@ -1,5 +1,7 @@
 #!/bin/bash
-# Runs every test unprivileged: unit, end-to-end with a fake pmset, release-build checks.
+# Runs every test unprivileged: unit, end-to-end with a fake pmset, install with a fake prefix,
+# a real launchd job in the user's own domain, release-build checks.
+# LIDAWAKE_REQUIRE_LAUNCHD=1 turns a skipped launchd test into a failure.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 [ "$(id -u)" -ne 0 ] || { echo "Run test.sh without sudo."; exit 1; }
@@ -18,8 +20,18 @@ echo "== unit"
 echo "== end-to-end (test build, fake pmset)"
 python3 -I "$here/tests/e2e.py" "$out/lidawake-test"
 
-echo "== release build"
+echo "== install and uninstall (test build, fake prefix, fake launchctl)"
+python3 -I "$here/tests/install_test.py" "$out/lidawake-test" "$out/lidawake-release"
+
+echo "== launchd job in the user domain (test build, fake pmset)"
 fail=0
+set +e
+python3 -I "$here/tests/launchd_test.py" "$out/lidawake-test"; rc=$?
+set -e
+if [ "$rc" -eq 3 ] && [ "${LIDAWAKE_REQUIRE_LAUNCHD:-0}" != 1 ]; then :
+elif [ "$rc" -ne 0 ]; then fail=1; fi
+
+echo "== release build"
 if grep -q LIDAWAKE_TEST "$out/lidawake-release"; then echo "FAIL release build contains test hooks"; fail=1
 else echo "ok   release build has no test hooks"; fi
 if grep -q LIDAWAKE_TEST "$out/lidawake-test"; then echo "ok   test build has them (check is real)"

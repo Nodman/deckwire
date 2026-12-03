@@ -13,7 +13,8 @@ failures = []
 
 
 class Daemon:
-    def __init__(self, sensors="ac 80 0", args=(), state="0", lid="0 1", fail0=False):
+    def __init__(self, sensors="ac 80 0", args=(), state="0", lid="0 1", fail0=False, extra=None):
+        self.extra = extra or {}
         # Short path: sun_path is 104 bytes.
         self.dir = tempfile.mkdtemp(prefix="lw.", dir="/tmp")
         self.sock = os.path.join(self.dir, "run", "s.sock")
@@ -30,7 +31,8 @@ class Daemon:
     def env(self):
         return dict(os.environ, LIDAWAKE_TEST_PMSET=FAKE, LIDAWAKE_FAKE_DIR=self.dir,
                     LIDAWAKE_TEST_STATE_FILE=self.path("state"), LIDAWAKE_TEST_SENSORS=self.path("sensors"),
-                    LIDAWAKE_TEST_LID=self.path("lid"), LIDAWAKE_TEST_SLEPT_FILE=self.path("slept"), **TIMING)
+                    LIDAWAKE_TEST_LID=self.path("lid"), LIDAWAKE_TEST_SLEPT_FILE=self.path("slept"),
+                    **{**TIMING, **self.extra})
 
     def sleeps(self): return self.calls().count("sleepnow")
 
@@ -974,6 +976,125 @@ def refuses_without_fake():
     env = {k: v for k, v in os.environ.items() if not k.startswith("LIDAWAKE_")}
     r = subprocess.run([BIN, "--socket", "/tmp/lw-never.sock"], env=env, capture_output=True, timeout=5)
     eq(r.returncode, 2, "test build without a fake pmset does not start")
+
+
+# Idle exit: only with LIDAWAKE_TEST_IDLE_EXIT_MS (or a launchd socket), so the tests above never see it.
+IDLE = {"LIDAWAKE_TEST_IDLE_EXIT_MS": "300"}
+
+
+def alive(d): return d.p.poll() is None
+
+
+def exits(d, within, what):
+    until(lambda: not alive(d), within, what)
+    eq(d.p.returncode, 0, "idle exit code")
+    eq("idle exit after" in d.log(), True, "logged")
+
+
+@test
+def idle_exit_when_nothing_to_do():
+    d = Daemon(extra=IDLE)
+    try:
+        exits(d, 3, "exits when idle")
+        eq(os.path.exists(d.sock), False, "test build removes its own socket")
+        eq(d.calls(), ["-a disablesleep 0"], "only the start reset")
+    finally: d.stop()
+
+
+@test
+def no_idle_exit_while_held():
+    d = Daemon(extra=IDLE)
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        for _ in range(8):
+            time.sleep(0.25)
+            eq(c.cmd("ping"), "on", "ping")
+        eq(alive(d), True, "held: no exit")
+        c.close()
+        exits(d, 3, "exits after the release")
+        eq(d.state(), "0", "off before the exit")
+    finally: d.stop()
+
+
+@test
+def no_idle_exit_with_dead_hold_open():
+    d = Daemon(extra=IDLE, sensors="battery 50 0")
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        d.write("sensors", "battery 3 0")
+        eq(c.read(), "stopping battery 1 3% floor 5%", "stopping: no exit during the countdown")
+        eq(alive(d), True, "alive in the grace")
+        eq(c.read(), "off battery 3% floor 5%", "off")
+        for _ in range(6):
+            time.sleep(0.25)
+            eq(c.cmd("ping"), "off battery 3% floor 5%", "dead hold pings")
+        eq(alive(d), True, "an open connection blocks the exit")
+    finally: d.stop()
+
+
+@test
+def no_idle_exit_while_lid_check_or_followup_pending():
+    d = Daemon(extra={**IDLE, "LIDAWAKE_TEST_SLEEP_DELAY_MS": "1200", "LIDAWAKE_TEST_FOLLOWUP_MS": "1200"})
+    try:
+        release_with_lid(d)
+        time.sleep(0.9)
+        eq(alive(d), True, "lid check pending")
+        until(lambda: d.sleeps() == 1, 2, "sleep request")
+        d.write("slept", "10")
+        time.sleep(0.6)
+        eq(alive(d), True, "follow-up pending")
+        exits(d, 4, "exits after the follow-up")
+        eq(IGNORED in d.log(), False, "follow-up saw the sleep")
+    finally: d.stop()
+
+
+@test
+def no_idle_exit_before_start_reset():
+    d = Daemon(extra=IDLE, fail0=True)
+    try:
+        until(lambda: "power off at start failed" in d.log(), 3, "start reset failed")
+        time.sleep(1)
+        eq(alive(d), True, "start reset not done")
+        os.remove(d.path("fail0"))
+        exits(d, 3, "exits once the reset is done")
+    finally: d.stop()
+
+
+@test
+def no_idle_exit_while_off_unverified():
+    d = Daemon(extra=IDLE)
+    try:
+        c = d.client()
+        eq(c.cmd("hold"), "on", "hold")
+        d.write("fail0", "")
+        c.close()
+        time.sleep(1)
+        eq(alive(d), True, "off not done")
+        eq(d.state(), "1", "still 1")
+        os.remove(d.path("fail0"))
+        exits(d, 3, "exits after the verified off")
+        eq(d.state(), "0", "off")
+    finally: d.stop()
+
+
+@test
+def start_lid_check_blocks_idle_exit():
+    d = Daemon(extra=IDLE, state="1", lid="1 1")
+    try:
+        time.sleep(0.6)
+        eq(alive(d), True, "start lid check pending (800 ms)")
+        until(lambda: d.sleeps() == 1, 2, "start lid check ran")
+        d.write("slept", "10")
+        exits(d, 4, "exits after the follow-up")
+    finally: d.stop()
+
+
+@test
+def version_flag():
+    r = subprocess.run([BIN, "--version"], capture_output=True, timeout=5, env={})
+    eq((r.returncode, r.stdout.decode()), (0, "deckwire-lidawake 2\n"), "--version")
 
 
 print("e2e: %s" % ("all passed" if not failures else "FAILED: " + ", ".join(failures)))
