@@ -1,0 +1,582 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Thu, 3 Dec 2026 20:18:07 +0000
+Subject: [PATCH 26/26] feat(host): give a deckwire cable session its stream defaults
+
+A Deck on the cable needed two lines in host.env to look right:
+PUNKTFUNK_PYROWAVE_BPP=4 and PUNKTFUNK_DELIVERY=burst. Both are now the
+default for a session whose two ends are on a deckwire cable network.
+
+- PyroWave quality: PUNKTFUNK_PYROWAVE_BPP, else 4.0 on the cable, else
+  the client's quality, else the host's row.
+- Delivery: PUNKTFUNK_DELIVERY, else burst on the cable, else the
+  client's shape. The choice is per session; the Moonlight plane and
+  sessions over Wi-Fi or a LAN keep the stock behaviour.
+- One line at session start names both values and where each came from
+  (env, cable default, client, stock). It replaces the line that spoke
+  only when PUNKTFUNK_PYROWAVE_BPP was set.
+- StreamConfig's forced-shape byte carries the session's delivery.
+
+The deckwire status's patch count is 26.
+---
+ .../punktfunk-host/src/gamestream/stream.rs   |   1 +
+ .../src/hostsys/deckwire_status.rs            |   2 +-
+ crates/host/punktfunk-host/src/native.rs      |   1 +
+ .../host/punktfunk-host/src/native/bitrate.rs | 190 ++++++++++++++----
+ .../punktfunk-host/src/native/handshake.rs    |  26 ++-
+ .../punktfunk-host/src/native/stream/send.rs  |   7 +-
+ .../punktfunk-host/src/native/stream/state.rs |   2 +
+ .../src/native/stream/synth_abr.rs            |   2 +
+ .../host/punktfunk-host/src/native/wiring.rs  |   4 +
+ .../src/telemetry/net_health.rs               |   3 +-
+ 10 files changed, 189 insertions(+), 49 deletions(-)
+
+diff --git a/crates/host/punktfunk-host/src/gamestream/stream.rs b/crates/host/punktfunk-host/src/gamestream/stream.rs
+index 3c35deb..518454e 100644
+--- a/crates/host/punktfunk-host/src/gamestream/stream.rs
++++ b/crates/host/punktfunk-host/src/gamestream/stream.rs
+@@ -1242,6 +1242,7 @@ fn spawn_sender(
+             let host = crate::telemetry::net_health::host_link(
+                 sock.local_addr().ok().map(|a| a.ip()),
+                 Some(&sock),
++                sp::forced(),
+             );
+             let ports = sp::Ports::of((host.iface_kind, host.link_mbps), (0, 0));
+             let mut pacer = sp::Pacer::new(ports, sp::forced());
+diff --git a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+index 6264b39..7f07574 100644
+--- a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
++++ b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+@@ -22,7 +22,7 @@ const TICK: Duration = Duration::from_secs(5);
+ const IO_TIMEOUT: Duration = Duration::from_secs(2);
+ const MAX_REQUEST: usize = 1024;
+ /// Patches in the deckwire series this build carries.
+-const PATCHES: u32 = 25;
++const PATCHES: u32 = 26;
+ 
+ #[derive(Serialize, Default, Debug, Clone, PartialEq)]
+ struct Battery {
+diff --git a/crates/host/punktfunk-host/src/native.rs b/crates/host/punktfunk-host/src/native.rs
+index 9d4c151..e52fdc1 100644
+--- a/crates/host/punktfunk-host/src/native.rs
++++ b/crates/host/punktfunk-host/src/native.rs
+@@ -1639,6 +1639,7 @@ async fn wire_session(
+             (n.host_link.iface_kind, n.host_link.link_mbps),
+             (n.client_link.kind, n.client_link.mbps),
+         ),
++        n.delivery,
+     );
+     // Shard renegotiation only if `Hello::max_shard_payload` and not PyroWave (PyroWave pins
+     // the Welcome value for the session; a mid-stream re-key would desync). Not for a browser
+diff --git a/crates/host/punktfunk-host/src/native/bitrate.rs b/crates/host/punktfunk-host/src/native/bitrate.rs
+index a9b4490..fc58c1e 100644
+--- a/crates/host/punktfunk-host/src/native/bitrate.rs
++++ b/crates/host/punktfunk-host/src/native/bitrate.rs
+@@ -11,6 +11,7 @@ use punktfunk_core::Session;
+ use std::sync::atomic::{AtomicU8, Ordering};
+ 
+ use super::Punktfunk1Source;
++use crate::send_pacing::{Forced, Shape};
+ 
+ /// Fallback when `Hello::bitrate_kbps == 0` (20 Mbps). A client that knows its link asks.
+ const DEFAULT_BITRATE_KBPS: u32 = 20_000;
+@@ -139,36 +140,106 @@ pub(super) fn resolve_bitrate_kbps(requested: u32) -> u32 {
+     }
+ }
+ 
++/// PyroWave bits per pixel for a session on the deckwire cable: the top of the host's row.
++const CABLE_PYROWAVE_BPP: f64 = 4.0;
++
++/// Where a session's PyroWave quality or delivery came from.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Chosen {
++    /// `PUNKTFUNK_PYROWAVE_BPP` or `PUNKTFUNK_DELIVERY`.
++    Env,
++    /// The deckwire cable's default.
++    Cable,
++    Client,
++    /// The host's row, or the stock pacing.
++    Stock,
++}
++
++impl Chosen {
++    fn name(self) -> &'static str {
++        match self {
++            Chosen::Env => "env",
++            Chosen::Cable => "cable default",
++            Chosen::Client => "client",
++            Chosen::Stock => "stock",
++        }
++    }
++}
++
++/// Both ends of the session are on a deckwire cable network.
++pub(super) fn on_cable(local: Option<std::net::IpAddr>, peer: std::net::IpAddr) -> bool {
++    let cable = |ip: std::net::IpAddr| match ip.to_canonical() {
++        std::net::IpAddr::V4(v4) => punktfunk_core::discovery::on_cable_net(v4),
++        std::net::IpAddr::V6(_) => false,
++    };
++    local.is_some_and(cable) && cable(peer)
++}
++
+ /// The session's PyroWave bits per pixel: `PUNKTFUNK_PYROWAVE_BPP` from the environment when
+-/// set, else the client's quality
++/// set, else [`CABLE_PYROWAVE_BPP`] on the deckwire cable, else the client's quality
+ /// ([`EXT_TAG_PYROWAVE_QUALITY`](punktfunk_core::quic::EXT_TAG_PYROWAVE_QUALITY)) held inside
+ /// `[BPP_FLOOR, BPP_MAX]`, else the host's row `pyrowave_bpp`. Fixed for the session, so a
+ /// mode switch re-pins at the same quality.
+-pub(super) fn session_pyrowave_bpp(client_x100: u16) -> f64 {
++pub(super) fn session_pyrowave_bpp(client_x100: u16, on_cable: bool) -> (f64, Chosen) {
+     let c = pf_host_config::config();
+-    pick_pyrowave_bpp(client_x100, c.pyrowave_bpp, c.pyrowave_bpp_override)
++    pick_pyrowave_bpp(
++        client_x100,
++        c.pyrowave_bpp,
++        c.pyrowave_bpp_override,
++        on_cable,
++    )
+ }
+ 
+-/// [`session_pyrowave_bpp`] on given rows. `forced` may pass `BPP_MAX`: the stock client's
+-/// decode slot holds 6 bits a pixel, so the row stops at 4.0.
+-fn pick_pyrowave_bpp(client_x100: u16, host: f64, forced: Option<f64>) -> f64 {
+-    forced
+-        .or_else(|| punktfunk_core::pyrowave::bpp_of_x100(client_x100))
+-        .unwrap_or(host)
++/// [`session_pyrowave_bpp`] on given rows. `forced` and the cable may pass `BPP_MAX`: the
++/// stock client's decode slot holds 6 bits a pixel, so the row stops at 4.0.
++fn pick_pyrowave_bpp(
++    client_x100: u16,
++    host: f64,
++    forced: Option<f64>,
++    on_cable: bool,
++) -> (f64, Chosen) {
++    if let Some(bpp) = forced {
++        (bpp, Chosen::Env)
++    } else if on_cable {
++        (CABLE_PYROWAVE_BPP, Chosen::Cable)
++    } else if let Some(bpp) = punktfunk_core::pyrowave::bpp_of_x100(client_x100) {
++        (bpp, Chosen::Client)
++    } else {
++        (host, Chosen::Stock)
++    }
+ }
+ 
+-/// Says once, at a PyroWave session's start, that `PUNKTFUNK_PYROWAVE_BPP` replaced the
+-/// client's quality.
+-pub(super) fn log_pyrowave_override(client_x100: u16) {
+-    if let Some(bpp) = pf_host_config::config().pyrowave_bpp_override {
+-        tracing::info!(
+-            pyrowave_bpp = bpp,
+-            client_bpp = ?punktfunk_core::pyrowave::bpp_of_x100(client_x100),
+-            "PyroWave quality from PUNKTFUNK_PYROWAVE_BPP, not the client's"
+-        );
++/// The session's delivery: `PUNKTFUNK_DELIVERY` when set, else a burst on the deckwire cable,
++/// else `None`, which leaves the shape to the client.
++pub(super) fn session_delivery(on_cable: bool) -> (Option<Forced>, Chosen) {
++    pick_delivery(crate::send_pacing::forced(), on_cable)
++}
++
++fn pick_delivery(env: Option<Forced>, on_cable: bool) -> (Option<Forced>, Chosen) {
++    match env {
++        Some(f) => (Some(f), Chosen::Env),
++        None if on_cable => (Some(Forced::Shape(Shape::Burst)), Chosen::Cable),
++        None => (None, Chosen::Client),
+     }
+ }
+ 
++/// Says once, at a session's start, the PyroWave quality and the delivery it runs at and
++/// where each came from. `bpp` is `None` for another codec.
++pub(super) fn log_session_choice(
++    on_cable: bool,
++    bpp: Option<(f64, Chosen)>,
++    delivery: (Option<Forced>, Chosen),
++) {
++    tracing::info!(
++        on_cable,
++        pyrowave_bpp = ?bpp.map(|b| b.0),
++        bpp_from = bpp.map_or("-", |b| b.1.name()),
++        delivery = ?delivery.0,
++        delivery_from = delivery.1.name(),
++        "session quality and delivery chosen"
++    );
++}
++
+ /// PyroWave pins the session's bits per pixel (`pyrowave_bpp`, [`session_pyrowave_bpp`]) for
+ /// the `picture` it encodes, not the 20 Mbps H.26x default: a Fixed session runs at the pin, an
+ /// Automatic one adapts under it. A non-zero client rate asks for Fixed and its number is
+@@ -675,7 +746,7 @@ mod tests {
+         };
+         use crate::encode::{ChromaFormat, Codec};
+         // A client that sends no quality gets the host's row: ~1.6 bpp, not 20 Mbps.
+-        let host = session_pyrowave_bpp(0);
++        let host = session_pyrowave_bpp(0, false).0;
+         let at = |codec, requested, chroma, depth| {
+             resolve_bitrate_kbps_for(
+                 codec,
+@@ -722,12 +793,12 @@ mod tests {
+             refresh_mhz: 0,
+         };
+         assert_eq!(
+-            session_pyrowave_bpp(0),
++            session_pyrowave_bpp(0, false).0,
+             pf_host_config::config().pyrowave_bpp
+         );
+-        assert_eq!(session_pyrowave_bpp(120), 1.2);
+-        assert_eq!(session_pyrowave_bpp(10), 0.5);
+-        assert_eq!(session_pyrowave_bpp(900), 2.0);
++        assert_eq!(session_pyrowave_bpp(120, false).0, 1.2);
++        assert_eq!(session_pyrowave_bpp(10, false).0, 0.5);
++        assert_eq!(session_pyrowave_bpp(900, false).0, 2.0);
+         let none = None;
+         let link = Some(200_000);
+         let pin = |x100, ceiling| {
+@@ -737,7 +808,7 @@ mod tests {
+                 &Picture::of(fhd),
+                 ChromaFormat::Yuv420,
+                 8,
+-                session_pyrowave_bpp(x100),
++                session_pyrowave_bpp(x100, false).0,
+                 ceiling,
+             )
+         };
+@@ -755,18 +826,63 @@ mod tests {
+         );
+     }
+ 
++    /// On the deckwire cable a session gets 4 bits a pixel and a burst; the environment still
++    /// wins, and a session off the cable keeps the stock choice.
++    #[test]
++    fn the_cable_sets_quality_and_delivery_under_the_env() {
++        use std::net::IpAddr;
++        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
++        let (mac, deck, lan) = (ip("10.77.90.2"), ip("10.77.90.1"), ip("192.0.2.7"));
++        assert!(on_cable(Some(mac), deck));
++        assert!(on_cable(
++            Some(ip("::ffff:10.77.90.2")),
++            ip("::ffff:10.77.90.1")
++        ));
++        assert!(!on_cable(Some(mac), lan) && !on_cable(Some(lan), deck));
++        assert!(
++            !on_cable(None, deck),
++            "an unknown local address is not the cable"
++        );
++        assert!(!on_cable(Some(ip("fe80::1")), ip("fe80::2")));
++
++        assert_eq!(
++            pick_pyrowave_bpp(200, 1.6, None, true),
++            (4.0, Chosen::Cable)
++        );
++        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, true), (4.0, Chosen::Cable));
++        assert_eq!(
++            pick_pyrowave_bpp(200, 3.0, Some(3.0), true),
++            (3.0, Chosen::Env)
++        );
++        assert_eq!(
++            pick_pyrowave_bpp(200, 1.6, None, false),
++            (2.0, Chosen::Client)
++        );
++        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, false), (1.6, Chosen::Stock));
++
++        let burst = Some(Forced::Shape(Shape::Burst));
++        let auto = Some(Forced::Shape(Shape::Auto));
++        assert_eq!(pick_delivery(None, true), (burst, Chosen::Cable));
++        assert_eq!(pick_delivery(None, false), (None, Chosen::Client));
++        assert_eq!(pick_delivery(auto, true), (auto, Chosen::Env));
++        assert_eq!(
++            pick_delivery(Some(Forced::Capped), false),
++            (Some(Forced::Capped), Chosen::Env)
++        );
++    }
++
+     /// `PUNKTFUNK_PYROWAVE_BPP` from the environment outranks the client's quality and may pass
+     /// 2.0; unset, the client's quality stands as before.
+     #[test]
+     fn the_env_pyrowave_bpp_outranks_the_client() {
+         use crate::encode::{ChromaFormat, Codec};
+-        assert_eq!(pick_pyrowave_bpp(200, 1.6, None), 2.0);
+-        assert_eq!(pick_pyrowave_bpp(900, 1.6, None), 2.0);
+-        assert_eq!(pick_pyrowave_bpp(0, 1.6, None), 1.6);
+-        assert_eq!(pick_pyrowave_bpp(200, 3.0, Some(3.0)), 3.0);
+-        assert_eq!(pick_pyrowave_bpp(0, 4.0, Some(4.0)), 4.0);
++        assert_eq!(pick_pyrowave_bpp(200, 1.6, None, false).0, 2.0);
++        assert_eq!(pick_pyrowave_bpp(900, 1.6, None, false).0, 2.0);
++        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, false).0, 1.6);
++        assert_eq!(pick_pyrowave_bpp(200, 3.0, Some(3.0), false).0, 3.0);
++        assert_eq!(pick_pyrowave_bpp(0, 4.0, Some(4.0), false).0, 4.0);
+         assert_eq!(
+-            pick_pyrowave_bpp(200, 1.0, Some(1.0)),
++            pick_pyrowave_bpp(200, 1.0, Some(1.0), false).0,
+             1.0,
+             "it may lower too"
+         );
+@@ -784,7 +900,7 @@ mod tests {
+                 &deck,
+                 ChromaFormat::Yuv420,
+                 8,
+-                pick_pyrowave_bpp(200, 1.6, forced),
++                pick_pyrowave_bpp(200, 1.6, forced, false).0,
+                 ceiling,
+             )
+         };
+@@ -823,7 +939,7 @@ mod tests {
+                 &deck,
+                 ChromaFormat::Yuv420,
+                 depth,
+-                pick_pyrowave_bpp(200, 1.6, forced),
++                pick_pyrowave_bpp(200, 1.6, forced, false).0,
+                 None,
+             )
+         };
+@@ -858,7 +974,7 @@ mod tests {
+                 &deck,
+                 ChromaFormat::Yuv444,
+                 8,
+-                pick_pyrowave_bpp(200, 1.6, forced),
++                pick_pyrowave_bpp(200, 1.6, forced, false).0,
+                 None,
+             )
+         };
+@@ -886,7 +1002,7 @@ mod tests {
+             false,
+             crate::session_plan::DEFAULT_SLICES,
+         );
+-        plan.pyrowave_bpp = session_pyrowave_bpp(100);
++        plan.pyrowave_bpp = session_pyrowave_bpp(100, false).0;
+         let uhd = punktfunk_core::config::Mode {
+             width: 3840,
+             height: 2160,
+@@ -915,7 +1031,7 @@ mod tests {
+                 &Picture::of(tiny),
+                 crate::encode::ChromaFormat::Yuv420,
+                 8,
+-                session_pyrowave_bpp(0),
++                session_pyrowave_bpp(0, false).0,
+                 None,
+             ),
+             MIN_BITRATE_KBPS
+@@ -933,7 +1049,7 @@ mod tests {
+             refresh_hz: 240,
+             refresh_mhz: 0,
+         };
+-        let host = session_pyrowave_bpp(0);
++        let host = session_pyrowave_bpp(0, false).0;
+         let pin = |requested, mode: &Mode, chroma, depth, ceiling: Option<u32>| {
+             resolve_bitrate_kbps_for(
+                 Codec::PyroWave,
+@@ -978,7 +1094,7 @@ mod tests {
+     fn pyrowave_bounds_follow_the_mode_under_the_operator_ceiling() {
+         use crate::encode::{ChromaFormat, Codec};
+         use punktfunk_core::config::Mode;
+-        let host = session_pyrowave_bpp(0);
++        let host = session_pyrowave_bpp(0, false).0;
+         let bounds = |mode: &Mode, ceiling| {
+             pyrowave_bounds_kbps(&Picture::of(*mode), ChromaFormat::Yuv420, 8, host, ceiling)
+         };
+diff --git a/crates/host/punktfunk-host/src/native/handshake.rs b/crates/host/punktfunk-host/src/native/handshake.rs
+index e4d806b..34ffcbd 100644
+--- a/crates/host/punktfunk-host/src/native/handshake.rs
++++ b/crates/host/punktfunk-host/src/native/handshake.rs
+@@ -10,8 +10,8 @@
+ 
+ use super::*;
+ use crate::native::bitrate::{
+-    audio_reserved_kbps, log_pyrowave_override, resolve_bitrate_kbps_for, session_pyrowave_bpp,
+-    EncDerive,
++    audio_reserved_kbps, log_session_choice, on_cable, resolve_bitrate_kbps_for, session_delivery,
++    session_pyrowave_bpp, EncDerive,
+ };
+ use crate::native::geometry::{Intent, Tenure};
+ use crate::vdisplay::policy::{DisplayTarget, Topology};
+@@ -499,6 +499,8 @@ pub(super) struct Negotiated {
+     pub(super) probe_only: bool,
+     /// This host's end of the path, for every `StreamConfig`.
+     pub(super) host_link: punktfunk_core::quic::HostLink,
++    /// What pins the session's delivery ([`session_delivery`]); `None` leaves it to the client.
++    pub(super) delivery: Option<crate::send_pacing::Forced>,
+     pub(super) prep: Option<super::stream::PrepHandle>,
+     /// This connect's row in the admission table, until the planes register it. Dropped with
+     /// the handshake when the session never gets that far.
+@@ -740,10 +742,16 @@ pub(super) async fn negotiate(
+ 
+     // After depth + chroma: PyroWave Automatic is a ~bpp pin that scales with both, at the
+     // client's quality when it sent one.
+-    let pyrowave_bpp = session_pyrowave_bpp(n.first.pyrowave_bpp_x100);
+-    if codec == crate::encode::Codec::PyroWave {
+-        log_pyrowave_override(n.first.pyrowave_bpp_x100);
+-    }
++    let on_cable = on_cable(n.conn.local_ip(), n.conn.remote_address().ip());
++    let bpp = session_pyrowave_bpp(n.first.pyrowave_bpp_x100, on_cable);
++    let pyrowave_bpp = bpp.0;
++    let delivery = session_delivery(on_cable);
++    log_session_choice(
++        on_cable,
++        (codec == crate::encode::Codec::PyroWave).then_some(bpp),
++        delivery,
++    );
++    let delivery = delivery.0;
+     let slices = crate::session_plan::client_slices(hello.video_caps, n.first.slices);
+     // Priced at the picture the encoder means to take, as every build of the session prices it.
+     let bitrate_kbps = resolve_bitrate_kbps_for(
+@@ -806,6 +814,7 @@ pub(super) async fn negotiate(
+     let host_link = crate::telemetry::net_health::host_link(
+         n.conn.local_ip(),
+         n.conn.v2().map(|v2| &*v2.media_socket),
++        delivery,
+     );
+     punktfunk_core::quic::v2::io::send(send, &server_hello).await?;
+     n.bringup.mark("welcome");
+@@ -826,6 +835,7 @@ pub(super) async fn negotiate(
+         client_link: n.first.link,
+         probe_only: n.first.probe_only,
+         host_link,
++        delivery,
+         prep,
+         reservation: std::sync::Mutex::new(Some(reservation)),
+         features: server_hello.features,
+@@ -2320,7 +2330,7 @@ pub(crate) mod tests {
+                 &picture,
+                 crate::encode::ChromaFormat::Yuv420,
+                 8,
+-                session_pyrowave_bpp(0),
++                session_pyrowave_bpp(0, false).0,
+                 None,
+             ),
+             20_000
+@@ -2511,7 +2521,7 @@ pub(crate) mod tests {
+             &intent.picture(),
+             crate::encode::ChromaFormat::Yuv420,
+             8,
+-            session_pyrowave_bpp(160),
++            session_pyrowave_bpp(160, false).0,
+             None,
+         );
+         (mode, kbps, intent.picture().wire(mode))
+diff --git a/crates/host/punktfunk-host/src/native/stream/send.rs b/crates/host/punktfunk-host/src/native/stream/send.rs
+index a9dd6ba..765357d 100644
+--- a/crates/host/punktfunk-host/src/native/stream/send.rs
++++ b/crates/host/punktfunk-host/src/native/stream/send.rs
+@@ -294,13 +294,15 @@ pub(super) struct SendStats {
+     pub(super) link_kbps: Arc<AtomicU32>,
+     /// Both ends' ports: the floor under a silent client and the hard ceiling.
+     pub(super) ports: crate::send_pacing::Ports,
++    /// [`crate::native::wiring::SessionShared::delivery`].
++    pub(super) delivery: Option<crate::send_pacing::Forced>,
+     /// An explicit-rate PyroWave stream: its pinned rate says nothing about the link, so the
+     /// link the client proved is a hard ceiling too ([`crate::send_pacing::pinned_wall`]).
+     pub(super) link_paced: bool,
+     /// [`crate::native::wiring::SessionShared::refuted`]: once raised, the pacer caps an
+     /// unmeasured link.
+     pub(super) refuted: Arc<crate::send_pacing::Refutation>,
+-    /// The shape the client asked for (`Shape as u8`). `PUNKTFUNK_DELIVERY` overrides it.
++    /// The shape the client asked for (`Shape as u8`). `delivery` overrides it.
+     pub(super) shape: Arc<std::sync::atomic::AtomicU8>,
+     pub(super) bringup: Arc<crate::bringup::Trace>,
+     /// Data-socket clone for the kernel-queue probe behind the `wire egress` line.
+@@ -460,7 +462,7 @@ pub(super) fn send_loop(
+         shard_rx,
+         timing_conn,
+         probe_seq,
+-        pacer: crate::send_pacing::Pacer::new(stats.ports, crate::send_pacing::forced()),
++        pacer: crate::send_pacing::Pacer::new(stats.ports, stats.delivery),
+         ring: ResendRing::default(),
+         asks,
+         link: None,
+@@ -1080,6 +1082,7 @@ mod tests {
+             bitrate_kbps: Arc::new(AtomicU32::new(20_000)),
+             link_kbps: Arc::new(AtomicU32::new(0)),
+             ports: Default::default(),
++            delivery: None,
+             link_paced: false,
+             refuted: {
+                 let r = crate::send_pacing::Refutation::default();
+diff --git a/crates/host/punktfunk-host/src/native/stream/state.rs b/crates/host/punktfunk-host/src/native/stream/state.rs
+index ed38a40..20cc93e 100644
+--- a/crates/host/punktfunk-host/src/native/stream/state.rs
++++ b/crates/host/punktfunk-host/src/native/stream/state.rs
+@@ -1252,6 +1252,7 @@ fn start_send(
+         bitrate_kbps: shared.live_bitrate.clone(),
+         link_kbps: wiring.link_kbps.clone(),
+         ports: wiring.ports,
++        delivery: wiring.delivery,
+         link_paced: facts.terms.codec == crate::encode::Codec::PyroWave
+             && !facts.terms.bitrate_auto(),
+         refuted: wiring.refuted.clone(),
+@@ -1806,6 +1807,7 @@ mod tests {
+                 host_kbps: 0,
+                 client_kbps: 0,
+             },
++            delivery: None,
+             resend: Arc::default(),
+             acked: Arc::default(),
+             lossy_window: Arc::default(),
+diff --git a/crates/host/punktfunk-host/src/native/stream/synth_abr.rs b/crates/host/punktfunk-host/src/native/stream/synth_abr.rs
+index eeeace9..3ee9200 100644
+--- a/crates/host/punktfunk-host/src/native/stream/synth_abr.rs
++++ b/crates/host/punktfunk-host/src/native/stream/synth_abr.rs
+@@ -262,6 +262,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
+                         fec_target,
+                         shape,
+                         ports,
++                        delivery,
+                         ramp_open,
+                         resend,
+                         link_kbps,
+@@ -337,6 +338,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
+         bitrate_kbps: live_bitrate.clone(),
+         link_kbps,
+         ports,
++        delivery,
+         link_paced: false,
+         refuted: refuted.clone(),
+         shape,
+diff --git a/crates/host/punktfunk-host/src/native/wiring.rs b/crates/host/punktfunk-host/src/native/wiring.rs
+index d0538ef..f0c9d02 100644
+--- a/crates/host/punktfunk-host/src/native/wiring.rs
++++ b/crates/host/punktfunk-host/src/native/wiring.rs
+@@ -101,6 +101,8 @@ pub(crate) struct SessionShared {
+     /// Both ends' ports, from the handshake: the pacer's floor and hard ceiling, and the
+     /// bound on every probe.
+     pub(crate) ports: crate::send_pacing::Ports,
++    /// What pins the delivery for this session; `None` leaves the shape to the client.
++    pub(crate) delivery: Option<crate::send_pacing::Forced>,
+     /// Queues a resend of `(frame, shards)` ahead of the frames on the send thread; `false`
+     /// once the thread is gone. `None` until the send thread exists.
+     pub(crate) resend: Arc<std::sync::Mutex<Option<ResendFn>>>,
+@@ -224,6 +226,7 @@ impl SessionWiring {
+         tenure: &Tenure,
+         source: Punktfunk1Source,
+         ports: crate::send_pacing::Ports,
++        delivery: Option<crate::send_pacing::Forced>,
+     ) -> SessionWiring {
+         let (reconfig_tx, reconfig) = std::sync::mpsc::channel();
+         let (format_tx, format_rx) = std::sync::mpsc::channel();
+@@ -302,6 +305,7 @@ impl SessionWiring {
+                 offload_switch: Arc::new(AtomicBool::new(true)),
+                 shape: Arc::new(AtomicU8::new(0)),
+                 ports,
++                delivery,
+                 resend: Arc::default(),
+                 acked: Arc::new(AtomicU64::new(NONE_ACKED)),
+                 lossy_window: Arc::default(),
+diff --git a/crates/host/punktfunk-host/src/telemetry/net_health.rs b/crates/host/punktfunk-host/src/telemetry/net_health.rs
+index e080e36..cd632c5 100644
+--- a/crates/host/punktfunk-host/src/telemetry/net_health.rs
++++ b/crates/host/punktfunk-host/src/telemetry/net_health.rs
+@@ -115,6 +115,7 @@ impl WireProbe {
+ pub fn host_link(
+     local_ip: Option<IpAddr>,
+     sock: Option<&UdpSocket>,
++    delivery: Option<crate::send_pacing::Forced>,
+ ) -> punktfunk_core::quic::HostLink {
+     if let Some(IpAddr::V4(ip)) = local_ip.map(|ip| ip.to_canonical()) {
+         if punktfunk_core::discovery::on_frame_adapter_net(ip) {
+@@ -132,7 +133,7 @@ pub fn host_link(
+         iface_kind: link.kind,
+         link_mbps: link.mbps,
+         sndbuf_kb,
+-        forced_shape: crate::send_pacing::Forced::wire(crate::send_pacing::forced()),
++        forced_shape: crate::send_pacing::Forced::wire(delivery),
+     }
+ }
+ 

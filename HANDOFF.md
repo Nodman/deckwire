@@ -133,6 +133,10 @@ owner asked that every console workaround found in testing is added there at onc
     counters. See `STATUS.md`, "4:4:4 frame dips".
   - Later host patch: built-in bpp 4 and burst (item 21), web console hint for `no-helper`,
     Mac cable MTU (item 17).
+- **Built after 22:00, not on the device:** host patch 26 (branch `patch-26`): bpp 4 and burst
+  are the default on a cable session; `host.env` still wins. Unsigned binary:
+  `~/deckwire-phase0/host-builds/punktfunk-host-26`. Device test: remove the bpp and delivery
+  lines from `host.env`, stream, read the log line `session quality and delivery chosen`.
 - **Still open on the device:** Cancel and wrong password in the helper dialog, battery floor,
   desk check, "Sleep host" really sleeps, toasts over a stream.
 
