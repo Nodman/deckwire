@@ -192,6 +192,22 @@ func testSleepnowResult() {
     expect(sleepnowResult(nil, slept: false).loud, "no exit code without a sleep is a fault")
 }
 
+func testIdleReady() {
+    func r(conns: Int = 0, applied: Bool? = false, sleep: Bool = false, follow: Bool = false,
+           start: Bool = false, phase: Phase = .normal) -> Bool {
+        idleReady(conns: conns, applied: applied, sleepPending: sleep, followUpPending: follow, startPending: start, phase: phase)
+    }
+    expect(r(), "nothing to do: may exit")
+    expect(!r(conns: 1), "open connection (held, refused, dead or idle): stay")
+    expect(!r(applied: true), "power on: stay")
+    expect(!r(applied: nil), "off not verified: stay")
+    expect(!r(sleep: true), "lid check pending: stay")
+    expect(!r(follow: true), "sleep follow-up pending: stay")
+    expect(!r(start: true), "start reset not done: stay")
+    expect(!r(phase: .grace(Stop(reason: "battery"), until: 1)), "stop countdown: stay")
+    expect(!r(phase: .stopped(Stop(reason: "battery"))), "stopped: stay")
+}
+
 func testDefaults() {
     let c = Config()
     expect(c.check == 10 && DEFAULT_CHECK_S == 10, "check every 10 s")
@@ -204,6 +220,8 @@ func testDefaults() {
     expect(c.socketPath == "/var/run/deckwire/lidawake.sock", "socket path")
     expect(c.testStateFile == nil && c.testSensorsFile == nil && c.testLidFile == nil, "no test files by default")
     expect(c.sleepDelay == 5 && DEFAULT_SLEEP_DELAY_S == 5, "lid sleep 5 s after off")
+    expect(c.idleExit == 30 && DEFAULT_IDLE_EXIT_S == 30 && !c.idleExitForced, "idle exit 30 s, off without launchd")
+    expect(HELPER_VERSION == 2 && LABEL == "io.github.deckwire.lidawake", "version 2, fixed label")
     expect(c.followUpDelay == 30 && DEFAULT_FOLLOWUP_DELAY_S == 30 && MAX_SLEEP_REQUESTS == 2, "follow-up 30 s, at most two requests")
     expect(c.testSleptFile == nil, "no slept hook by default")
     expect(c.startSleepDelay == 15 && DEFAULT_START_SLEEP_DELAY_S == 15, "start lid sleep 15 s, above the host's 5 s retry")
@@ -329,6 +347,7 @@ enum Tests {
         testShouldSleep()
         testDeskMode()
         testSleepnowResult()
+        testIdleReady()
         testDefaults()
         testReleaseArgs()
         testHoldDuringGraceRefused()
