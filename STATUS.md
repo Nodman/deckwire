@@ -260,7 +260,9 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
       Elite (`045E:0B05`). Back buttons and rumble work in the game (owner).
     - Not run: Cancel in the password dialog (owner gave no report), wrong password, battery
       floor, desk check, launchd test with `LIDAWAKE_REQUIRE_LAUNCHD=1` on the Mac.
-    - Not on a device: plugin 0.6.1 (rename to "Deckwire", USB-C icon).
+    - Plugin 0.6.1: on the Deck since 14:56 (folder birth time). One folder, name "Deckwire",
+      USB-C icon, one entry in Decky (owner), `usb0` up at MTU 7986, status page reachable.
+      The uninstall-then-install path for the rename was not observed.
   - **Device-verified on 3 December, afternoon (helper 344a7e7, patch 22, plugin 0.6.0):**
     - Helper lid-sleep fix, AlDente quit. On AC: stream end 14:14:09, `lid closed: requesting
       sleep` 14:14:14, `Clamshell Sleep` 14:14:14. On battery: stream end 14:19:57, request

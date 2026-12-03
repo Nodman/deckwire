@@ -120,18 +120,15 @@ owner asked that every console workaround found in testing is added there at onc
   install, update and remove from the menu bar with the password dialog, start on demand,
   idle exit after 30 s, lid test, reboot, Xbox Elite as the default pad. Details in
   `STATUS.md`, entry "Device-verified on 3 December, evening".
-- **Merged to `main`:** `patch-25` (holds 23, 24, `helper-ondemand`).
+- **Merged to `main`:** `patch-25` (holds 23, 24, `helper-ondemand`), `plugin-061`.
 - **Installed now:** Mac host = patches 1 to 25 (`app-25`; backups `backup-patch23.app` and
   older in `~/deckwire-phase0/host-builds/`); helper v2 installed by the host; Deck plugin
-  0.6.0. Toggle on. `host.env`: perf 1, bpp 4, burst.
+  0.6.1 ("Deckwire"). Toggle on. `host.env`: perf 1, bpp 4, burst.
 - **Signing a host build:** sign `Frameworks/libPunktfunkHostUI.dylib`, `Helpers/bun`
   (`signing/bun.ent`), `Helpers/deckwire-lidawake` (`--identifier
   io.github.deckwire.lidawake`, no entitlements), then the app (`signing/host.ent`); all with
   `--options runtime --timestamp=none`. In zsh use a function, not a `$S` variable.
 - **Next:**
-  - Plugin 0.6.1 on the Deck (branch `plugin-061`, zip in the Deck's `Downloads/Deckwire.zip`):
-    uninstall "deckwire" in Decky, install the zip within 2 minutes, check cable, name, icon.
-    Then merge `plugin-061`.
   - 4:4:4 frame dips: owner tries GPU headroom or a 90 fps cap in WoW; then read the patch 23
     counters. See `STATUS.md`, "4:4:4 frame dips".
   - Later host patch: built-in bpp 4 and burst (item 21), web console hint for `no-helper`,
