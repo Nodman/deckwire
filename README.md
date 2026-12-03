@@ -6,11 +6,13 @@ The Mac renders the game. The Deck is the screen and the controller. Nothing goe
 picture can use a bitrate no wireless link would carry: about 600 Mbit/s at the Deck's native
 1280×800 and 90 Hz, with full colour resolution (4:4:4).
 
-It was built to play World of Warcraft from a MacBook on the couch. It works for anything that runs
-on the Mac.
+The idea came up while travelling. I had a MacBook and a Steam Deck in the same bag. The MacBook
+could run games at higher settings and frame rates than the Deck. But I wanted a handheld in my
+hands, not a laptop on my knees and a controller held separately. So the Mac does the work and the
+Deck is what you hold.
 
-> **State of things.** This runs daily on one MacBook Pro (M4 Pro) and one Steam Deck OLED. It is not
-> packaged: you build the Mac side yourself. Expect rough edges and read
+> **State of things.** Tested on a MacBook Pro (M4 Pro) and a Steam Deck OLED. It is not packaged:
+> you build the Mac side yourself. Expect rough edges and read
 > [What does not work yet](#what-does-not-work-yet).
 
 ## How it works
