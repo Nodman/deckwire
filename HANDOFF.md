@@ -133,7 +133,9 @@ owner asked that every console workaround found in testing is added there at onc
     counters. See `STATUS.md`, "4:4:4 frame dips".
   - Later host patch: built-in bpp 4 and burst (item 21), web console hint for `no-helper`,
     Mac cable MTU (item 17).
-- **Built after 22:00, not on the device:** host patches 26 and 27 (branch `patch-26`).
+- **Built after 22:00:** host patches 26 and 27 (branch `patch-26`). Device, one run on an
+  earlier build: cable default and a saved 2.0 applied. The final build (review fixes, /30
+  rule, empty Automatic field, USB 2 cap) is not run on the device.
   - 26: bpp 4 and burst are the default on a cable session; a USB 2 cable (label `100baseTX`)
     caps that default at 300 Mbit/s; `host.env` still wins.
   - 27: the web console's "PyroWave quality override" (Host settings → Video) outranks the
