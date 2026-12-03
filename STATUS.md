@@ -240,6 +240,27 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
     switch in the menu bar panel, mac-host run 46988216513); plugin 0.6.0 (controller, mouse and
     Bluetooth code removed, -7,891 lines, USB identity pinned by a test, gadget run 46989588317
     with 30 kernel tests). Patches 20 and 21 passed CI for the first time (run 46984231621).
+  - **Device-verified on 3 December, evening (host patches 23 to 25, helper v2 a75d703):**
+    - Host build `app-25` installed (patches 1 to 25, helper inside the app). Status page shows
+      `"patches":25`.
+    - Update from the menu bar: the macOS password dialog appears in the signed host on
+      macOS 27 (`env -i` form works). v1 helper stopped, set `disablesleep 0`, v2 started.
+      Installed file equals the one in the app.
+    - Helper on demand: launchd starts it at the first stream; `power on` at hold; `power off`
+      when the stream ends; `idle exit after 30s`, exit code 0; socket stays.
+    - Lid closed about 20 s during a stream: stream kept running, no sleep event.
+    - "Remove helper…": file, plist, launchd job and `/var/run/deckwire` gone, setting off,
+      `SleepDisabled 0`. Fresh install from the switch: socket `srw-------` owned by the
+      user, `/var/run/deckwire` 755, `/Library/PrivilegedHelperTools` keeps `drwxr-xr-t`.
+    - During a stream the panel shows no Update or Remove (by design). The installer's own
+      refusal (exit 75) was not reached on the device; unit and install tests only.
+    - Reboot: `SleepDisabled 0`, socket and folder back, helper ran once at load and left
+      after 30 s.
+    - Patch 25: Deck with the default gamepad setting asks `steamdeck`, host serves an Xbox
+      Elite (`045E:0B05`). Back buttons and rumble work in the game (owner).
+    - Not run: Cancel in the password dialog (owner gave no report), wrong password, battery
+      floor, desk check, launchd test with `LIDAWAKE_REQUIRE_LAUNCHD=1` on the Mac.
+    - Not on a device: plugin 0.6.1 (rename to "Deckwire", USB-C icon).
   - **Device-verified on 3 December, afternoon (helper 344a7e7, patch 22, plugin 0.6.0):**
     - Helper lid-sleep fix, AlDente quit. On AC: stream end 14:14:09, `lid closed: requesting
       sleep` 14:14:14, `Clamshell Sleep` 14:14:14. On battery: stream end 14:19:57, request
@@ -360,7 +381,7 @@ Add to this list as soon as a workaround is typed into a console.
 | 15 | 2026-12-01, shared controller | With cable and Wi-Fi both up, a reconnect from the client's host list went to the Mac over Wi-Fi (`peer=` was the Deck's Wi-Fi address, loss up to 15.9%, rate cut to about 150 Mbit/s). The cable was healthy the whole time. Nothing on screen says which path is in use. | The product must pin the stream to the cable address (10.77.90.2) and show the path; never fall back to Wi-Fi without saying so. | open |
 | 16 | 2026-12-01, shared controller | With "Forward controllers" off (needed for the shared controller mode) the client's own pad shortcuts are gone: no statistics overlay, no leave chord. | The product needs its own way to reach the client's overlay and to leave the stream (Steam Input key bindings, or the plugin). | open |
 | 17 | 2026-12-02 | Jumbo frames need two hand steps: `--mtu 7986` on the gadget (not in the panel) and `sudo ifconfig <cable if> mtu 7986` on the Mac after every plug; the Mac ignores DHCP option 26. | The panel offers the MTU; the Mac side sets its cable MTU by itself (host app or a one-time `networksetup -setMTU`), or the product documents the one-time step. |
-| 18 | 2026-12-02 | Playing with the MacBook's lid closed on battery needs `sudo pmset -a disablesleep 1` by hand, and `0` afterwards; forgetting the second leaves the Mac awake in a bag. | A host option "stay awake with the lid closed while a client streams": on at session start, off at session end, host quit and crash. Needs a privileged helper. |
+| 18 | 2026-12-02 | Playing with the MacBook's lid closed on battery needs `sudo pmset -a disablesleep 1` by hand, and `0` afterwards; forgetting the second leaves the Mac awake in a bag. | A host option "stay awake with the lid closed while a client streams": on at session start, off at session end, host quit and crash. Needs a privileged helper. **Done, device level, 3 December:** patches 21, 22, 24 and helper v2; installed from the menu bar switch, no terminal. |
 | 19 | 2026-12-02 | The lid-awake helper is installed with `sudo ./install.sh` in a terminal. The owner accepts that for testing only. | The host installs the helper itself: first toggle-on shows the warning and the macOS password dialog. No terminal step anywhere in the product. |
 | 20 | 2026-12-02 | After lid-closed play ends with the lid still closed, the Mac stays awake: macOS does not re-check the lid when `disablesleep` goes back to 0. | The helper requests sleep itself on every release when the lid is closed and no external screen is attached. |
 | 21 | 2026-12-03 | The owner's stream settings live in a hand-edited `~/.config/punktfunk/host.env`: `PUNKTFUNK_PYROWAVE_BPP=4` (about 600 Mbit/s at 4:4:4) and `PUNKTFUNK_DELIVERY=burst`. A new user has neither. | The host defaults to these on a cable session without a file. A visible quality choice, if ever needed, belongs in the client's bitrate setting or the web console. |
