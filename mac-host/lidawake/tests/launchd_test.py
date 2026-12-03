@@ -124,6 +124,36 @@ def kill9_restarts_and_resets():
     until(lambda: state() == "0", 5, "restart reset to 0")
 
 
+def no_hold_lost_around_idle_exit():
+    # Idle exit comes 1 s after a ping-only close, and 0.3 s + 1 s after a release. Connect around it.
+    gaps = [0.9, 0.95, 1.0, 1.02, 1.04, 1.06, 1.08, 1.1, 1.15, 1.2, 1.25, 1.3, 1.32, 1.34, 1.36, 1.4]
+    lost = []
+    exits0 = log().count("idle exit")
+    for i, gap in enumerate(gaps):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(20)
+        try:
+            s.connect(sock)
+            if i % 2:
+                s.sendall(b"hold\n")
+                line = s.makefile("r").readline().strip()
+                if line != "on": lost.append((gap, "hold", line))
+            else:
+                s.sendall(b"ping\n")
+                line = s.makefile("r").readline().strip()
+                if line != "off idle": lost.append((gap, "ping", line))
+        except OSError as e:
+            lost.append((gap, "error", str(e)))
+        finally:
+            s.close()
+        until(lambda: state() == "0", 3, "off after each close")
+        time.sleep(gap)
+    eq(lost, [], "every connect served")
+    crossed = log().count("idle exit") - exits0
+    print(f"      {len(gaps)} connects, {crossed} idle exits in between")
+    eq(crossed > 0, True, "the loop crossed idle exits")
+
+
 def sigterm_exits_0_and_stays_down():
     s, line = hold()
     eq(line, "on", "hold")
@@ -142,7 +172,8 @@ if why:
     print(f"launchd: SKIPPED (this session cannot bootstrap a job: {why})")
     sys.exit(3)
 try:
-    for fn in (run_at_load_resets_then_exits, connect_starts_it, kill9_restarts_and_resets, sigterm_exits_0_and_stays_down):
+    for fn in (run_at_load_resets_then_exits, connect_starts_it, kill9_restarts_and_resets, no_hold_lost_around_idle_exit,
+               sigterm_exits_0_and_stays_down):
         step(fn)
         if failures: break
 finally:

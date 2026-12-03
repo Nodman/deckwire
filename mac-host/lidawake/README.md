@@ -106,6 +106,8 @@ On demand:
   of the listener must find no waiting client. Log: `idle exit after 30s`.
 - Exit 0 is not restarted; launchd starts it again at the next connect. Any other exit (crash,
   `kill -9`, bad arguments) is restarted after launchd's 10 s throttle, and the start sets 0.
+- No launchd socket (run by hand, or launchd gave none): it keeps the start reset, logs a fault
+  `no launchd socket …` and exits 0, so launchd does not restart it in a loop.
 - Each start runs the start rule above, so every stream start costs one `pmset` reset. At boot
   (`RunAtLoad`) it resets, runs the start lid check if it found 1, and exits.
 - Idle exit is on only with a launchd socket. The test build also turns it on with
@@ -125,20 +127,26 @@ On demand:
   app's name in Login Items). Letters, digits, `.` and `-`, at most 255. Optional; never in this repo.
 - `--battery-floor`: 5 to 100, for the manual floor test. Optional.
 - Arguments come in this order: the command first, then pairs.
-- `--install` steps: refuse during a stream (75); read its own binary; `bootout` the loaded helper
+- `--install` steps: refuse unless its own binary and the folder it sits in are owned by root and
+  not writable by group or others (73); refuse during a stream (75); read its own binary; `bootout` the loaded helper
   and wait until it is gone (the old daemon sets 0 on SIGTERM); write the binary to
   `/Library/PrivilegedHelperTools/deckwire-lidawake` (root:wheel 755) and the plist to
   `/Library/LaunchDaemons/io.github.deckwire.lidawake.plist` (root:wheel 644), each through a
-  `.new` file and a rename; delete a stale socket file; create `/var/run/deckwire` (root, 755);
-  `launchctl enable`, `launchctl bootstrap` (5 tries); wait up to 5 s for the socket with the right
-  owner and mode 0600.
+  `.new` file and a rename; delete a stale socket file; create `/var/run/deckwire` (root, mode 755
+  whatever the caller's umask; it sets umask 022 and chmods that folder, and any folder it made;
+  an existing shared folder such as `/Library/PrivilegedHelperTools` keeps its mode); `launchctl enable`,
+  `launchctl bootstrap` (5 tries); wait up to 5 s for the socket with the right owner and mode 0600.
+- If any step fails after a loaded helper was booted out, it sets `disablesleep 0` before it exits.
 - Plist: `Label`, `ProgramArguments` (binary, `--uid`, uid, optional floor), `RunAtLoad` true,
   `KeepAlive` › `SuccessfulExit` false, `Sockets` › `Listeners` (`SockPathName`, `SockPathMode`
   384 = 0600, `SockPathOwner` uid), optional `AssociatedBundleIdentifiers`.
 - `--uninstall` steps: refuse during a stream (75); `pmset -a disablesleep 0`; `bootout` and wait;
   delete the binary, the plist, `.new` leftovers, the socket file and `/var/run/deckwire`;
   `pmset -a disablesleep 0` again. Not installed: exit 0.
-- "During a stream" means `SleepDisabled` reads 1 and the job is loaded (`launchctl print` succeeds).
+- "During a stream" means `SleepDisabled` reads 1 and the helper is running: `launchctl print`
+  shows a `pid =` line or `state = running`. If the job is loaded and neither line can be read
+  (a new output format), a 1 also counts as a stream (fail closed). A 1 with a readable "not
+  running" state is stale: uninstall sets 0, and the new daemon of an install resets it at load.
 - Output: progress lines on stdout starting with `deckwire-lidawake: `; the last one is
   `deckwire-lidawake: installed deckwire-lidawake 2 for uid <uid>` or `deckwire-lidawake: removed`.
   On failure one line on stderr, `deckwire-lidawake: <reason>`.
@@ -147,15 +155,15 @@ Exit codes:
 
 | Code | Meaning | Commands |
 |---|---|---|
-| 0 | Done | all |
+| 0 | Done. Daemon: also idle exit, a signal, or no launchd socket (fault logged) | all |
 | 1 | Daemon: not root, or a fatal error (launchd restarts it). Test build: run as root | daemon |
 | 2 | Daemon: bad arguments; it sets 0 first (launchd restarts it every 10 s) | daemon |
 | 64 | Bad arguments | `--install`, `--uninstall` |
 | 69 | Test build: it never installs or removes the real helper | `--install`, `--uninstall` |
 | 70 | launchctl failed: bootout did not stop the helper in 10 s, bootstrap failed 5 times, or the socket did not appear (or has the wrong owner or mode) | `--install`, `--uninstall` (bootout only) |
 | 71 | Removed, but the final `pmset -a disablesleep 0` failed; run it by hand | `--uninstall` |
-| 73 | A file could not be read, written or removed, a folder is not root-owned, or something that is not a socket sits at the socket path | `--install`, `--uninstall` |
-| 75 | A stream holds the Mac awake; try again after it ends. Nothing was changed | `--install`, `--uninstall` |
+| 73 | A file could not be read, written or removed; a folder is not root-owned; something that is not a socket sits at the socket path; or (install) its own binary or folder is not root-owned or is writable by group or others | `--install`, `--uninstall` |
+| 75 | A stream holds the Mac awake (`SleepDisabled` 1 and the helper running, or its state unreadable); try again after it ends. Nothing was changed | `--install`, `--uninstall` |
 | 77 | Not root | `--install`, `--uninstall` |
 
 ## Install
@@ -299,7 +307,12 @@ Example:
   prefix, `tests/fake-launchctl.sh` and the fake `pmset`: fresh install (binary, modes, plist keys,
   launchctl order, socket), bundle id and floor in the plist, update over a loaded helper (bootout
   first), refused during a stream (75, nothing changed), state 1 with no daemon loaded goes on,
-  bootout stuck (70), bootstrap fails 5 times (70), socket missing or wrong mode (70), a non-socket
+  state 1 with the job loaded but not running goes on (install and uninstall), state 1 with
+  `state = running` and no pid, or with unreadable `launchctl print` output, is refused (75; with
+  0 it goes on), an existing shared folder keeps its sticky bit, install under umask
+  077 and over a 0700 socket folder (folders 755), its own binary or folder writable by others (73),
+  bootout stuck (70, sets 0), bootstrap fails 5 times (70), a failed update sets 0, a failed fresh
+  install runs no `pmset`, socket missing or wrong mode (70), a non-socket
   in the way (73), bad arguments (64), uninstall (files and folder gone, 0 before and after),
   refused during a stream (75), not installed (0), pmset fails (71), the test build refuses an
   empty or `/` prefix and the real `launchctl` (69), the release build needs root (77) and answers
@@ -307,7 +320,9 @@ Example:
 - launchd (`tests/launchd_test.py`): the test build as a temporary job in your own launchd domain
   (`gui/<uid>`, else `user/<uid>`) with the fake `pmset`: `RunAtLoad` resets 1 to 0 and exits when
   idle, the socket stays; a connect starts it and `hold` is served; `kill -9` while held → launchd
-  restarts it and the start sets 0; SIGTERM sets 0 and exits 0, and launchd does not restart it.
+  restarts it and the start sets 0; 16 connects (pings and holds) at gaps around the idle-exit
+  moment are all served, across several idle exits; SIGTERM sets 0 and exits 0, and launchd does
+  not restart it.
   The job is removed at the end. A session that cannot bootstrap a job (e.g. a background ssh
   session) prints `SKIPPED`; `LIDAWAKE_REQUIRE_LAUNCHD=1` makes that a failure.
 - Release build: has no test hooks, and refuses to run without root.
@@ -443,6 +458,8 @@ Paths where `disablesleep` could stay 1, or the Mac could stay awake with the li
 - An outside `pmset -a disablesleep 1` is not set back while the helper is not running (it runs
   only during and shortly after a stream, and at boot). It is set back at the next start. Accepted:
   the price of not running all the time.
+- The installed helper started with no launchd socket resets, logs a fault and exits 0. launchd
+  does not restart it, and a client gets no answer (same as the next item).
 - launchd keeps the socket even when the helper cannot start (binary gone, item turned off in
   Login Items). A connect then succeeds and nothing answers. The host must time out (no state line
   5 s after `hold`) and report it.

@@ -208,6 +208,17 @@ func testIdleReady() {
     expect(!r(phase: .stopped(Stop(reason: "battery"))), "stopped: stay")
 }
 
+func testJobRunning() {
+    expect(jobRunning("\tstate = running\n\tpid = 4242\n") == true, "pid line")
+    expect(jobRunning("\tpid = 7\n") == true, "pid alone")
+    expect(jobRunning("\tstate = running\n") == true, "state running, no pid")
+    expect(jobRunning("\tstate = not running\n") == false, "not running")
+    expect(jobRunning("\tstate = waiting\n") == false, "other state")
+    expect(jobRunning("some new format\n") == nil, "unknown format")
+    expect(jobRunning("") == nil, "empty")
+    expect(jobRunning("\tpid = x\n") == nil, "bad pid, no state")
+}
+
 func testDefaults() {
     let c = Config()
     expect(c.check == 10 && DEFAULT_CHECK_S == 10, "check every 10 s")
@@ -353,6 +364,7 @@ enum Tests {
         testDeskMode()
         testSleepnowResult()
         testIdleReady()
+        testJobRunning()
         testDefaults()
         testReleaseArgs()
         testHoldDuringGraceRefused()
