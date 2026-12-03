@@ -63,11 +63,11 @@ jobs:
       - name: Build and package
         run: |
           scripts/package.sh
-          unzip -l out/deckwire.zip
+          unzip -l out/Deckwire.zip
       - uses: actions/upload-artifact@v4
         with:
           name: deckwire-plugin
-          path: deck-plugin/out/deckwire.zip
+          path: deck-plugin/out/Deckwire.zip
           if-no-files-found: error
           retention-days: 90
 

@@ -16,7 +16,7 @@ import {
     toaster,
 } from "@decky/api";
 import { useEffect, useState } from "react";
-import { FaPlug } from "react-icons/fa";
+import { BsUsbCFill } from "react-icons/bs";
 import { MacCard, MacReading, QuietLine } from "./card";
 
 // Everything shown is read by the backend from the unit and /run/deckwire
@@ -518,7 +518,7 @@ function SetupRows({ s, run }: { s: State; run: Run }) {
             {s.deck_as_controller_installed && (
                 <Row
                     label="Deck as Controller is installed"
-                    text="Use one at a time. deckwire doesn't start while Deck as Controller is in use, and never touches it."
+                    text="Use one at a time. Deckwire doesn't start while Deck as Controller is in use, and never touches it."
                 />
             )}
         </PanelSection>
@@ -576,19 +576,19 @@ function Content() {
 
 export default definePlugin(() => {
     const errorListener = addEventListener<[string]>("error", (message) => {
-        toaster.toast({ title: "deckwire", body: message });
+        toaster.toast({ title: "Deckwire", body: message });
     });
     const warningListener = addEventListener<[string]>("warning", (message) => {
-        toaster.toast({ title: "deckwire cable", body: message });
+        toaster.toast({ title: "Deckwire cable", body: message });
     });
     const macListener = addEventListener<[string]>("mac", (message) => {
         toaster.toast({ title: "Mac", body: message });
     });
     return {
-        name: "deckwire",
-        titleView: <div className={staticClasses.Title}>deckwire</div>,
+        name: "Deckwire",
+        titleView: <div className={staticClasses.Title}>Deckwire</div>,
         content: <Content />,
-        icon: <FaPlug />,
+        icon: <BsUsbCFill />,
         onDismount() {
             removeEventListener("error", errorListener);
             removeEventListener("warning", warningListener);

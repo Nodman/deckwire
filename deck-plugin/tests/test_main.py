@@ -3,6 +3,7 @@ calls them (decky-loader: _main on load; _unload on reload, disable and restart;
 _uninstall on uninstall and on every update)."""
 import asyncio
 import importlib.util
+import json
 import os
 import sys
 import types
@@ -163,6 +164,16 @@ def test_deck_as_controller_is_found(tmp_path, monkeypatch):
     found = main.installed_plugins(str(tmp_path))
     assert main.has_deck_as_controller(found)
     assert not main.has_deck_as_controller([p for p in found if p["folder"] == "punktfunk"])
+
+
+def test_shown_name_and_zip_name_match():
+    """Decky lists the plugin by plugin.json's name and updates cleanly only from a zip of that name."""
+    root = os.path.dirname(MAIN)
+    with open(os.path.join(root, "plugin.json")) as f:
+        assert json.load(f)["name"] == "Deckwire"
+    with open(os.path.join(root, "scripts", "package.sh")) as f:
+        script = f.read()
+    assert 'NAME="deckwire"' in script and 'ZIP="Deckwire.zip"' in script
 
 
 def test_traffic_rates(tmp_path, monkeypatch):

@@ -93,7 +93,7 @@ All in `mac-host/README.md`, "On the Mac: get the app, run it, stream".
 
 All in `deck-plugin/README.md`.
 
-18. **Download `deckwire.zip`** from the newest green **deckwire gadget** run (artifact
+18. **Download `Deckwire.zip`** from the newest green **deckwire gadget** run (artifact
     `deckwire-plugin`) and install it through Decky's "Install Plugin from ZIP File"
     ("Installing on a Deck").
 19. **Set the Deck to view-only on the Mac host** so touches on the Deck's screen are not sent twice
