@@ -115,7 +115,7 @@ results of tests 1 to 3.
 | `docs/` | Plan, research report, raw research notes |
 | `upstream.lock` | Pinned upstream repositories and commits |
 | `scripts/fetch-upstream.sh` | Clones the pins into `.upstream/` (not committed) |
-| `deck-plugin/` | Decky plugin for the Deck: USB gadget (network + DualSense + mouse/keyboard), trackpad mouse, and the `deckwire-gadget` command. Fork of Deck as Controller. |
+| `deck-plugin/` | Decky plugin for the Deck: the USB network cable (a system unit), its panel with the Mac card, and the `deckwire-gadget` command. Based on Deck as Controller (since 0.6.0 network only; the controller code is removed). |
 | `mac-host/` | Patch series against the pinned Punktfunk: a Metal PyroWave encoder for the Mac host |
 | `phase0/` | The four hardware truth tests: scripts and harnesses to run on the real Mac and Deck |
 | `STATUS.md` | Verification ledger |

@@ -22,7 +22,6 @@ from dataclasses import dataclass
 
 from . import gadget as gadget_mod
 from . import wired
-from .deck import parse_mask
 from .net import NM_CONF_DIR, NM_CONF_NAME
 
 log = logging.getLogger("sdcd.service")
@@ -33,14 +32,9 @@ OLD_UNIT = "deckwire-gadget.service"
 PYTHON = "/usr/bin/python3"
 ARGS_KEY = "DECKWIRE_UP_ARGS"
 BOOT_KEY = "DECKWIRE_START_WITH_DECK"
-BACK_BUTTONS = "l4,r4,l5,r5"
-MODES = {
-    "network": ["--functions", "ncm"],  # the controller goes over the Punktfunk stream
-    "shared": ["--functions", "ncm,dualsense", "--shared"],  # USB DualSense beside Steam
-}
-DEFAULT_MODE = "network"
-LARGE_ARGS = ["--mtu", str(gadget_mod.MTU_MAX)]  # "Large packets": combines with every mode
-DEFAULT_ARGS = " ".join(MODES[DEFAULT_MODE])
+NETWORK_ARGS = ["--functions", "ncm"]  # the pad and the mouse go over the Punktfunk stream
+LARGE_ARGS = ["--mtu", str(gadget_mod.MTU_MAX)]  # "Large packets"
+DEFAULT_ARGS = " ".join(NETWORK_ARGS)
 HANDOVER_MAX_AGE = 120.0  # seconds: an update's _uninstall to the new version's _main
 UNINSTALL_BUDGET = 4.0  # seconds for all of _uninstall (Decky kills at 5)
 STOP_WAIT = 45.0  # seconds to wait for a stopping unit: ExecStop and the main process each get 20
@@ -109,7 +103,7 @@ def unit_text(app_dir: str = "/var/lib/deckwire/app",
     cli = f"{python} -I -B {app_dir}/bin/deckwire-gadget"
     condition = f"ConditionPathExists={require}\n" if require else ""
     return f"""[Unit]
-Description=deckwire: USB cable to the Mac (network and controller)
+Description=deckwire: USB network cable to the Mac
 # The firewall and NetworkManager must be up first: the cable's interface is set up once.
 After=firewalld.service NetworkManager.service
 {condition}
@@ -117,9 +111,11 @@ After=firewalld.service NetworkManager.service
 Type=simple
 EnvironmentFile={config_file}
 ExecStart={cli} up ${ARGS_KEY}
-ExecStop={cli} down --keep-plugin --only-pid $MAINPID
-# A refused start (USB mode off, another owner of the cable) is retried.
+ExecStop={cli} down --only-pid $MAINPID
+# A refused start (USB mode off, another owner of the cable) is retried. Bad arguments
+# (exit 2, a hand-edited cable.env) are not: they fail the same way every time.
 Restart=on-failure
+RestartPreventExitStatus=2
 RestartSec=10
 TimeoutStopSec=20
 
@@ -165,17 +161,6 @@ def parse_boot(text: str) -> bool | None:
     return {"1": True, "0": False}.get(value)
 
 
-def mode_args(mode: str, keep_back: bool = False) -> list[str]:
-    if mode not in MODES:
-        raise CableError(f"unknown mode {mode!r}")
-    args = list(MODES[mode])
-    if keep_back:
-        if mode != "shared":
-            raise CableError("the back buttons can only be kept in the USB controller mode")
-        args += ["--mask", BACK_BUTTONS]
-    return args
-
-
 def _without(args: list[str], flag: str) -> list[str]:
     """args without `flag` and its value."""
     out = list(args)
@@ -190,20 +175,21 @@ def with_large(args: list[str], large: bool) -> list[str]:
     return _without(args, "--mtu") + (LARGE_ARGS if large else [])
 
 
+def network_args(large: bool) -> list[str]:
+    """The only cable the panel offers since 0.5.1: network, plus "Large packets"."""
+    return with_large(list(NETWORK_ARGS), large)
+
+
+def migrated_args(args: list[str]) -> list[str]:
+    """Any stored args (a mode before 0.5.1, custom flags) as network only; Large packets kept."""
+    return network_args(describe_args(args)["large"])
+
+
 def describe_args(args: list[str]) -> dict:
-    """What `up ARGS` does, for the panel: mode network, shared or custom (anything else),
-    and whether "Large packets" (any --mtu) is on."""
-    def value(flag):
-        return args[args.index(flag) + 1] if flag in args[:-1] else None
-    mask = value("--mask") or ""
-    try:
-        keep_back = set(parse_mask(mask)) >= set(BACK_BUTTONS.split(","))
-    except ValueError:
-        keep_back = False
-    base = _without(_without(args, "--mask"), "--mtu")
-    mode = next((m for m, a in MODES.items() if a == base), "custom")
-    return {"mode": mode, "keep_back": keep_back, "mask": mask,
-            "large": value("--mtu") is not None, "args": " ".join(args)}
+    """What `up ARGS` does, for the panel: "network", or "custom" (anything else, e.g. a mode
+    from before 0.5.1 still running), and whether "Large packets" (any --mtu) is on."""
+    mode = "network" if _without(args, "--mtu") == NETWORK_ARGS else "custom"
+    return {"mode": mode, "large": "--mtu" in args[:-1], "args": " ".join(args)}
 
 
 def load_cli(source: str):
@@ -593,6 +579,7 @@ class Cable:
         blockers = self._blockers(unit)
         if blockers:
             raise CableError(blockers[0])
+        self._migrate_config()  # an old or hand-edited cable.env starts as network only
         self._install_files(unit)
         boot = self.boot_wanted(unit)
         self._check(self.systemctl("enable" if boot else "disable", UNIT_NAME),
@@ -644,17 +631,10 @@ class Cable:
             self._check(self.systemctl("disable", UNIT_NAME), "setting the start with the Deck")
         return self.unit()
 
-    def set_mode(self, mode: str, keep_back: bool = False) -> dict:
-        cfg = self.config()
-        large = describe_args(cfg["args"])["large"]
-        return self._set_args(with_large(mode_args(mode, keep_back), large), cfg)
-
     def set_large(self, on: bool) -> dict:
-        """"Large packets" on or off; the mode (even a custom one) stays."""
+        """"Large packets" on or off; the cable is network only."""
         cfg = self.config()
-        if describe_args(cfg["args"])["large"] == bool(on):
-            return self.unit()
-        return self._set_args(with_large(cfg["args"], on), cfg)
+        return self._set_args(network_args(bool(on)), cfg)
 
     def _set_args(self, args: list[str], cfg: dict) -> dict:
         """Write the config; restart the cable if it runs and the args changed."""
@@ -670,6 +650,7 @@ class Cable:
         """Stop, bring the files up to date, start. The link drops for a moment."""
         self._check(self.systemctl("stop", UNIT_NAME), "stopping the cable")
         unit = self.unit()
+        self._migrate_config()
         self._install_files(unit)
         self._check(self.systemctl("start", UNIT_NAME), "starting the cable")
         return self.unit()
@@ -692,8 +673,13 @@ class Cable:
             return None
         lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
         for line in reversed(lines):
-            if line.startswith("deckwire-gadget:"):
-                return line.removeprefix("deckwire-gadget:").strip()
+            if not line.startswith("deckwire-gadget"):  # systemd's own lines come after it
+                continue
+            text = line.partition(": ")[2] or line
+            if text.startswith("error: "):  # argparse: `deckwire-gadget up: error: ...`
+                return (f"The settings in {self.paths.config_file} are not valid: "
+                        f"{text.removeprefix('error: ')}. Switch the cable off and on to reset them.")
+            return text
         return lines[-1] if lines else None
 
     # ---- plugin load, update and uninstall ---------------------------------------
@@ -705,8 +691,8 @@ class Cable:
         handover = self._take_handover()
         if handover is not None:
             if handover.get("args") is not None:
-                write_file(self.paths.config_file,
-                           config_text(" ".join(handover["args"]), handover.get("boot")))
+                args = migrated_args(handover["args"])
+                write_file(self.paths.config_file, config_text(" ".join(args), handover.get("boot")))
             if handover.get("on"):
                 try:
                     self.turn_on()
@@ -715,13 +701,25 @@ class Cable:
                     raise
                 return "restored after an update: on"
             return "restored after an update: off"
+        migrated = self._migrate_config()
         unit = self.unit()
         # Not an enabled unit: at boot Decky can load before systemd starts it.
         if (unit["installed"] and not unit["on"] and not unit["enabled"]
                 and unit["active"] != "deactivating" and self.copy_stamp() is not None):
             self._install_files(unit)
-            return "updated the stopped service's files"
-        return "nothing to do"
+            return "updated the stopped service's files" + migrated
+        return "nothing to do" + migrated
+
+    def _migrate_config(self) -> str:
+        """An older mode in cable.env becomes network only, at the next start. A running
+        cable keeps what it runs until a click restarts it."""
+        cfg = self.config()
+        if not cfg["exists"] or cfg["args"] == migrated_args(cfg["args"]):
+            return ""
+        boot = cfg["boot"] if cfg["boot"] is not None else self.boot_wanted()
+        args = migrated_args(cfg["args"])
+        write_file(self.paths.config_file, config_text(" ".join(args), boot))
+        return f"; cable.env moved to network only ({' '.join(args)})"
 
     def _take_handover(self) -> dict | None:
         path = self.paths.handover_file

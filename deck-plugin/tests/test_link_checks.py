@@ -4,8 +4,6 @@ enumerating (item 3) and USB 2 only cables (item 5)."""
 import json
 import logging
 import os
-import runpy
-import sys
 
 import pytest
 
@@ -13,9 +11,7 @@ from fakes import FakeConfigfs, make_sysfs, set_udc
 from sdcd import firewall, net, usb, wired
 from sdcd import gadget as g
 from sdcd.dhcp import DISCOVER, OPT_MESSAGE_TYPE, LeaseServer, Packet, build
-from sdcd.profiles import get_profile
 
-EDGE = get_profile("dualsense_edge")
 
 
 class FakeFirewalld:
@@ -294,8 +290,8 @@ def stack_env(tmp_path, monkeypatch):
     soft_connect = os.path.join(sysfs, "class/udc/dwc3.1.auto/soft_connect")
     open(soft_connect, "w").close()
 
-    def make(functions="ncm", use_net=True, speed="super-speed-plus", commands=None):
-        spec = g.build_spec(functions, speed, "neutral", EDGE, "SERIAL", "FVAA1")
+    def make(use_net=True, speed="super-speed-plus", commands=None):
+        spec = g.build_spec(speed, "SERIAL", "FVAA1")
         gadget = g.Gadget(configfs=fs.configfs, sysfs=sysfs, devfs=str(tmp_path / "dev"), fs=fs,
                           run=lambda *a: None)
         usbnet = net.UsbNet(spec.dev_mac, run=commands or FakeFirewalld(running=False),
@@ -304,8 +300,7 @@ def stack_env(tmp_path, monkeypatch):
         stack = wired.WiredStack(spec, net=use_net, gadget=gadget, usbnet=usbnet,
                                  state_file=str(tmp_path / "run/link.json"), sysfs=sysfs,
                                  owner_file=str(tmp_path / "run/owner.json"),
-                                 on_change=lambda: changes.append(1), dhcp_service=FakeDhcp,
-                                 preload=lambda fd, reports: None)
+                                 on_change=lambda: changes.append(1), dhcp_service=FakeDhcp)
         clock = [1000.0]
         stack.clock = lambda: clock[0]
         return stack, clock, changes
@@ -514,22 +509,6 @@ def test_state_file_follows_time_based_changes(stack_env):
     stack.refresh_state()  # nothing changed: not rewritten
     assert os.stat(stack.state_file).st_mtime_ns == 1 != written
     stack.stop()
-
-
-def test_daemon_tick_refreshes_the_state_file(daemon_mod, tmp_path):
-    d = daemon_mod.Daemon(str(tmp_path), {"connection": "usb"})
-    calls = []
-
-    class Stack:
-        def refresh_state(self):
-            calls.append(1)
-
-        def status(self):
-            return {}
-    d.wired = Stack()
-    d._tick()
-    d.output.close()
-    assert calls == [1]
 
 
 def test_lease_server_counts_requests():
@@ -786,15 +765,3 @@ def test_backup_dir_survives_a_reboot(monkeypatch, tmp_path):
     monkeypatch.setattr(os.path, "isdir", lambda p: False if p == "/home/deck" else real_isdir(p))
     assert usb.default_backup_dir() == usb.FALLBACK_BACKUP_DIR
     assert not usb.default_backup_dir().startswith("/tmp")
-
-
-@pytest.mark.parametrize("argv, expected", [([], "DEFAULT"), (["--settings-dir", "/x"], "/x")])
-def test_drd_switch_keeps_its_backup_out_of_tmp(monkeypatch, capsys, argv, expected):
-    seen = []
-    monkeypatch.setattr(usb, "default_backup_dir", lambda: "DEFAULT")
-    monkeypatch.setattr(usb, "set_drd", lambda enabled, d: seen.append((enabled, d)) or
-                        {"bios": "F7G0114", "active": False, "configured": True})
-    monkeypatch.setattr(sys, "argv", ["sdcd", "--drd", "on", *argv])
-    runpy.run_module("sdcd.__main__", run_name="__main__")
-    assert seen == [(True, expected)]
-    assert json.loads(capsys.readouterr().out)["configured"] is True

@@ -7,11 +7,9 @@ controller whose bus enumerates whatever is bound there, with the kernel's own h
 for the Mac; it is Linux, not macOS.
 """
 import contextlib
-import fcntl
 import glob
 import json
 import os
-import select
 import signal
 import struct
 import subprocess
@@ -24,7 +22,6 @@ CLI = os.path.join(PLUGIN, "bin", "deckwire-gadget")
 PHASE0 = os.path.abspath(os.path.join(PLUGIN, "..", "phase0", "test3-gadget"))
 CONFIGFS = "/sys/kernel/config/usb_gadget"
 UDC = "dummy_udc.0"        # deckwire's gadget (the plugin takes the first UDC, sorted)
-DECK_UDC = "dummy_udc.1"   # the stand-in Steam Deck controller (fakedeck.py)
 RUN_DIR = "/run/deckwire"
 NM_CONF = "/run/NetworkManager/conf.d/90-deckwire-usb.conf"
 ARTIFACTS = os.environ.get("DECKWIRE_IT_ARTIFACTS", "/tmp/deckwire-it-artifacts")
@@ -166,7 +163,7 @@ def assert_clean():
     addrs = sh("ip", "-br", "addr", check=False).stdout
     if "10.77.90.1" in addrs:
         leftovers.append("10.77.90.1 still assigned")
-    if glob.glob("/dev/hidg*") and not os.path.exists(os.path.join(CONFIGFS, "deckwire_it_deck")):
+    if glob.glob("/dev/hidg*"):  # deckwire makes no HID function since 0.6.0
         leftovers.append("hidg nodes: " + " ".join(glob.glob("/dev/hidg*")))
     assert not leftovers, f"left behind: {leftovers}"
 
@@ -279,88 +276,6 @@ def replug(dev: str):
     write(os.path.join(dev, "authorized"), "1")
 
 
-# ---- evdev, the host's input devices ------------------------------------------------------
-
-EV_SYN, EV_KEY, EV_REL, EV_ABS, EV_LED = 0x00, 0x01, 0x02, 0x03, 0x11
-REL_X, REL_Y, REL_HWHEEL, REL_WHEEL = 0x00, 0x01, 0x06, 0x08
-REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES = 0x0B, 0x0C
-BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_SIDE, BTN_EXTRA = 0x110, 0x111, 0x112, 0x113, 0x114
-BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST = 0x130, 0x131, 0x133, 0x134
-KEY_A, KEY_LEFTSHIFT, KEY_LEFTCTRL, KEY_RIGHTALT = 30, 42, 29, 100
-LED_NUML, LED_CAPSL, LED_SCROLLL = 0, 1, 2
-ABS_X, ABS_Y = 0x00, 0x01
-EVENT = struct.Struct("llHHi")
-
-
-def input_devices(dev: str) -> list[dict]:
-    """Input devices created for the USB device: name, event node, capabilities (sysfs)."""
-    out = []
-    # {dev}:1.N/0003:VVVV:PPPP.NNNN/input/inputK (no recursive glob: sysfs links loop)
-    for inp in sorted(glob.glob(f"{dev}:1.*/0003:*/input/input*")):
-        caps = {}
-        for k in ("ev", "key", "rel", "abs", "led"):
-            words = (read(os.path.join(inp, "capabilities", k), "0") or "0").split()
-            value = 0
-            for w in words:  # most significant word first
-                value = (value << 64) | int(w, 16)
-            caps[k] = value
-        events = glob.glob(os.path.join(inp, "event*"))
-        iface = os.path.realpath(inp).split("/")
-        number = next((int(p.rsplit(".", 1)[1]) for p in iface if ":1." in p), None)
-        out.append({"name": read(os.path.join(inp, "name")), "caps": caps, "interface": number,
-                    "event": "/dev/input/" + os.path.basename(events[0]) if events else None})
-    return out
-
-
-def has(caps: dict, kind: str, code: int) -> bool:
-    return bool(caps.get(kind, 0) >> code & 1)
-
-
-class Evdev:
-    """An open /dev/input/eventN (opening it makes usbhid poll the interface)."""
-
-    EVIOCGRAB = 0x40044590
-
-    def __init__(self, path: str):
-        self.path = path
-        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-
-    def events(self, timeout: float = 1.0, until=None) -> list[tuple[int, int, int]]:
-        """(type, code, value) read for up to `timeout` s, or until until(events) is true."""
-        out = []
-        deadline = time.monotonic() + timeout
-        while True:
-            left = deadline - time.monotonic()
-            if left <= 0 or (until and until(out)):
-                return out
-            if not select.select([self.fd], [], [], min(left, 0.1))[0]:
-                continue
-            try:
-                data = os.read(self.fd, EVENT.size * 64)
-            except BlockingIOError:
-                continue
-            for i in range(0, len(data), EVENT.size):
-                _, _, kind, code, value = EVENT.unpack_from(data, i)
-                if kind != EV_SYN:
-                    out.append((kind, code, value))
-
-    def drain(self):
-        self.events(0.2)
-
-    def set_led(self, code: int, on: bool):
-        os.write(self.fd, EVENT.pack(0, 0, EV_LED, code, 1 if on else 0)
-                 + EVENT.pack(0, 0, EV_SYN, 0, 0))
-
-    def close(self):
-        os.close(self.fd)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.close()
-
-
 # ---- network namespaces (the "Mac" end of the link) --------------------------------------
 
 @contextlib.contextmanager
@@ -388,16 +303,3 @@ def move_to_ns(ifname: str, name: str):
 
 def ns_addrs(name: str, ifname: str) -> str:
     return sh("ip", "-n", name, "-4", "-br", "addr", "show", "dev", ifname, check=False).stdout
-
-
-# ---- f_hid from the plugin's side ----------------------------------------------------------
-
-def hidg_for(function: str) -> str:
-    """/dev/hidgN of a deckwire HID function, from configfs (as the plugin resolves it)."""
-    sys.path.insert(0, os.path.join(PLUGIN, "py_modules"))
-    from sdcd import gadget as g
-    return g.Gadget().hidg_path(function)
-
-
-def flags_nonblock(fd: int):
-    fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_NONBLOCK)

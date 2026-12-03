@@ -7,7 +7,7 @@ they are skipped unless ALL of these hold:
 - the process runs as root;
 - it is inside the throwaway test VM (/etc/deckwire-it-vm, written by build-rootfs.sh), or
   DECKWIRE_IT_ALLOW_HOST=1 says the machine may be reconfigured;
-- dummy_hcd is loaded with two controllers (`modprobe dummy_hcd is_super_speed=1 num=2`),
+- dummy_hcd is loaded (`modprobe dummy_hcd is_super_speed=1`),
   no other USB device controller exists (the plugin binds to the first one it finds), and
   no other gadget is configured;
 - without DECKWIRE_IT_ALLOW_HOST=1: no USB device is attached to a real host controller,
@@ -36,13 +36,13 @@ def _refusal() -> str | None:
         return ("refusing to reconfigure USB and networking outside the deckwire test VM "
                 "(set DECKWIRE_IT_ALLOW_HOST=1 to run on this machine anyway)")
     udcs = sorted(os.listdir("/sys/class/udc")) if os.path.isdir("/sys/class/udc") else []
-    if udcs[:2] != [kit.UDC, kit.DECK_UDC]:
-        return f"needs `modprobe dummy_hcd is_super_speed=1 num=2` (UDCs now: {udcs or 'none'})"
+    if udcs[:1] != [kit.UDC]:
+        return f"needs `modprobe dummy_hcd is_super_speed=1` (UDCs now: {udcs or 'none'})"
     others = [u for u in udcs if not u.startswith("dummy_udc.")]
     if others:
         return f"a real USB device controller is present ({others}); the plugin would bind it"
     if os.path.isdir(kit.CONFIGFS) and [g for g in os.listdir(kit.CONFIGFS)
-                                        if g not in ("deckwire", "deckwire_it_deck")]:
+                                        if g != "deckwire"]:
         return f"other USB gadgets are configured: {os.listdir(kit.CONFIGFS)}"
     if not allow_host:
         real = [d for d in glob.glob("/sys/bus/usb/devices/*-*")
@@ -95,11 +95,8 @@ def clean_slate(request):
 
 def _force_clean():
     subprocess.run(["pkill", "-f", "deckwire-gadget"], check=False)
-    subprocess.run(["pkill", "-f", "grab_driver.py"], check=False)
     subprocess.run(["pkill", "-x", "dhcpcd"], check=False)
     kit.cli("down", timeout=60)
-    from fakedeck import FakeDeckController
-    FakeDeckController.remove_leftover()
     for name in ("mac",):
         subprocess.run(["ip", "netns", "del", name], check=False, capture_output=True)
     # a test that stopped half way may have left its systemd-networkd running

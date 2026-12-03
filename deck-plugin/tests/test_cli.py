@@ -40,16 +40,27 @@ def test_executable():
 
 def test_up_defaults(cli):
     a = cli.parse_args(["up"])
-    assert (a.functions, a.speed, a.identity, a.net, a.grab) == \
-        ("ncm,dualsense,mousekbd", "super-speed-plus", "sony", True, False)
+    assert (a.speed, a.net, a.mtu) == ("super-speed-plus", True, None)
+    assert cli.ignored_flags(a) == []
 
 
 def test_up_flags(cli):
-    a = cli.parse_args(["up", "--functions", "mousekbd,ncm", "--speed", "high-speed",
-                        "--identity", "neutral", "--no-net"])
-    assert (a.functions, a.speed, a.identity, a.net) == ("ncm,mousekbd", "high-speed", "neutral", False)
+    a = cli.parse_args(["up", "--speed", "high-speed", "--no-net"])
+    assert (a.speed, a.net) == ("high-speed", False)
     assert cli.parse_args(["up", "--no-net", "--net"]).net is True
-    assert cli.parse_args(["up", "--functions", "dualsense", "--grab", "--pad-mode", "mouse"]).grab
+
+
+def test_old_controller_flags_are_accepted_and_ignored(cli):
+    """A cable.env written before 0.6.0 must still start the cable, never fail and loop."""
+    a = cli.parse_args(["up", "--functions", "ncm,dualsense", "--shared", "--mask", "l4,r4,l5,r5",
+                        "--identity", "neutral", "--grab", "--pad-mode", "mouse",
+                        "--profile", "dualsense", "--mtu", "7986"])
+    assert a.mtu == 7986
+    assert cli.ignored_flags(a) == ["--functions ncm,dualsense", "--identity neutral", "--grab",
+                                    "--shared", "--mask l4,r4,l5,r5", "--pad-mode mouse",
+                                    "--profile dualsense"]
+    assert cli.ignored_flags(cli.parse_args(["up", "--functions", "ncm", "--identity", "sony"])) == []
+    assert cli.ignored_flags(cli.parse_args(["up", "--functions", "rndis"])) == ["--functions rndis"]
 
 
 def test_up_mtu(cli):
@@ -57,8 +68,7 @@ def test_up_mtu(cli):
     assert cli.parse_args(["up", "--mtu", "7986"]).mtu == 7986
 
 
-@pytest.mark.parametrize("argv", [["up", "--functions", "rndis"], ["up", "--speed", "full-speed"],
-                                  ["up", "--identity", "apple"], ["sideways"], [],
+@pytest.mark.parametrize("argv", [["up", "--speed", "full-speed"], ["up", "--bogus"], ["sideways"], [],
                                   ["up", "--mtu", "7987"], ["up", "--mtu", "1279"],
                                   ["up", "--mtu", "jumbo"]])
 def test_bad_arguments_exit_2(cli, argv):
@@ -72,7 +82,7 @@ def test_down_and_status_parse(cli):
     assert cli.parse_args(["status", "--json"]).json is True
 
 
-def test_up_gadget_only_against_fake_tree(cli, tmp_path, monkeypatch, capsys):
+def test_up_against_fake_tree(cli, tmp_path, monkeypatch, capsys, caplog):
     rig = Rig(str(tmp_path / "deck"))
     monkeypatch.setattr(cli.wired, "WiredStack", rig.stack_class())
     handlers = {}
@@ -88,12 +98,14 @@ def test_up_gadget_only_against_fake_tree(cli, tmp_path, monkeypatch, capsys):
             threading.Timer(1, _remove_gadget, args=(rig,)).start()  # vanishes), so the test fails, not hangs
     threading.Thread(target=hang_up).start()
     code = cli.main(["up", "--functions", "ncm,dualsense", "--speed", "super-speed",
-                     "--identity", "neutral", "--no-net"])
+                     "--identity", "neutral", "--shared", "--no-net"])
     assert code == 0
     assert set(handlers) == {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+    assert "ignored (network only since 0.6.0): --functions ncm,dualsense --identity neutral " \
+           "--shared" in caplog.text
     first = json.loads(capsys.readouterr().out.splitlines()[0])
-    assert first["gadget"]["functions"] == ["ncm", "dualsense"]
-    assert first["gadget"]["vendor_id"] == "1d6b" and first["gadget"]["speed"] == "super-speed"
+    assert first["gadget"]["functions"] == ["ncm"]
+    assert first["gadget"]["vendor_id"] == "054c" and first["gadget"]["speed"] == "super-speed"
     assert first["udc"] == "dwc3.1.auto" and first["net"] is None
     writes = {p: v for op, p, v in rig.fs.log if op == "write"}
     assert writes["deckwire/max_speed"] == "super-speed" and writes["deckwire/bcdUSB"] == "0x0300"
@@ -151,12 +163,12 @@ def test_up_refuses_without_usb_mode(cli, tmp_path, monkeypatch, capsys):
 
 
 def test_up_failed_build_leaves_nothing(cli, tmp_path, monkeypatch, capsys):
-    """A failure half way through building (here: the kernel refuses a HID descriptor)."""
+    """A failure half way through building (here: the kernel refuses an NCM address)."""
     rig = Rig(str(tmp_path / "deck"))
     real_write = rig.fs.write
 
     def write(path, value):
-        if path.endswith("hid.mousekbd/report_desc"):
+        if path.endswith("ncm.usb0/host_addr"):
             raise OSError(22, "Invalid argument")
         real_write(path, value)
     rig.fs.write = write
@@ -170,9 +182,9 @@ def test_up_failed_build_leaves_nothing(cli, tmp_path, monkeypatch, capsys):
 
 
 def test_up_refuses_while_another_owner_is_alive(cli, tmp_path, monkeypatch, capsys):
-    with OtherOwner(wired.OWNER_FILE, "the deckwire plugin", controller=True):
+    with OtherOwner(wired.OWNER_FILE, "deckwire-gadget"):
         assert cli.main(["up", "--no-net"]) == 1
-        assert "in use by the deckwire plugin" in capsys.readouterr().err
+        assert "in use by deckwire-gadget" in capsys.readouterr().err
 
 
 # ---- real signals, in a separate process -----------------------------------------------------
@@ -195,7 +207,7 @@ def spawn(tmp_path):
 
 
 @pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGTERM, signal.SIGINT])
-def test_up_gadget_only_real_signal(spawn, sig):
+def test_up_real_signal(spawn, sig):
     root, proc = spawn("up")
     assert wait_for(lambda: ("dhcp", "start", "usb0") in Rig.read_events(root), 10), proc.stderr
     proc.send_signal(sig)
@@ -206,27 +218,6 @@ def test_up_gadget_only_real_signal(spawn, sig):
     assert code == 0
     events = Rig.read_events(root)
     assert ("dhcp", "stop") in events and ("run", "ip", "addr", "flush", "dev", "usb0") in events
-    assert os.listdir(os.path.join(root, "config/usb_gadget")) == []
-    assert not os.path.exists(os.path.join(root, "nm/90-deckwire-usb.conf"))
-    assert not os.path.exists(os.path.join(root, "run/owner.json"))
-
-
-@pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGTERM])
-def test_up_grab_real_signal_gives_controller_back(spawn, sig):
-    """Closing Konsole / losing ssh during `up --grab`: the controller goes back to usbhid and
-    Bluetooth is never touched."""
-    root, proc = spawn("up", "--grab")
-    assert wait_for(lambda: ("grab",) in Rig.read_events(root), 10), proc.stderr
-    proc.send_signal(sig)
-    try:
-        code = proc.wait(10)
-    except subprocess.TimeoutExpired:
-        pytest.fail(f"{sig.name} didn't stop it")
-    assert code == 0
-    events = Rig.read_events(root)
-    kinds = [e[0] for e in events]
-    assert "release" in kinds[kinds.index("grab"):] and "rebind" in kinds
-    assert not [e for e in events if e[0] == "bluez"], events
     assert os.listdir(os.path.join(root, "config/usb_gadget")) == []
     assert not os.path.exists(os.path.join(root, "nm/90-deckwire-usb.conf"))
     assert not os.path.exists(os.path.join(root, "run/owner.json"))

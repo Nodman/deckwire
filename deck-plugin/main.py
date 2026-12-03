@@ -9,7 +9,7 @@ import os
 import time
 
 import decky
-from sdcd import usb, wired
+from sdcd import gadget, macstatus, usb, wired
 from sdcd.service import Cable, CableError
 
 WATCH_EVERY = 2.0  # seconds between looks at the cable's warnings, for toasts
@@ -39,7 +39,8 @@ def has_deck_as_controller(plugins: list[dict]) -> bool:
 
 
 class Traffic:
-    """Bits received per second on the cable and on Wi-Fi, between two calls."""
+    """Bits per second on the cable (both ways) and received on Wi-Fi, between two calls.
+    Read only when the panel asks (get_state)."""
 
     def __init__(self, sysfs: str = "/sys"):
         self.sysfs = sysfs
@@ -52,17 +53,19 @@ class Traffic:
         except OSError:
             return []
 
-    def _rx(self, ifname: str) -> int | None:
+    def _bytes(self, ifname: str, way: str = "rx") -> int | None:
         try:
-            with open(os.path.join(self.sysfs, "class/net", ifname, "statistics/rx_bytes")) as f:
+            with open(os.path.join(self.sysfs, "class/net", ifname, f"statistics/{way}_bytes")) as f:
                 return int(f.read())
         except (OSError, ValueError):
             return None
 
     def sample(self, cable_if: str | None, now: float | None = None) -> dict | None:
+        """cable_mbps (received), cable_tx_mbps (sent), wifi_mbps (received)."""
         now = time.monotonic() if now is None else now
-        wifi = [self._rx(n) for n in self.wifi()]
-        counts = {"cable": self._rx(cable_if) if cable_if else None,
+        wifi = [self._bytes(n) for n in self.wifi()]
+        counts = {"cable": self._bytes(cable_if) if cable_if else None,
+                  "cable_tx": self._bytes(cable_if, "tx") if cable_if else None,
                   "wifi": sum(x for x in wifi if x is not None) if any(
                       x is not None for x in wifi) else None}
         last, self.last = self.last, (now, counts)
@@ -84,6 +87,9 @@ class Plugin:
     traffic: Traffic | None = None
     seen_warnings: set = set()
     last_error: str | None = None
+    mac: macstatus.MacStatus | None = None
+    alerts: macstatus.Alerts | None = None
+    mac_lock: asyncio.Lock | None = None
 
     # ---- lifecycle --------------------------------------------------------
 
@@ -93,6 +99,9 @@ class Plugin:
         self.lock = asyncio.Lock()
         self.traffic = Traffic()
         self.seen_warnings = set()
+        self.mac = macstatus.MacStatus()
+        self.alerts = macstatus.Alerts()
+        self.mac_lock = asyncio.Lock()
         try:
             async with self.lock:
                 result = await asyncio.to_thread(self.cable.on_load)
@@ -137,16 +146,15 @@ class Plugin:
             return ""
 
     async def get_state(self) -> dict:
-        return await asyncio.to_thread(self._state)
+        s = await asyncio.to_thread(self._state)
+        s["mac"] = await self._mac(((s.get("link") or {}).get("net")), macstatus.PANEL_EVERY)
+        return s
 
     async def set_power(self, on: bool) -> dict:
         return await self._act(self.cable.turn_on if on else self.cable.turn_off)
 
     async def set_boot(self, on: bool) -> dict:
         return await self._act(lambda: self.cable.set_boot(bool(on)))
-
-    async def set_mode(self, mode: str, keep_back: bool) -> dict:
-        return await self._act(lambda: self.cable.set_mode(str(mode), bool(keep_back)))
 
     async def set_large(self, on: bool) -> dict:
         return await self._act(lambda: self.cable.set_large(bool(on)))
@@ -188,11 +196,36 @@ class Plugin:
                 await decky.emit("error", self.last_error)
         return await self.get_state()
 
+    async def _mac(self, net: dict | None, every: float) -> dict | None:
+        """The Mac's status, fetched at most once per `every` and only while the Mac holds the
+        cable's lease. Toasts on its edges."""
+        try:
+            address = macstatus.mac_address(net)
+            async with self.mac_lock:
+                if address is None:
+                    if self.mac.clear():
+                        await self._mac_toasts(None)
+                    return None
+                if self.mac.due(address, every):
+                    reading = await asyncio.to_thread(macstatus.fetch, address)
+                    self.mac.store(address, reading)
+                    await self._mac_toasts(reading)
+                return self.mac.view()
+        except Exception:  # noqa: BLE001  the panel must load anyway
+            decky.logger.exception("mac status")
+            return None
+
+    async def _mac_toasts(self, reading: dict | None):
+        for text in self.alerts.update(reading):
+            await decky.emit("mac", text)
+
     def _state(self) -> dict:
         s = self.cable.status()
         link = s["link"] or {}
         net = link.get("net") or {}
         s["traffic"] = self.traffic.sample(net.get("ifname") or link.get("ncm_ifname"))
+        s["link_max_mbps"] = (gadget.speed_mbps(link.get("speed"))
+                              if link.get("udc_state") == "configured" else None)
         s["usb"] = usb.drd_status()
         plugins_dir = os.path.dirname(decky.DECKY_PLUGIN_DIR.rstrip("/"))
         s["deck_as_controller_installed"] = has_deck_as_controller(installed_plugins(plugins_dir))
@@ -201,7 +234,8 @@ class Plugin:
 
     async def _watch(self):
         """A toast for each new warning while the cable runs (Allow on the Mac, replug,
-        USB 2 cable), also with the panel closed. Reads one file; starts nothing."""
+        USB 2 cable), also with the panel closed. Reads one file; asks the Mac for its status
+        every 10 s only while it holds the lease."""
         while True:
             try:
                 state = wired.read_state(self.cable.paths.state_file)
@@ -209,6 +243,7 @@ class Plugin:
                 for text in sorted(warnings - self.seen_warnings):
                     await decky.emit("warning", text)
                 self.seen_warnings = warnings
+                await self._mac((state or {}).get("net"), macstatus.WATCH_EVERY)
             except Exception:  # noqa: BLE001
                 decky.logger.exception("watch")
             await asyncio.sleep(WATCH_EVERY)

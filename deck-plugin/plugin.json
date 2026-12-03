@@ -7,11 +7,11 @@
   "api_version": 1,
   "publish": {
     "tags": [
-      "controller",
+      "network",
       "usb",
       "root"
     ],
-    "description": "Control panel for the deckwire cable: a USB-C network link (and optional USB controller) between the Steam Deck and a Mac.",
+    "description": "Control panel for the deckwire cable: a USB-C network link between the Steam Deck and a Mac.",
     "image": ""
   }
 }

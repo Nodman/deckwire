@@ -17,10 +17,9 @@ if ! mountpoint -q /src || ! mountpoint -q "$out"; then
 	echo "9p shares missing"; echo 1 > "$out/result" 2>/dev/null; exit 1
 fi
 
-# Two dummy controllers: dummy_udc.0 for deckwire's gadget, dummy_udc.1 for the stand-in
-# Steam Deck controller some tests plug in. is_super_speed lets a gadget connect at
-# SuperSpeed or high speed, whichever its max_speed allows.
-modprobe dummy_hcd is_super_speed=1 num=2 || { echo 1 > "$out/result"; exit 1; }
+# One dummy controller, dummy_udc.0, for deckwire's gadget. is_super_speed lets a gadget
+# connect at SuperSpeed or high speed, whichever its max_speed allows.
+modprobe dummy_hcd is_super_speed=1 || { echo 1 > "$out/result"; exit 1; }
 modprobe libcomposite
 mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
 ls /sys/class/udc

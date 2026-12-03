@@ -4,16 +4,13 @@ import pytest
 
 from fakes import FakeConfigfs, make_sysfs
 from sdcd import gadget as g
-from sdcd import mousekbd
-from sdcd.profiles import get_profile
 
-EDGE = get_profile("dualsense_edge")
 SERIAL = "AABBCCDDEEFF"
 HOST_MAC, DEV_MAC = g.ncm_macs("FVAA12345678")
 
 
-def spec(functions="ncm,dualsense,mousekbd", speed="super-speed-plus", identity="sony"):
-    return g.build_spec(functions, speed, identity, EDGE, SERIAL, "FVAA12345678")
+def spec(speed="super-speed-plus"):
+    return g.build_spec(speed, SERIAL, "FVAA12345678")
 
 
 @pytest.fixture
@@ -28,10 +25,10 @@ def tree(tmp_path):
     return fs, gadget, runs, sysfs, devfs
 
 
-def test_build_all_functions_exact(tree):
-    fs, gadget, runs, _, _ = tree
+def test_build_exact(tree):
+    """The network gadget, write by write (tests/test_identity.py pins the identity)."""
+    fs, gadget, _, _, _ = tree
     gadget.build(spec())
-    assert runs == []  # configfs present: no modprobe, no mount
     assert fs.log == [
         ("mkdir", "deckwire", None),
         ("write", "deckwire/idVendor", "0x054c"),
@@ -49,65 +46,22 @@ def test_build_all_functions_exact(tree):
         ("mkdir", "deckwire/configs/c.1", None),
         ("write", "deckwire/configs/c.1/MaxPower", 500),
         ("mkdir", "deckwire/configs/c.1/strings/0x409", None),
-        ("write", "deckwire/configs/c.1/strings/0x409/configuration", "ncm+dualsense+mousekbd"),
-        ("mkdir", "deckwire/functions/hid.dualsense", None),
-        ("write", "deckwire/functions/hid.dualsense/protocol", 0),
-        ("write", "deckwire/functions/hid.dualsense/subclass", 0),
-        ("write", "deckwire/functions/hid.dualsense/report_length", 64),
-        ("write", "deckwire/functions/hid.dualsense/interval", 4),
-        ("write", "deckwire/functions/hid.dualsense/report_desc", EDGE.usb_descriptor),
-        ("symlink", "deckwire/configs/c.1/hid.dualsense", "deckwire/functions/hid.dualsense"),
-        ("mkdir", "deckwire/functions/hid.mousekbd", None),
-        ("write", "deckwire/functions/hid.mousekbd/protocol", 0),
-        ("write", "deckwire/functions/hid.mousekbd/subclass", 0),
-        ("write", "deckwire/functions/hid.mousekbd/report_length", mousekbd.REPORT_LENGTH),
-        ("write", "deckwire/functions/hid.mousekbd/interval", 4),
-        ("write", "deckwire/functions/hid.mousekbd/report_desc", mousekbd.DESCRIPTOR),
-        ("write", "deckwire/functions/hid.mousekbd/no_out_endpoint", 1),
-        ("symlink", "deckwire/configs/c.1/hid.mousekbd", "deckwire/functions/hid.mousekbd"),
+        ("write", "deckwire/configs/c.1/strings/0x409/configuration", "ncm"),
         ("mkdir", "deckwire/functions/ncm.usb0", None),
         ("write", "deckwire/functions/ncm.usb0/dev_addr", DEV_MAC),
         ("write", "deckwire/functions/ncm.usb0/host_addr", HOST_MAC),
         ("symlink", "deckwire/configs/c.1/ncm.usb0", "deckwire/functions/ncm.usb0"),
     ]
-    assert mousekbd.REPORT_LENGTH == 10
-    assert gadget.linked_functions() == ["ncm", "dualsense", "mousekbd"]
-    # the bytes really landed in the attribute files
-    with open(os.path.join(gadget.root, "functions/hid.dualsense/report_desc"), "rb") as f:
-        assert f.read() == EDGE.usb_descriptor
-
-
-def test_controller_only_matches_upstream_shape(tree):
-    """dualsense alone at high speed: what Deck as Controller builds (one HID, bcdUSB 2.0)."""
-    fs, gadget, _, _, _ = tree
-    gadget.build(spec("dualsense", "high-speed"))
-    writes = {path: value for op, path, value in fs.log if op == "write"}
-    assert writes["deckwire/bcdUSB"] == "0x0200"
-    assert writes["deckwire/max_speed"] == "high-speed"
-    assert "deckwire/bDeviceClass" not in writes  # no IAD without NCM: device class stays 0
-    assert [e for e in fs.log if e[0] == "symlink"] == [
-        ("symlink", "deckwire/configs/c.1/hid.dualsense", "deckwire/functions/hid.dualsense")]
-    assert sorted(os.listdir(os.path.join(gadget.root, "functions"))) == ["hid.dualsense"]
+    assert gadget.linked_functions() == ["ncm"]
 
 
 @pytest.mark.parametrize("speed,bcd", [("high-speed", "0x0200"), ("super-speed", "0x0300"),
                                        ("super-speed-plus", "0x0320")])
 def test_speed_sets_bcdusb(tree, speed, bcd):
     fs, gadget, _, _, _ = tree
-    gadget.build(spec("ncm", speed))
-    writes = {path: value for op, path, value in fs.log if op == "write"}
-    assert (writes["deckwire/max_speed"], writes["deckwire/bcdUSB"]) == (speed, bcd)
-
-
-def test_neutral_identity(tree):
-    fs, gadget, _, _, _ = tree
-    gadget.build(spec(identity="neutral"))
-    writes = {path: value for op, path, value in fs.log if op == "write"}
-    assert writes["deckwire/idVendor"] == "0x1d6b"
-    assert writes["deckwire/idProduct"] == "0x0104"
-    assert writes["deckwire/strings/0x409/manufacturer"] == "deckwire"
-    # the DualSense function itself is unchanged
-    assert writes["deckwire/functions/hid.dualsense/report_desc"] == EDGE.usb_descriptor
+    gadget.build(spec(speed))
+    writes = {p: v for op, p, v in fs.log if op == "write"}
+    assert writes["deckwire/bcdUSB"] == bcd and writes["deckwire/max_speed"] == speed
 
 
 def test_teardown_order(tree):
@@ -118,13 +72,9 @@ def test_teardown_order(tree):
     assert gadget.teardown() is True
     assert fs.log == [
         ("write", "deckwire/UDC", "\n"),
-        ("unlink", "deckwire/configs/c.1/hid.dualsense", None),
-        ("unlink", "deckwire/configs/c.1/hid.mousekbd", None),
         ("unlink", "deckwire/configs/c.1/ncm.usb0", None),
         ("rmdir", "deckwire/configs/c.1/strings/0x409", None),
         ("rmdir", "deckwire/configs/c.1", None),
-        ("rmdir", "deckwire/functions/hid.dualsense", None),
-        ("rmdir", "deckwire/functions/hid.mousekbd", None),
         ("rmdir", "deckwire/functions/ncm.usb0", None),
         ("rmdir", "deckwire/strings/0x409", None),
         ("rmdir", "deckwire", None),
@@ -133,35 +83,33 @@ def test_teardown_order(tree):
     assert gadget.teardown() is False  # nothing left: a no-op
 
 
-def test_teardown_is_generic(tree):
-    """Functions, configurations and links it didn't make itself are removed too."""
+def old_hid_gadget(fs, gadget):
+    """What a version before 0.6.0 left with its USB controller on: HID functions linked."""
+    gadget.build(spec())
+    for name in ("hid.dualsense", "hid.mousekbd"):
+        fs.mkdir(os.path.join(gadget.root, "functions", name))
+        fs.symlink(os.path.join(gadget.root, "functions", name),
+                   os.path.join(gadget.root, "configs", "c.1", name))
+
+
+def test_teardown_removes_an_older_versions_hid_functions(tree):
     fs, gadget, _, _, _ = tree
-    gadget.build(spec("dualsense"))
-    fs.mkdir(os.path.join(gadget.root, "functions", "hid.extra"))
+    old_hid_gadget(fs, gadget)
     fs.mkdir(os.path.join(gadget.root, "configs", "c.2"))
     fs.mkdir(os.path.join(gadget.root, "configs", "c.2", "strings", "0x409"))
-    fs.symlink(os.path.join(gadget.root, "functions", "hid.extra"),
-               os.path.join(gadget.root, "configs", "c.2", "hid.extra"))
     fs.symlink(os.path.join(gadget.root, "configs", "c.1"), os.path.join(gadget.root, "os_desc", "c.1"))
+    assert gadget.linked_functions() == ["ncm"]
     gadget.teardown()
     assert os.listdir(fs.gadgets) == []
 
 
 def test_build_replaces_an_old_gadget(tree):
     fs, gadget, _, _, _ = tree
-    gadget.build(spec())
+    old_hid_gadget(fs, gadget)
     gadget.bind("dwc3.1.auto")
-    gadget.build(spec("dualsense"))
-    assert gadget.linked_functions() == ["dualsense"]
+    gadget.build(spec())
+    assert sorted(os.listdir(os.path.join(gadget.root, "functions"))) == ["ncm.usb0"]
     assert gadget.bound_udc() == ""
-
-
-def test_kernel_without_no_out_endpoint(tmp_path):
-    fs = FakeConfigfs(str(tmp_path / "config"),
-                      hid_attrs=("protocol", "subclass", "report_length", "report_desc", "interval"))
-    gadget = g.Gadget(configfs=fs.configfs, sysfs=str(tmp_path), fs=fs, run=lambda *a: None)
-    gadget.build(spec("mousekbd"))  # still builds; the interface gets an OUT endpoint instead
-    assert gadget.linked_functions() == ["mousekbd"]
 
 
 def test_ensure_configfs_loads_and_mounts(tmp_path):
@@ -185,27 +133,6 @@ def test_bind_refuses_a_port_in_use(tree):
     assert gadget.udc_owner("dwc3.1.auto") == "deck_as_controller"
 
 
-def test_hidg_from_dev_attribute(tree):
-    fs, gadget, _, sysfs, devfs = tree
-    gadget.build(spec())
-    # dualsense was made first (minor 0), mousekbd second (minor 1); udev named minor 1 "hidg1"
-    os.makedirs(os.path.join(sysfs, "dev/char/236:1"))
-    with open(os.path.join(sysfs, "dev/char/236:1/uevent"), "w") as f:
-        f.write("MAJOR=236\nMINOR=1\nDEVNAME=hidg1\n")
-    assert gadget.hidg_path("mousekbd") == os.path.join(devfs, "hidg1")
-    assert gadget.hidg_path("dualsense") == os.path.join(devfs, "hidg0")  # fallback: the minor
-
-
-def test_hidg_not_assumed_zero(tmp_path):
-    """Another gadget's HID function took minor 0: ours must not open /dev/hidg0."""
-    fs = FakeConfigfs(str(tmp_path / "config"))
-    fs.next_minor = 3
-    gadget = g.Gadget(configfs=fs.configfs, sysfs=str(tmp_path), devfs="/dev", fs=fs,
-                      run=lambda *a: None)
-    gadget.build(spec("dualsense"))
-    assert gadget.hidg_path("dualsense") == "/dev/hidg3"
-
-
 def test_ncm_ifname_only_after_bind(tree):
     _, gadget, _, _, _ = tree
     gadget.build(spec())
@@ -224,26 +151,10 @@ def test_udc_helpers(tmp_path):
     assert g.udc_name(str(tmp_path / "nothing")) is None
 
 
-def test_parse_functions():
-    assert g.parse_functions("mousekbd,ncm") == ("ncm", "mousekbd")
-    assert g.parse_functions(" dualsense , ncm ") == ("ncm", "dualsense")
-    assert g.parse_functions(["dualsense"]) == ("dualsense",)
-    assert g.parse_functions("dualsense_mousekbd") == ("dualsense", "mousekbd")  # preset
-    for bad in ("", "rndis", "ncm,ecm"):
-        with pytest.raises(g.GadgetError):
-            g.parse_functions(bad)
-
-
 def test_build_spec_rejects_bad_values():
     with pytest.raises(g.GadgetError):
-        g.build_spec("ncm", "full-speed", "sony", EDGE, SERIAL, "x")
-    with pytest.raises(g.GadgetError):
-        g.build_spec("ncm", "high-speed", "microsoft", EDGE, SERIAL, "x")
-    with pytest.raises(g.GadgetError):
-        g.build_spec("dualsense", "high-speed", "sony", get_profile("xbox_elite"), SERIAL, "x")
+        g.build_spec("full-speed", SERIAL, "x")
 
-
-# ---- MTU (experiment) ----------------------------------------------------------------
 
 def test_mtu_range():
     assert (g.MTU_MIN, g.MTU_MAX) == (1280, 7986)  # f_ncm: max_segment_size <= 8000 = MTU + 14
@@ -252,14 +163,13 @@ def test_mtu_range():
         with pytest.raises(g.GadgetError):
             g.check_mtu(bad)
     with pytest.raises(g.GadgetError):
-        g.build_spec("ncm", "high-speed", "neutral", EDGE, SERIAL, "x", mtu=9000)
-    assert g.build_spec("ncm", "high-speed", "neutral", EDGE, SERIAL, "x").mtu is None
+        g.build_spec("high-speed", SERIAL, "x", mtu=9000)
+    assert g.build_spec("high-speed", SERIAL, "x").mtu is None
 
 
 def test_mtu_written_before_the_function_is_linked(tree):
     fs, gadget, _, _, _ = tree
-    gadget.build(g.build_spec("ncm", "super-speed-plus", "neutral", EDGE, SERIAL,
-                              "FVAA12345678", mtu=7986))
+    gadget.build(g.build_spec("super-speed-plus", SERIAL, "FVAA12345678", mtu=7986))
     ncm = [e for e in fs.log if "ncm.usb0" in e[1]]
     assert ncm == [
         ("mkdir", "deckwire/functions/ncm.usb0", None),
@@ -270,14 +180,14 @@ def test_mtu_written_before_the_function_is_linked(tree):
     ]
     assert gadget.ncm_mtu == 7986
     fs.log.clear()
-    gadget.build(spec("ncm"))  # a rebuild without --mtu forgets it
+    gadget.build(spec())  # a rebuild without --mtu forgets it
     assert gadget.ncm_mtu is None
     assert not any(e[1].endswith("max_segment_size") for e in fs.log)
 
 
 def test_fake_refuses_segment_size_like_the_kernel(tree):
     fs, gadget, _, _, _ = tree
-    gadget.build(spec("ncm"))
+    gadget.build(spec())
     path = os.path.join(gadget.root, "functions/ncm.usb0/max_segment_size")
     with pytest.raises(OSError) as e:
         fs.write(path, 1514)  # linked: EBUSY
@@ -287,7 +197,7 @@ def test_fake_refuses_segment_size_like_the_kernel(tree):
 def test_mtu_without_the_attribute_keeps_1500(tmp_path, caplog):
     fs = FakeConfigfs(str(tmp_path / "config"), ncm_attrs=("dev_addr", "host_addr", "qmult"))
     gadget = g.Gadget(configfs=fs.configfs, sysfs=str(tmp_path), fs=fs, run=lambda *a: None)
-    gadget.build(g.build_spec("ncm", "super-speed-plus", "neutral", EDGE, SERIAL, "x", mtu=4000))
+    gadget.build(g.build_spec("super-speed-plus", SERIAL, "x", mtu=4000))
     assert gadget.ncm_mtu is None
     assert gadget.linked_functions() == ["ncm"]
     assert "no NCM max_segment_size" in caplog.text
@@ -302,7 +212,7 @@ def test_mtu_refused_by_the_kernel_keeps_1500(tree, caplog):
             raise OSError(22, "Invalid argument")
         real_write(path, value)
     fs.write = write
-    gadget.build(g.build_spec("ncm", "super-speed-plus", "neutral", EDGE, SERIAL, "x", mtu=4000))
+    gadget.build(g.build_spec("super-speed-plus", SERIAL, "x", mtu=4000))
     assert gadget.ncm_mtu is None
     assert gadget.linked_functions() == ["ncm"]
     assert "refused NCM max_segment_size 4014" in caplog.text

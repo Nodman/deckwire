@@ -14,7 +14,6 @@ import rig as rig_mod  # noqa: E402
 def main():
     root, argv = sys.argv[1], sys.argv[2:]
     rig = rig_mod.Rig(root)
-    sys.modules.update(rig_mod.stub_modules())
     from sdcd import wired
     wired.OWNER_FILE, wired.STATE_FILE = rig.owner_file, rig.state_file
     loader = importlib.machinery.SourceFileLoader(
@@ -23,11 +22,7 @@ def main():
     cli = importlib.util.module_from_spec(spec)
     loader.exec_module(cli)
     os.geteuid = lambda: 0  # this process only: lets the tests run unprivileged too
-    if "--grab" in argv or "--shared" in argv:
-        from sdcd import daemon
-        rig.patch_daemon(daemon, setattr)
-    else:
-        wired.WiredStack = rig.stack_class()
+    wired.WiredStack = rig.stack_class()
     rig.event("ready")
     code = cli.main(argv)
     rig.event("exit", code)

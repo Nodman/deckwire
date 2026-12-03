@@ -74,8 +74,10 @@ def test_load_reload_and_power(world):
         p = await load(main)
         s = await p.get_state()
         assert s["state"] == "off" and s["leftovers"] == [] and fake.verbs() == []
+        assert s["link_max_mbps"] is None
         s = await p.set_power(True)
         assert s["state"] == "on" and s["action_error"] is None
+        assert s["link_max_mbps"] == 10000  # the bar's full scale: the negotiated USB speed
         await unload(p)  # Decky reload: the cable keeps running
         assert fake.units[UNIT_NAME]["active"] == "active"
         p = await load(main)
@@ -92,8 +94,6 @@ def test_large_packets_switch(world):
         p = await load(main)
         s = await p.set_large(True)
         assert s["config"]["large"] is True and s["config"]["mode"] == "network"
-        s = await p.set_mode("shared", False)
-        assert s["config"]["large"] is True and s["config"]["mode"] == "shared"
         assert (await p.check_link())["lines"] == ["The cable is off."]
         await unload(p)
     run(scenario())
@@ -173,12 +173,105 @@ def test_traffic_rates(tmp_path, monkeypatch):
         if wireless:
             os.makedirs(net / name / "wireless")
 
-    def rx(name, value):
-        (net / name / "statistics/rx_bytes").write_text(str(value))
+    def rx(name, value, way="rx"):
+        (net / name / f"statistics/{way}_bytes").write_text(str(value))
     t = main.Traffic(str(tmp_path))
     rx("usb0", 0)
+    rx("usb0", 0, "tx")
     rx("wlan0", 0)
     assert t.sample("usb0", now=0.0) is None
-    rx("usb0", 75_000_000)  # 600 Mbit in 1 s
-    rx("wlan0", 125_000)
-    assert t.sample("usb0", now=1.0) == {"cable_mbps": 600.0, "wifi_mbps": 1.0}
+    rx("usb0", 150_000_000)  # 600 Mbit in 2 s, the panel's poll
+    rx("usb0", 3_000_000, "tx")
+    rx("wlan0", 250_000)
+    assert t.sample("usb0", now=2.0) == {"cable_mbps": 600.0, "cable_tx_mbps": 12.0,
+                                         "wifi_mbps": 1.0}
+    rx("usb0", 100, "tx")  # counter reset (interface rebuilt): no negative rate
+    assert t.sample("usb0", now=4.0)["cable_tx_mbps"] is None
+    assert t.sample(None, now=6.0) == {"cable_mbps": None, "cable_tx_mbps": None,
+                                       "wifi_mbps": 0.0}
+
+
+def test_link_full_scale():
+    from sdcd import gadget
+    assert gadget.speed_mbps("super-speed-plus") == 10000
+    assert gadget.speed_mbps("high-speed") == 480
+    assert gadget.speed_mbps(None) is None and gadget.speed_mbps("weird") is None
+
+
+MAC_STATUS = {"battery": {"pct": 50.0, "charging": False, "on_ac": False, "minutes_left": 90.0},
+              "cpu_pct": 10.0, "gpu_pct": 40.0, "thermal": "nominal", "chip_c": 50.0,
+              "battery_c": 33.0, "lid_closed": True,
+              "lid_awake": {"setting": True, "state": "stopping", "reason": "battery 19 floor 20"},
+              "sessions": 1, "host_version": "0.48.0", "patches": 20}
+
+
+@pytest.fixture
+def mac_fetch(world, monkeypatch):
+    main = world[0]
+    calls = []
+
+    def fetch(address):
+        calls.append(address)
+        return MAC_STATUS
+    monkeypatch.setattr(main.macstatus, "fetch", fetch)
+    return calls
+
+
+def test_mac_status_not_fetched_without_a_lease(world, mac_fetch):
+    main, decky, fake, paths, _ = world
+    main.WATCH_EVERY = 0.01
+
+    async def scenario():
+        p = await load(main)
+        s = await p.get_state()
+        assert s["mac"] is None
+        service.write_file(paths.state_file, '{"pid": 1, "net": {"leased": false, "up": true, '
+                           '"client_ip": null, "mac_ip": "192.0.2.2"}}')
+        await asyncio.sleep(0.1)
+        await unload(p)
+    run(scenario())
+    assert mac_fetch == []
+    assert not [e for e in decky.events if e[0] == "mac"]
+
+
+def test_mac_status_watch_fetches_every_10_s_and_toasts(world, mac_fetch):
+    main, decky, fake, paths, _ = world
+    main.WATCH_EVERY = 0.01
+
+    async def scenario():
+        p = await load(main)
+        service.write_file(paths.state_file, '{"pid": 1, "net": {"leased": true, "up": true, '
+                           '"client_ip": "192.0.2.2", "mac_ip": "192.0.2.9"}}')
+        await asyncio.sleep(0.1)
+        assert mac_fetch == ["192.0.2.2"]  # once: the next is due after 10 s
+        assert decky.events.count(("mac", "Lid-closed play stops; the Mac will sleep with the "
+                                          "lid closed: battery 19 floor 20.")) == 1
+        os.remove(paths.state_file)  # the Mac slept: link down, lease gone
+        await asyncio.sleep(0.1)
+        await unload(p)
+    run(scenario())
+    assert ("mac", "The Mac went silent after: battery 19 floor 20.") in decky.events
+
+
+def test_mac_status_for_the_panel_at_most_every_2_s(world, mac_fetch, monkeypatch):
+    main, decky, fake, paths, _ = world
+    net = {"leased": True, "up": True, "client_ip": "192.0.2.2"}
+
+    async def scenario():
+        p = await load(main)
+        p.watcher.cancel()
+        now = [0.0]
+        p.mac.clock = lambda: now[0]
+        first = await p._mac(net, main.macstatus.PANEL_EVERY)
+        assert first["ok"] and first["cpu_pct"] == 10.0
+        now[0] = 1.9
+        assert await p._mac(net, main.macstatus.PANEL_EVERY) == first
+        assert len(mac_fetch) == 1
+        now[0] = 2.0
+        await p._mac(net, main.macstatus.PANEL_EVERY)
+        assert len(mac_fetch) == 2
+        monkeypatch.setattr(main.macstatus, "fetch", lambda address: None)  # old host
+        now[0] = 4.0
+        assert await p._mac(net, main.macstatus.PANEL_EVERY) == {"ok": False}
+        assert await p._mac(None, main.macstatus.PANEL_EVERY) is None
+    run(scenario())

@@ -1,7 +1,6 @@
 import {
     ButtonItem,
     ConfirmModal,
-    DropdownItem,
     Field,
     PanelSection,
     PanelSectionRow,
@@ -18,12 +17,13 @@ import {
 } from "@decky/api";
 import { useEffect, useState } from "react";
 import { FaPlug } from "react-icons/fa";
+import { MacCard, MacReading, QuietLine } from "./card";
 
 // Everything shown is read by the backend from the unit and /run/deckwire
 // (py_modules/sdcd/service.py), never from what the panel last asked for.
 
-type Mode = "network" | "shared" | "custom";
-type Args = { mode: Mode; keep_back: boolean; mask: string; large: boolean; args: string };
+type Mode = "network" | "custom";
+type Args = { mode: Mode; large: boolean; args: string };
 type Unit = {
     installed: boolean;
     active: string;
@@ -70,16 +70,24 @@ type State = {
     leftovers: string[];
     usb_mode: boolean;
     usb: UsbStatus;
-    traffic: { cable_mbps: number | null; wifi_mbps: number | null } | null;
+    traffic: {
+        cable_mbps: number | null;
+        cable_tx_mbps?: number | null;
+        wifi_mbps: number | null;
+    } | null;
+    link_max_mbps: number | null;
     deck_as_controller_installed: boolean;
     action_error: string | null;
+    mac: MacView | null;
 };
+// The Mac's status from the host (mac-host patch 20), read by the backend over the cable.
+// Every number may be null: the Mac couldn't read it.
+type MacView = MacReading;
 type Run = (fn: () => Promise<State>) => () => void;
 
 const getState = callable<[], State>("get_state");
 const setPower = callable<[on: boolean], State>("set_power");
 const setBoot = callable<[on: boolean], State>("set_boot");
-const setMode = callable<[mode: string, keepBack: boolean], State>("set_mode");
 const setLarge = callable<[on: boolean], State>("set_large");
 const restart = callable<[], State>("restart");
 type Check = { ok: boolean; rtt_ms: number | null; lines: string[] };
@@ -88,12 +96,8 @@ const stopOutside = callable<[], State>("stop_outside");
 const setUsbMode = callable<[enabled: boolean], State>("set_usb_mode");
 const getVersion = callable<[], string>("get_version");
 
-const POLL_MS = 1000;
+const POLL_MS = 2000; // the Mac status is fetched at most every 2 s too
 const MAC_IP = "10.77.90.2";
-const MODES = [
-    { data: "network", label: "Network only (controller over the stream)" },
-    { data: "shared", label: "USB controller shared with Steam" },
-];
 const SPEED_NAMES: Record<string, string> = {
     "low-speed": "USB 1 (1.5 Mbit/s)",
     "full-speed": "USB 1 (12 Mbit/s)",
@@ -104,13 +108,6 @@ const SPEED_NAMES: Record<string, string> = {
 const RESTART_NOTE =
     "The cable restarts: a running stream stops for a moment, and the Mac may ask " +
     "“Allow accessory to connect?” again.";
-
-function modeName(a: Args | null): string {
-    if (!a) return "unknown";
-    if (a.mode === "custom") return `Custom: ${a.args}`;
-    const name = MODES.find((m) => m.data === a.mode)?.label ?? a.mode;
-    return a.keep_back ? `${name}, back buttons kept for Steam` : name;
-}
 
 /** The headline under the main switch. */
 function headline(s: State): string {
@@ -292,11 +289,27 @@ function CheckRows() {
 }
 
 function StatusRows({ s }: { s: State }) {
+    const [open, setOpen] = useState(false);
     const l = s.link;
     if (!s.unit.on || !l) return null;
     const t = s.traffic;
+    if (!open)
+        return (
+            <PanelSection>
+                <PanelSectionRow>
+                    <ButtonItem layout="below" onClick={() => setOpen(true)}>
+                        Details
+                    </ButtonItem>
+                </PanelSectionRow>
+            </PanelSection>
+        );
     return (
-        <PanelSection title="Status">
+        <PanelSection title="Details">
+            <PanelSectionRow>
+                <ButtonItem layout="below" onClick={() => setOpen(false)}>
+                    Hide details
+                </ButtonItem>
+            </PanelSectionRow>
             <Row label="Cable" text={cableText(l)} />
             {l.udc_state === "configured" && (
                 <Row label="USB speed" text={SPEED_NAMES[l.speed ?? ""] ?? l.speed ?? "unknown"} />
@@ -313,25 +326,50 @@ function StatusRows({ s }: { s: State }) {
                     )}
                 </>
             )}
-            <Row label="Controller" text={modeName(s.running)} />
             {t && (t.cable_mbps !== null || t.wifi_mbps !== null) && (
                 <Row
-                    label="Received"
-                    text={`Cable ${t.cable_mbps ?? "–"} Mbit/s, Wi-Fi ${t.wifi_mbps ?? "–"} Mbit/s`}
+                    label="Traffic"
+                    text={`Cable ↓ ${t.cable_mbps ?? "–"} ↑ ${t.cable_tx_mbps ?? "–"} Mbit/s, Wi-Fi ↓ ${t.wifi_mbps ?? "–"} Mbit/s`}
                 />
             )}
             <CheckRows />
+            <Row
+                label="Code"
+                text={`plugin ${s.code.plugin ?? "?"}${s.code.copy ? `, service ${s.code.copy}` : ""}`}
+            />
+            <Row text="Based on Deck as Controller by jmedina21 (MIT)" />
+        </PanelSection>
+    );
+}
+
+/** The Mac's figures, first in the panel while the cable is up. */
+function TopCard({ s }: { s: State }) {
+    if (!s.unit.on || s.link?.udc_state !== "configured") return null;
+    const m = s.mac;
+    let quiet: string | null = null;
+    if (!s.link?.net?.leased) quiet = "Mac status: waiting for the Mac to take its address";
+    else if (!m) quiet = "Mac status: waiting";
+    else if (!m.ok) quiet = "Mac status not available: the host is not running or too old";
+    return (
+        <PanelSection>
+            {quiet ? (
+                <QuietLine text={quiet} />
+            ) : (
+                <MacCard
+                    mac={m as MacView}
+                    link={{
+                        rx_mbps: s.traffic?.cable_mbps ?? null,
+                        tx_mbps: s.traffic?.cable_tx_mbps ?? null,
+                        max_mbps: s.link_max_mbps,
+                    }}
+                />
+            )}
         </PanelSection>
     );
 }
 
 function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
     const c = s.config;
-    const change = (mode: string, keepBack: boolean) => {
-        const go = run(() => setMode(mode, keepBack));
-        if (s.unit.on) confirm("Change the controller mode?", RESTART_NOTE, "Change and restart", go);
-        else go();
-    };
     const changeLarge = (on: boolean) => {
         const go = run(() => setLarge(on));
         if (s.unit.on) confirm("Change the packet size?", RESTART_NOTE, "Change and restart", go);
@@ -345,33 +383,6 @@ function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
     return (
         <PanelSection title="Settings">
             <PanelSectionRow>
-                <DropdownItem
-                    label="Controller"
-                    layout="below"
-                    disabled={busy}
-                    rgOptions={
-                        c.mode === "custom"
-                            ? [...MODES, { data: "custom", label: `Custom: ${c.args}` }]
-                            : MODES
-                    }
-                    selectedOption={c.mode}
-                    onChange={(o) => {
-                        if (o.data !== "custom") change(o.data as string, false);
-                    }}
-                />
-            </PanelSectionRow>
-            {c.mode === "shared" && (
-                <PanelSectionRow>
-                    <ToggleField
-                        label="Keep the back buttons for Steam"
-                        description="L4, R4, L5 and R5 stay with Steam (for Steam Input shortcuts) and don't reach the Mac."
-                        checked={c.keep_back}
-                        disabled={busy}
-                        onChange={(v) => change("shared", v)}
-                    />
-                </PanelSectionRow>
-            )}
-            <PanelSectionRow>
                 <ToggleField
                     label="Large packets"
                     description="Fewer, bigger packets on the cable. The Mac needs a one-time setup (see README)."
@@ -381,7 +392,23 @@ function SettingsRows({ s, busy, run }: { s: State; busy: boolean; run: Run }) {
                 />
             </PanelSectionRow>
             {s.unit.on && s.running && s.running.args !== c.args && (
-                <Row text={`Running with “${s.running.args}”; the next start uses “${c.args}”.`} />
+                <>
+                    <Row
+                        label="Old setting still running"
+                        text={`The cable runs “${s.running.args}”. Since 0.5.1 it is network only (“${c.args}”) from the next start.`}
+                    />
+                    <PanelSectionRow>
+                        <ButtonItem
+                            layout="below"
+                            disabled={busy}
+                            onClick={() =>
+                                confirm("Restart the cable?", RESTART_NOTE, "Restart", run(restart))
+                            }
+                        >
+                            Restart the cable
+                        </ButtonItem>
+                    </PanelSectionRow>
+                </>
             )}
             <PanelSectionRow>
                 <ToggleField
@@ -498,21 +525,14 @@ function SetupRows({ s, run }: { s: State; run: Run }) {
     );
 }
 
-function AboutSection({ s }: { s: State }) {
+function AboutSection() {
     const [version, setVersion] = useState("");
     useEffect(() => {
         getVersion().then(setVersion);
     }, []);
     return (
         <PanelSection title="About">
-            <Row
-                label="Version"
-                text={
-                    `${version || "unknown"} (code ${s.code.plugin ?? "?"}` +
-                    `${s.code.copy ? `, service ${s.code.copy}` : ""}). ` +
-                    "A fork of Deck as Controller 0.6.8 by jmedina21 (MIT)."
-                }
-            />
+            <Row label="Version" text={version || "unknown"} />
         </PanelSection>
     );
 }
@@ -533,6 +553,7 @@ function Content() {
 
     return (
         <>
+            <TopCard s={s} />
             <PanelSection>
                 <PanelSectionRow>
                     <ToggleField
@@ -548,7 +569,7 @@ function Content() {
             <StatusRows s={s} />
             <SettingsRows s={s} busy={busy} run={run} />
             <SetupRows s={s} run={run} />
-            <AboutSection s={s} />
+            <AboutSection />
         </>
     );
 }
@@ -560,6 +581,9 @@ export default definePlugin(() => {
     const warningListener = addEventListener<[string]>("warning", (message) => {
         toaster.toast({ title: "deckwire cable", body: message });
     });
+    const macListener = addEventListener<[string]>("mac", (message) => {
+        toaster.toast({ title: "Mac", body: message });
+    });
     return {
         name: "deckwire",
         titleView: <div className={staticClasses.Title}>deckwire</div>,
@@ -568,6 +592,7 @@ export default definePlugin(() => {
         onDismount() {
             removeEventListener("error", errorListener);
             removeEventListener("warning", warningListener);
+            removeEventListener("mac", macListener);
         },
     };
 });

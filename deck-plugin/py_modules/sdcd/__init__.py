@@ -1,1 +1,1 @@
-"""deckwire daemon, forked from Deck as Controller (runs under the system Python as root)."""
+"""deckwire: the USB network cable to the Mac and its Decky panel. Based on Deck as Controller."""

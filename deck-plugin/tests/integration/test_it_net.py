@@ -18,7 +18,7 @@ import pytest
 
 import kit
 
-NEUTRAL = (0x1D6B, 0x0104)
+EDGE = (0x054C, 0x0DF2)  # the identity the Mac knows (tests/test_identity.py)
 
 DHCPCD_CONF = """\
 # deckwire integration test: a plain DHCPv4 client that asks for a router and DNS too
@@ -33,9 +33,9 @@ option subnet_mask, routers, domain_name_servers, domain_name
 @pytest.fixture
 def link(tmp_path):
     """`up` with the network; the host's end of the link moved into namespace "mac"."""
-    with kit.Up("--functions", "ncm,mousekbd", "--identity", "neutral") as up:
+    with kit.Up() as up:
         first = up.wait_started()
-        dev = kit.host_device(*NEUTRAL)
+        dev = kit.host_device(*EDGE)
         assert dev
         hif = kit.host_netdev(dev)
         assert hif, "cdc_ncm made no interface"
@@ -269,7 +269,7 @@ def nm_rule_overridden():
 
 
 def test_networkmanager_leaves_the_gadget_interface_alone():
-    with kit.Up("--functions", "ncm", "--identity", "neutral") as up:
+    with kit.Up() as up:
         first = up.wait_started()
         assert kit.wait_for(lambda: nm_state("usb0"), 10)
         time.sleep(2)  # give NetworkManager time to act on it, if it were going to
@@ -288,7 +288,7 @@ def test_networkmanager_leaves_the_gadget_interface_alone():
 
 
 def test_deckwire_keeps_networkmanager_off_on_its_own(nm_rule_overridden):
-    with kit.Up("--functions", "ncm", "--identity", "neutral") as up:
+    with kit.Up() as up:
         up.wait_started()
         assert "NM_UNMANAGED=0" in udev_props("usb0")
         assert kit.wait_for(lambda: nm_state("usb0"), 10)
@@ -300,7 +300,7 @@ def test_deckwire_keeps_networkmanager_off_on_its_own(nm_rule_overridden):
 def test_control_without_deckwire_networkmanager_takes_the_interface(nm_rule_overridden):
     """The control for the test above: same override, no deckwire network setup (--no-net),
     and NetworkManager manages usb0 like any Ethernet port."""
-    with kit.Up("--functions", "ncm", "--identity", "neutral", "--no-net") as up:
+    with kit.Up("--no-net") as up:
         up.wait_started()
         assert kit.wait_for(lambda: nm_state("usb0") not in (None, "unmanaged"), 15), nm_state("usb0")
         kit.save("nm-control.txt", kit.sh("nmcli", "device", "show", "usb0", check=False).stdout)
@@ -379,7 +379,7 @@ def test_firewalld_down_restores_the_zone_after_a_killed_up(firewalld):
     cleans up after it."""
     kit.sh("firewall-cmd", "--zone=home", "--change-interface=usb0")
     try:
-        with kit.Up("--functions", "ncm", "--identity", "neutral") as up:
+        with kit.Up() as up:
             up.wait_started()
             assert kit.firewall_zone("usb0") == "trusted"
             up.stop(signal.SIGKILL)

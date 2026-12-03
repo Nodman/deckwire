@@ -1,15 +1,8 @@
-"""The deckwire USB gadget: one composite device built with configfs/libcomposite.
+"""The deckwire USB gadget, built with configfs/libcomposite: one CDC-NCM network function
+(functions/ncm.usb0) in configuration c.1. macOS has a built-in NCM host driver.
 
-Functions (any subset, all in one configuration c.1):
-  ncm        CDC-NCM network (functions/ncm.usb0); macOS has a built-in NCM host driver.
-  dualsense  the DualSense HID that Deck as Controller presents (functions/hid.dualsense)
-  mousekbd   a mouse and a keyboard on one HID interface, told apart by report ID
-             (functions/hid.mousekbd, see mousekbd.py)
-
-The gadget is built once when wired mode starts and stays until it stops. Changing
-its functions, speed or identity means rebuilding it, which re-enumerates the device
-and drops the network, so everything that can change while connected (trackpad mode,
-sensitivity, ...) is done in userspace instead.
+The gadget is built when the cable starts and stays until it stops. Changing its speed or
+MTU means rebuilding it, which re-enumerates the device and drops the network.
 
 Every path (configfs, sysfs, /dev) can be given to Gadget, and all filesystem access
 goes through an Fs object, so the builder can be tested against a fake configfs tree.
@@ -30,18 +23,8 @@ GADGET_NAME = "deckwire"  # Deck as Controller uses "deck_as_controller"; the tw
 CONFIG = "c.1"
 LANG = "0x409"
 
-FUNCTIONS = ("ncm", "dualsense", "mousekbd")
-FUNCTION_DIRS = {"ncm": "ncm.usb0", "dualsense": "hid.dualsense", "mousekbd": "hid.mousekbd"}
-# Interface order in the configuration: the DualSense stays interface 0, as in Deck as Controller.
-LINK_ORDER = ("dualsense", "mousekbd", "ncm")
-# Function sets offered in the UI; "dualsense" alone is what Deck as Controller builds.
-FUNCTION_PRESETS = {
-    "all": ("ncm", "dualsense", "mousekbd"),
-    "ncm_dualsense": ("ncm", "dualsense"),
-    "dualsense_mousekbd": ("dualsense", "mousekbd"),
-    "dualsense": ("dualsense",),
-    "ncm": ("ncm",),
-}
+FUNCTIONS = ("ncm",)
+FUNCTION_DIRS = {"ncm": "ncm.usb0"}
 
 # max_speed value -> bcdUSB. The kernel rewrites bcdUSB in the device descriptor to
 # match the speed it actually connects at, so this is what we ask for, not a promise.
@@ -50,11 +33,14 @@ SPEEDS = {"high-speed": 0x0200, "super-speed": 0x0300, "super-speed-plus": 0x032
 # 30 Nov 2026, read on the Mac); current_speed in the status shows what a link got.
 DEFAULT_SPEED = "super-speed-plus"
 
-IDENTITIES = ("sony", "neutral")
-DEFAULT_IDENTITY = "sony"
-# Linux Foundation "Multifunction Composite Gadget", the usual id for Linux composite gadgets.
-NEUTRAL_VENDOR_ID, NEUTRAL_PRODUCT_ID = 0x1D6B, 0x0104
-NEUTRAL_MANUFACTURER, NEUTRAL_PRODUCT = "deckwire", "deckwire composite device"
+# The identity the Mac knows this cable by, kept from the DualSense Edge that Deck as Controller
+# presented. Changing any of it makes macOS ask "Allow accessory" again and create a new network
+# service (losing its MTU setting). tests/test_identity.py pins these values.
+IDENTITY = "sony"
+VENDOR_ID, PRODUCT_ID = 0x054C, 0x0DF2
+MANUFACTURER = "Sony Interactive Entertainment"
+PRODUCT = "DualSense Edge Wireless Controller"
+BCD_DEVICE = "0x0100"
 
 # f_ncm max_segment_size (Linux 6.8+) is the whole Ethernet frame: MTU + ETH_HLEN, at most
 # MAX_DATAGRAM_SIZE (8000). The kernel refuses it once the function is linked (-EBUSY).
@@ -63,41 +49,10 @@ NCM_MAX_SEGMENT = 8000
 MTU_MIN, MTU_MAX = 1280, NCM_MAX_SEGMENT - ETH_HLEN  # 1280: what macOS allows at the low end
 
 MAX_POWER_MA = 500
-HID_INTERVAL = 4  # bInterval at high and super speed: 2^(4-1) x 125 us = 1 ms
-DUALSENSE_REPORT_LENGTH = 64
-DUALSENSE_FEATURE_REPORTS = (0x05, 0x09, 0x20)  # calibration, pairing info, firmware info
-# f_hid (Linux 6.12+): preload GET_REPORT answers. struct usb_hidg_report is report_id u8,
-# userspace_req u8 (0 = answer every future request from this copy), length u16, data[64], pad[4].
-GADGET_HID_WRITE_GET_REPORT = 0x40000000 | (72 << 16) | (ord("g") << 8) | 0x42
-
-
-def preload_get_reports(fd: int, reports: dict):
-    """Give f_hid the answers to GET_REPORT for these report IDs (data starts with the ID).
-    Raises OSError (ENOTTY) on kernels before 6.12, which lack the ioctl."""
-    import fcntl
-    import struct
-    for report_id, data in reports.items():
-        fcntl.ioctl(fd, GADGET_HID_WRITE_GET_REPORT,
-                    struct.pack("<BBH64s4x", report_id, 0, len(data), data))
 
 
 class GadgetError(RuntimeError):
     pass
-
-
-def parse_functions(value) -> tuple[str, ...]:
-    """"ncm,dualsense" / a preset name / a list -> the functions in canonical order."""
-    if isinstance(value, str):
-        names = FUNCTION_PRESETS.get(value) or [n.strip() for n in value.split(",") if n.strip()]
-    else:
-        names = list(value)
-    unknown = [n for n in names if n not in FUNCTIONS]
-    if unknown:
-        raise GadgetError(f"unknown USB function(s): {', '.join(unknown)} "
-                          f"(choose from {', '.join(FUNCTIONS)})")
-    if not names:
-        raise GadgetError("no USB functions selected")
-    return tuple(n for n in FUNCTIONS if n in names)
 
 
 def check_mtu(value) -> int:
@@ -143,67 +98,30 @@ def deck_serial(sysfs: str = SYSFS, fallback: str = "") -> str:
 @dataclass
 class GadgetSpec:
     """Everything the gadget is built from. See build_spec()."""
-    functions: tuple[str, ...]
     speed: str = DEFAULT_SPEED
-    identity: str = DEFAULT_IDENTITY
-    vendor_id: int = NEUTRAL_VENDOR_ID
-    product_id: int = NEUTRAL_PRODUCT_ID
-    manufacturer: str = NEUTRAL_MANUFACTURER
-    product: str = NEUTRAL_PRODUCT
     serial: str = "DECKWIRE"
-    dualsense_descriptor: bytes = b""
-    mousekbd_descriptor: bytes = b""
-    mousekbd_report_length: int = 0
     host_mac: str = ""
     dev_mac: str = ""
-    mtu: int | None = None  # NCM MTU to ask for; None: the kernel's 1500 (experiment)
-    # GET_REPORT answers preloaded into f_hid right after binding, per function: hosts ask
-    # for them while enumerating (see WiredStack.preload_reports)
-    get_reports: dict = None
-
-    def __post_init__(self):
-        if self.get_reports is None:
-            self.get_reports = {}
+    mtu: int | None = None  # NCM MTU to ask for; None: the kernel's 1500
+    functions: tuple[str, ...] = FUNCTIONS
+    vendor_id: int = VENDOR_ID
+    product_id: int = PRODUCT_ID
+    manufacturer: str = MANUFACTURER
+    product: str = PRODUCT
 
     def summary(self) -> dict:
-        return {"functions": list(self.functions), "speed": self.speed, "identity": self.identity,
+        return {"functions": list(self.functions), "speed": self.speed, "identity": IDENTITY,
                 "vendor_id": f"{self.vendor_id:04x}", "product_id": f"{self.product_id:04x}",
                 "host_mac": self.host_mac, "dev_mac": self.dev_mac}
 
 
-def build_spec(functions, speed: str, identity: str, profile, serial: str,
-               mac_seed: str, pairing_mac: bytes = bytes(6), mtu: int | None = None) -> GadgetSpec:
-    """The gadget for these options. `profile` is the DualSense profile (identity and HID
-    descriptor), `serial` the USB serial number string, `mac_seed` what the NCM MACs come from,
-    `pairing_mac` the address the DualSense's pairing-info feature report gives, `mtu` the NCM
-    MTU to ask for (None: the kernel's default)."""
-    from . import mousekbd
-    functions = parse_functions(functions)
+def build_spec(speed: str, serial: str, mac_seed: str, mtu: int | None = None) -> GadgetSpec:
+    """The gadget for these options. `serial` is the USB serial number string, `mac_seed`
+    what the NCM MACs come from, `mtu` the NCM MTU to ask for (None: the kernel's default)."""
     if speed not in SPEEDS:
         raise GadgetError(f"unknown USB speed {speed!r} (choose from {', '.join(SPEEDS)})")
-    if identity not in IDENTITIES:
-        raise GadgetError(f"unknown USB identity {identity!r} (choose from {', '.join(IDENTITIES)})")
-    if "dualsense" in functions and not profile.usb_descriptor:
-        raise GadgetError(f"{profile.id} has no USB descriptor")
-    spec = GadgetSpec(functions=functions, speed=speed, identity=identity, serial=serial,
-                      mtu=check_mtu(mtu) if mtu else None)
-    if identity == "sony":
-        spec.vendor_id, spec.product_id = profile.vendor_id, profile.product_id
-        spec.manufacturer, spec.product = profile.provider, profile.bt_name
-    spec.dualsense_descriptor = profile.usb_descriptor
-    spec.mousekbd_descriptor = mousekbd.DESCRIPTOR
-    spec.mousekbd_report_length = mousekbd.REPORT_LENGTH
+    spec = GadgetSpec(speed=speed, serial=serial, mtu=check_mtu(mtu) if mtu else None)
     spec.host_mac, spec.dev_mac = ncm_macs(mac_seed)
-    if "dualsense" in functions:
-        # Calibration, pairing info and firmware version: Linux's hid-playstation (and so,
-        # likely, other hosts' drivers) reads them while probing and rejects a DualSense
-        # that doesn't answer. f_hid answers unloaded IDs with zeros after 2.5 s.
-        reports = {rid: profile.feature_report(rid, pairing_mac) for rid in DUALSENSE_FEATURE_REPORTS}
-        spec.get_reports["dualsense"] = {rid: r for rid, r in reports.items() if r}
-    if "mousekbd" in functions:
-        # A host may read the current input state with GET_REPORT: nothing pressed.
-        spec.get_reports["mousekbd"] = {mousekbd.MOUSE_ID: mousekbd.mouse_report(0, 0, 0),
-                                        mousekbd.KEYBOARD_ID: mousekbd.keyboard_report(0)}
     return spec
 
 
@@ -279,6 +197,15 @@ def udc_attr(udc: str | None, name: str, sysfs: str = SYSFS) -> str | None:
 
 # Link speeds slowest first, as the kernel names them (current_speed, maximum_speed, max_speed).
 SPEED_ORDER = ("low-speed", "full-speed", "high-speed", "super-speed", "super-speed-plus")
+# Signalling rate per direction, the full scale of the panel's link bar.
+SPEED_MBPS = {"low-speed": 1.5, "full-speed": 12, "high-speed": 480, "super-speed": 5000,
+              "super-speed-plus": 10000}
+
+
+def speed_mbps(speed: str | None) -> float | None:
+    return SPEED_MBPS.get(speed or "")
+
+
 SLOW_NAMES = {"low-speed": "USB 1 (1.5 Mbit/s)", "full-speed": "USB 1 (12 Mbit/s)",
               "high-speed": "USB 2 (480 Mbit/s)"}
 
@@ -297,7 +224,7 @@ def slow_link_warning(current: str | None, asked: str | None, controller: str | 
 
 def soft_connect(udc: str, connect: bool, sysfs: str = SYSFS):
     """Switch the port's pull-up on or off: off and on again looks like a replug to the host.
-    The gadget stays bound, so /dev/hidgN and the network interface are kept. Raises OSError."""
+    The gadget stays bound, so the network interface is kept. Raises OSError."""
     write_sysfs(os.path.join(sysfs, "class/udc", udc, "soft_connect"),
                 "connect" if connect else "disconnect")
 
@@ -346,14 +273,13 @@ class Gadget:
         fs.mkdir(self.root)
         fs.write(p("idVendor"), f"0x{spec.vendor_id:04x}")
         fs.write(p("idProduct"), f"0x{spec.product_id:04x}")
-        fs.write(p("bcdDevice"), "0x0100")
+        fs.write(p("bcdDevice"), BCD_DEVICE)
         fs.write(p("bcdUSB"), f"0x{SPEEDS[spec.speed]:04x}")
-        if "ncm" in spec.functions:
-            # NCM comes with an interface association descriptor; announce it in the device
-            # descriptor (Miscellaneous / Common Class / IAD) as the IAD ECN asks.
-            fs.write(p("bDeviceClass"), "0xef")
-            fs.write(p("bDeviceSubClass"), "0x02")
-            fs.write(p("bDeviceProtocol"), "0x01")
+        # NCM comes with an interface association descriptor; announce it in the device
+        # descriptor (Miscellaneous / Common Class / IAD) as the IAD ECN asks.
+        fs.write(p("bDeviceClass"), "0xef")
+        fs.write(p("bDeviceSubClass"), "0x02")
+        fs.write(p("bDeviceProtocol"), "0x01")
         fs.write(p("max_speed"), spec.speed)
         fs.mkdir(p("strings", LANG))
         fs.write(p("strings", LANG, "manufacturer"), spec.manufacturer)
@@ -366,35 +292,15 @@ class Gadget:
         fs.mkdir(os.path.join(config, "strings", LANG))
         fs.write(os.path.join(config, "strings", LANG, "configuration"),
                  "+".join(spec.functions))
-        for name in LINK_ORDER:
-            if name not in spec.functions:
-                continue
-            fdir = p("functions", FUNCTION_DIRS[name])
-            fs.mkdir(fdir)
-            if name == "ncm":
-                fs.write(os.path.join(fdir, "dev_addr"), spec.dev_mac)
-                fs.write(os.path.join(fdir, "host_addr"), spec.host_mac)
-                if spec.mtu:
-                    self.ncm_mtu = self._ncm_segment(fdir, spec.mtu)
-            elif name == "dualsense":
-                self._hid(fdir, DUALSENSE_REPORT_LENGTH, spec.dualsense_descriptor)
-            else:
-                self._hid(fdir, spec.mousekbd_report_length, spec.mousekbd_descriptor)
-                # Keyboard LED reports then arrive as SET_REPORT on endpoint 0 (read from
-                # /dev/hidgN like OUT reports), which saves an endpoint. Older kernels
-                # lack the attribute and give the interface an OUT endpoint instead.
-                self._optional(os.path.join(fdir, "no_out_endpoint"), 1)
-            fs.symlink(fdir, os.path.join(config, FUNCTION_DIRS[name]))
+        fdir = p("functions", FUNCTION_DIRS["ncm"])
+        fs.mkdir(fdir)
+        fs.write(os.path.join(fdir, "dev_addr"), spec.dev_mac)
+        fs.write(os.path.join(fdir, "host_addr"), spec.host_mac)
+        if spec.mtu:
+            self.ncm_mtu = self._ncm_segment(fdir, spec.mtu)
+        fs.symlink(fdir, os.path.join(config, FUNCTION_DIRS["ncm"]))
         log.info("USB gadget %s built: %s at %s as %04x:%04x", self.name, "+".join(spec.functions),
                  spec.speed, spec.vendor_id, spec.product_id)
-
-    def _hid(self, fdir: str, report_length: int, descriptor: bytes):
-        fs = self.fs
-        fs.write(os.path.join(fdir, "protocol"), 0)
-        fs.write(os.path.join(fdir, "subclass"), 0)
-        fs.write(os.path.join(fdir, "report_length"), report_length)
-        fs.write(os.path.join(fdir, "interval"), HID_INTERVAL)
-        fs.write(os.path.join(fdir, "report_desc"), descriptor)
 
     def _ncm_segment(self, fdir: str, mtu: int) -> int | None:
         """Ask for `mtu` through max_segment_size (before linking). None: MTU 1500 stays."""
@@ -411,12 +317,6 @@ class Gadget:
             return None
         log.info("NCM max_segment_size %d (MTU %d)", mtu + ETH_HLEN, mtu)
         return mtu
-
-    def _optional(self, path: str, value):
-        if self.fs.exists(path):
-            self.fs.write(path, value)
-        else:
-            log.info("%s not supported by this kernel", os.path.basename(path))
 
     # ---- bind ----------------------------------------------------------------
 
@@ -493,25 +393,13 @@ class Gadget:
     # ---- what's there ----------------------------------------------------------
 
     def linked_functions(self) -> list[str]:
-        """The deckwire functions linked into the configuration."""
+        """The deckwire functions linked into the configuration (an older gadget's HID
+        functions are not listed; teardown() removes them all the same)."""
         cdir = self._p("configs", CONFIG)
         if not self.fs.exists(cdir):
             return []
         return [name for name in FUNCTIONS
                 if self.fs.islink(os.path.join(cdir, FUNCTION_DIRS[name]))]
-
-    def hidg_path(self, function: str) -> str:
-        """/dev/hidgN of a HID function, from its `dev` attribute (major:minor)."""
-        dev = self.fs.read(self._p("functions", FUNCTION_DIRS[function], "dev"))
-        major, minor = dev.split(":")
-        try:
-            with open(os.path.join(self.sysfs, "dev/char", f"{int(major)}:{int(minor)}", "uevent")) as f:
-                for line in f:
-                    if line.startswith("DEVNAME="):
-                        return os.path.join(self.devfs, line.strip().split("=", 1)[1])
-        except OSError:
-            pass
-        return os.path.join(self.devfs, f"hidg{int(minor)}")
 
     def ncm_ifname(self) -> str | None:
         """The NCM network interface (e.g. usb0), once the gadget is bound."""

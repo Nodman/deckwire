@@ -28,9 +28,11 @@ def test_unit_text(svc):
     lines = unit.splitlines()
     cli_cmd = "/usr/bin/python3 -I -B /var/lib/deckwire/app/bin/deckwire-gadget"
     assert f"ExecStart={cli_cmd} up $DECKWIRE_UP_ARGS" in lines  # unbraced: split into words
-    assert f"ExecStop={cli_cmd} down --keep-plugin --only-pid $MAINPID" in lines
+    assert f"ExecStop={cli_cmd} down --only-pid $MAINPID" in lines
     assert "EnvironmentFile=/etc/deckwire/cable.env" in lines
     assert "Restart=on-failure" in lines and "WantedBy=multi-user.target" in lines
+    assert "RestartPreventExitStatus=2" in lines  # bad arguments fail the same way every time
+    assert "Description=deckwire: USB network cable to the Mac" in lines
     assert "After=firewalld.service NetworkManager.service" in lines
     assert "/home" not in unit  # nothing runs from the user's folder
 
@@ -48,8 +50,10 @@ def test_config_round_trip(svc):
 def test_check_args(svc):
     assert svc.check_args(svc.DEFAULT_ARGS.split()) is None
     assert svc.check_args([]) is None
-    assert "not valid" in svc.check_args(["--shared", "--mask", "steam"])
-    assert "not valid" in svc.check_args(["--grab", "--shared"])
+    # the removed controller flags are accepted (and ignored), so an old cable.env still starts
+    assert svc.check_args(["--functions", "ncm,dualsense", "--shared", "--mask", "steam"]) is None
+    assert svc.check_args(["--grab", "--shared", "--pad-mode", "mouse", "--profile", "x"]) is None
+    assert "not valid" in svc.check_args(["--bogus"])
     assert "systemd" in svc.check_args(["--functions", "$HOME"])
     # the MTU experiment goes through the config file as is
     args = svc.parse_config('DECKWIRE_UP_ARGS="--functions ncm --mtu 7986"\n')
@@ -61,7 +65,7 @@ def test_copy_app(svc, tmp_path):
     app = tmp_path / "var/lib/deckwire/app"
     svc.copy_app(app_dir=str(app), owner=None)
     assert (app / "bin/deckwire-gadget").is_file()
-    assert (app / "py_modules/sdcd/deck.py").is_file()
+    assert (app / "py_modules/sdcd/wired.py").is_file()
     assert not list(app.rglob("__pycache__")) and not list(app.rglob("*.pyc"))
     for path in [app, *app.rglob("*")]:
         mode = path.stat().st_mode
@@ -80,34 +84,13 @@ def test_show_and_root_check(svc, monkeypatch, capsys):
     assert svc.main(["install"]) == 1
 
 
-def test_down_keep_plugin_leaves_the_plugin_alone(cli, monkeypatch):  # noqa: F811
+def test_down_keep_plugin_is_accepted_and_still_stops_up(cli, monkeypatch):  # noqa: F811
+    """Units written before 0.6.0 stop with `down --keep-plugin`."""
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    restored = []
-    monkeypatch.setattr(wired, "restore", lambda **k: restored.append(1))
-    with OtherOwner(wired.OWNER_FILE, wired.PLUGIN_WHO) as plugin:
-        assert cli.main(["down", "--keep-plugin"]) == 0
-        assert plugin.proc.poll() is None and restored == []
-        assert wired.live_owner()["pid"] == plugin.pid
-
-
-def test_down_keep_plugin_still_stops_up(cli, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(wired, "restore", lambda **k: None)
+    monkeypatch.setattr(wired, "restore", lambda: None)
     with OtherOwner(wired.OWNER_FILE, "deckwire-gadget") as up:
         assert cli.main(["down", "--keep-plugin"]) == 0
         assert up.proc.wait(5) is not None
-
-
-def test_down_leaves_the_controller_to_deck_as_controller(cli, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
-    seen = []
-    monkeypatch.setattr(wired, "restore", lambda **k: seen.append(k["rebind"]))
-    monkeypatch.setattr(wired, "foreign_controller", lambda: "Deck as Controller (pid 9)")
-    assert cli.main(["down"]) == 0
-    assert seen == [None]
-    monkeypatch.setattr(wired, "foreign_controller", lambda: None)
-    assert cli.main(["down"]) == 0
-    assert seen[1] is not None
 
 
 def test_foreign_controller(tmp_path):
@@ -126,7 +109,7 @@ def test_foreign_controller(tmp_path):
 def test_execstop_never_stops_a_console_cable(cli, monkeypatch):  # noqa: F811
     """systemd runs ExecStop also after `up` exited by itself ($MAINPID then empty)."""
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(wired, "restore", lambda **k: None)
+    monkeypatch.setattr(wired, "restore", lambda: None)
     with OtherOwner(wired.OWNER_FILE, "deckwire-gadget") as up:
         assert cli.main(["down", "--keep-plugin", "--only-pid"]) == 0
         assert cli.main(["down", "--keep-plugin", "--only-pid", "1"]) == 0

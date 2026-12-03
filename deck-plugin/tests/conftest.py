@@ -1,6 +1,4 @@
-import importlib
 import signal
-import sys
 
 import pytest
 
@@ -33,19 +31,6 @@ def _no_real_run_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(wired, "OWNER_FILE", str(tmp_path / "default-run/owner.json"))
     monkeypatch.setattr(wired, "STATE_FILE", str(tmp_path / "default-run/link.json"))
     monkeypatch.setattr(firewall, "RECORD_FILE", str(tmp_path / "default-run/firewall.json"))
-
-
-@pytest.fixture
-def daemon_mod(monkeypatch):
-    """sdcd.daemon imported with dbus and gi stubbed (they exist only on the Deck)."""
-    for name, mod in rig_mod.stub_modules().items():
-        monkeypatch.setitem(sys.modules, name, mod)
-    for name in ("sdcd.daemon", "sdcd.bluez"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
-    mod = importlib.import_module("sdcd.daemon")
-    yield mod
-    for name in ("sdcd.daemon", "sdcd.bluez"):
-        sys.modules.pop(name, None)
 
 
 @pytest.fixture
