@@ -1,5 +1,7 @@
 # Steam Deck as a wired display sink for an Apple Silicon Mac: capture hardware, USB display protocols, and how second-screen products work
 
+> Research note of 26 November 2026, from before anything was built. Not updated since; some of it is overtaken. What is true now: [`STATUS.md`](../../STATUS.md).
+
 Research date: 2026-11-26. Conventions: **[measured]** = a number someone measured (method noted); **[claimed]** = vendor/marketing or untested statement; **[unverified]** = could not be confirmed from a source read in this session. "Background" items in Inferences are from researcher prior knowledge and were NOT confirmed against a source in this session.
 
 ---

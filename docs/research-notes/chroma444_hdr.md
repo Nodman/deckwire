@@ -1,5 +1,7 @@
 # 4:4:4 and HDR for the PyroWave stream from the Mac
 
+> Written on 1 December 2026, before host patches 11 (HDR) and 12 (4:4:4) existed. Both are built and run on the devices now; see [`STATUS.md`](../../STATUS.md).
+
 Research notes, 1 December 2026. Read-only study of the sources. Nothing here was run on hardware.
 
 - `pf:` = `.upstream/punktfunk` at `4fb9261` (Punktfunk 0.48.0). `pw:` = `.upstream/pyrowave` at

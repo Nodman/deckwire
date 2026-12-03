@@ -1,5 +1,7 @@
 # Custom pipeline engineering: Steam Deck as a low-latency wired display + controller for an Apple Silicon Mac (capture -> encode -> transport -> decode -> present, plus input/audio return)
 
+> Research note of 26 November 2026, from before anything was built. Not updated since; some of it is overtaken. What is true now: [`STATUS.md`](../../STATUS.md).
+
 Research date: 2026-11-26. Conventions used below:
 - "Cited Findings" = stated by the linked source. Where I only saw a search-result summary of the page (the page itself did not load), the item is tagged **[snippet-only]**.
 - "Inferences" = my own engineering reasoning/estimates, tagged **[estimate]** where numeric. Items tagged **[background, unverified this session]** come from my prior knowledge and were not re-checked against a source today.

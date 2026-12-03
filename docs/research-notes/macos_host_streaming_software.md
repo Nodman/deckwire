@@ -1,5 +1,7 @@
 # macOS-host game-streaming software for a Steam Deck client (state as of 26 Nov 2026)
 
+> Research note of 26 November 2026, from before anything was built. Not updated since; some of it is overtaken. What is true now: [`STATUS.md`](../../STATUS.md).
+
 Scope: off-the-shelf host/client stacks where an Apple Silicon Mac (macOS 26 era) hosts and a Steam Deck (SteamOS) is the client. The physical link (USB-C/IP) is out of scope. Every claim carries a version/date where the source gave one. "Confirmed" = read on a primary page (GitHub PR/issue/release, vendor doc) during this research; "secondary" = forum/blog/README self-claim; "unverified" = could not be confirmed.
 
 Note on naming: GitHub URLs under `LizardByte/Sunshine` now render as the repository `SunshineStream/Sunshine` (docs, Homebrew tap and libvirtualhid still live under LizardByte). I found no announcement explaining the move; treat them as the same upstream project.

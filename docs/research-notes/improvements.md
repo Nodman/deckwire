@@ -1,5 +1,7 @@
 # What can still be made better (2 December 2026)
 
+> Written on 2 December 2026, before the items were tried. Since then: 1 is in use on the test Deck, 2 is built (large packets, burst delivery), 3 made no difference, 7 is host patch 18. Results: [`test-ledger.md`](../test-ledger.md).
+
 Research only. Nothing was changed or run on the Mac or the Deck.
 
 - Start state: cable, 4:4:4 SDR, 599 Mbit/s, loss 0.00%, end-to-end 26.5 ms p50 = host 9.7 + network 2.4

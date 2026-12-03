@@ -1,5 +1,7 @@
 # Real-world reports and alternatives: Steam Deck as a wired display/controller for a Mac running WoW
 
+> Research note of 26 November 2026, from before anything was built. Not updated since; some of it is overtaken. What is true now: [`STATUS.md`](../../STATUS.md).
+
 Research date: 2026-11-26. Evidence tags used below:
 **[M]** = measured number from a primary report (overlay stats, review measurements);
 **[A]** = anecdote / single user report;

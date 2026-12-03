@@ -1,5 +1,7 @@
 # Input split: controller over USB, trackpads as a Mac mouse
 
+> Written on 1 December 2026, when the plugin still had a USB controller. Its recommendation was not built: the pad and the mouse now go over the stream, and the plugin has had no controller code since 0.6.0. `HANDOFF.md`, which it cites, is no longer in the repository.
+
 Research notes, 1 December 2026. Read-only study of Punktfunk 0.48.0 and the plugin. Nothing here
 was run on hardware.
 
