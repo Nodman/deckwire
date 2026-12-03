@@ -1,0 +1,676 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Thu, 3 Dec 2026 21:00:00 +0000
+Subject: [PATCH 27/27] feat(host): let the saved PyroWave quality outrank the
+ cable default
+
+The console's "PyroWave quality" field only reached a client that sent
+no quality. The stock client always sends one. The field is now an
+override.
+
+- Order: PUNKTFUNK_PYROWAVE_BPP, else the value saved in
+  host-settings.json, else 4.0 on the deckwire cable, else the client's
+  quality, else the row.
+- A saved value counts even at the row's 1.6. Only a reset row is
+  automatic, so the console shows Reset for every saved value.
+- A value saved before this build did nothing for a client that sends
+  a quality. It now applies on every network, so the host says so in
+  one line at start.
+- With nothing saved the console's field is empty and says Automatic,
+  so any number typed in is saved, 1.6 too. Reset empties it again.
+- The row is named "PyroWave quality override". Its hint prices 4.0 at
+  1280x800, 90 Hz, 4:4:4. A line under it says what automatic means, or
+  that a saved value applies to every session.
+- The log names the source "setting".
+
+The deckwire status's patch count is 27.
+---
+ crates/host/pf-host-config/src/lib.rs         |  8 ++
+ crates/host/pf-host-config/src/store.rs       | 42 +++++++--
+ .../src/hostsys/deckwire_status.rs            |  2 +-
+ crates/host/punktfunk-host/src/native.rs      |  1 +
+ .../host/punktfunk-host/src/native/bitrate.rs | 61 +++++++++---
+ l10n/messages/web/de.json                     |  7 +-
+ l10n/messages/web/en.json                     |  7 +-
+ l10n/messages/web/es.json                     |  7 +-
+ l10n/messages/web/fr.json                     |  7 +-
+ l10n/messages/web/it.json                     |  7 +-
+ l10n/messages/web/notes.json                  |  7 +-
+ l10n/messages/web/pt-BR.json                  |  7 +-
+ web/src/sections/HostSettings/controls.tsx    | 79 +++++++++++++++-
+ .../sections/HostSettings/override.test.tsx   | 94 +++++++++++++++++++
+ web/src/sections/HostSettings/view.tsx        | 14 ++-
+ 15 files changed, 310 insertions(+), 40 deletions(-)
+ create mode 100644 web/src/sections/HostSettings/override.test.tsx
+
+diff --git a/crates/host/pf-host-config/src/lib.rs b/crates/host/pf-host-config/src/lib.rs
+index bb4d6de..0a326f5 100644
+--- a/crates/host/pf-host-config/src/lib.rs
++++ b/crates/host/pf-host-config/src/lib.rs
+@@ -359,6 +359,10 @@ pub struct HostConfig {
+     /// [`Self::pyrowave_bpp`] when `PUNKTFUNK_PYROWAVE_BPP` set it: then it outranks the
+     /// client's own quality, up to the row's 4.0. `None` from the console or the default.
+     pub pyrowave_bpp_override: Option<f64>,
++    /// [`Self::pyrowave_bpp`] when the console saved it in `host-settings.json`: then it
++    /// outranks the cable default and the client's quality. A saved 1.6 counts; `None` once
++    /// the row is reset.
++    pub pyrowave_bpp_setting: Option<f64>,
+     /// Row `vdisplay_hz_mult` — virtual-display refresh as a multiple of the session
+     /// rate; the stream stays at the session rate. At most 4; `0` (unset) is
+     /// [`Self::vdisplay_hz_mult_for`]'s automatic choice per compositor.
+@@ -491,6 +495,10 @@ impl HostConfig {
+             .iter()
+             .any(|r| r.setting.id == "pyrowave_bpp" && r.source == Source::Env)
+             .then_some(self.pyrowave_bpp);
++        self.pyrowave_bpp_setting = rows
++            .iter()
++            .any(|r| r.setting.id == "pyrowave_bpp" && r.source == Source::Store)
++            .then_some(self.pyrowave_bpp);
+         // 0 is automatic, not "no display".
+         self.vdisplay_hz_mult = get("vdisplay_hz_mult")
+             .as_u64()
+diff --git a/crates/host/pf-host-config/src/store.rs b/crates/host/pf-host-config/src/store.rs
+index 485d37c..ec3ad6f 100644
+--- a/crates/host/pf-host-config/src/store.rs
++++ b/crates/host/pf-host-config/src/store.rs
+@@ -701,23 +701,49 @@ mod tests {
+         }
+     }
+ 
+-    /// Only the environment's `PUNKTFUNK_PYROWAVE_BPP` outranks a client's quality, held at
+-    /// the row's 4.0; the console's value stays the host's own for clients that send none.
++    /// `PUNKTFUNK_PYROWAVE_BPP` and the console's saved value are told apart, the env held at
++    /// the row's 4.0. A saved value counts even at the row's default; a reset row is unset.
+     #[test]
+-    fn only_the_env_pyrowave_bpp_overrides_the_client() {
++    fn the_env_and_the_saved_pyrowave_bpp_are_told_apart() {
+         let console = obj(json!({"pyrowave_bpp": 1.2}));
+         let stored = build(&env_of(&[]), &console, &[]).config;
+         assert_eq!(
+-            (stored.pyrowave_bpp, stored.pyrowave_bpp_override),
+-            (1.2, None)
++            (
++                stored.pyrowave_bpp,
++                stored.pyrowave_bpp_override,
++                stored.pyrowave_bpp_setting
++            ),
++            (1.2, None, Some(1.2))
+         );
++        let at_default = obj(json!({"pyrowave_bpp": registry::PYROWAVE_BPP}));
++        let saved = build(&env_of(&[]), &at_default, &[]).config;
++        assert_eq!(saved.pyrowave_bpp_setting, Some(registry::PYROWAVE_BPP));
+         let unset = build(&env_of(&[]), &Map::new(), &[]).config;
+-        assert_eq!(unset.pyrowave_bpp_override, None);
++        assert_eq!(
++            (unset.pyrowave_bpp_override, unset.pyrowave_bpp_setting),
++            (None, None)
++        );
++        let mut file = at_default.clone();
++        apply_patch(&mut file, &obj(json!({"pyrowave_bpp": null}))).unwrap();
++        let reset = build(&env_of(&[]), &file, &[]).config;
++        assert_eq!(reset.pyrowave_bpp_setting, None);
++        // A stored value outside the row's range is ignored, not clamped into an override.
++        for junk in [json!(9), json!(0.1), json!("4")] {
++            let c = build(&env_of(&[]), &obj(json!({"pyrowave_bpp": junk})), &[]).config;
++            assert_eq!(
++                (c.pyrowave_bpp, c.pyrowave_bpp_setting),
++                (registry::PYROWAVE_BPP, None)
++            );
++        }
+         for (raw, want) in [("3", 3.0), ("2.5", 2.5), ("9", 4.0)] {
+             let c = build(&env_of(&[("PUNKTFUNK_PYROWAVE_BPP", raw)]), &console, &[]).config;
+             assert_eq!(
+-                (c.pyrowave_bpp, c.pyrowave_bpp_override),
+-                (want, Some(want)),
++                (
++                    c.pyrowave_bpp,
++                    c.pyrowave_bpp_override,
++                    c.pyrowave_bpp_setting
++                ),
++                (want, Some(want), None),
+                 "{raw}"
+             );
+         }
+diff --git a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+index 7f07574..32ffcda 100644
+--- a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
++++ b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+@@ -22,7 +22,7 @@ const TICK: Duration = Duration::from_secs(5);
+ const IO_TIMEOUT: Duration = Duration::from_secs(2);
+ const MAX_REQUEST: usize = 1024;
+ /// Patches in the deckwire series this build carries.
+-const PATCHES: u32 = 26;
++const PATCHES: u32 = 27;
+ 
+ #[derive(Serialize, Default, Debug, Clone, PartialEq)]
+ struct Battery {
+diff --git a/crates/host/punktfunk-host/src/native.rs b/crates/host/punktfunk-host/src/native.rs
+index e52fdc1..3d69cce 100644
+--- a/crates/host/punktfunk-host/src/native.rs
++++ b/crates/host/punktfunk-host/src/native.rs
+@@ -252,6 +252,7 @@ pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
+ 
+ pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
+     let knobs = HostKnobs::get();
++    bitrate::log_saved_quality();
+     Punktfunk1Options {
+         port: cfg.port,
+         source: knobs.source,
+diff --git a/crates/host/punktfunk-host/src/native/bitrate.rs b/crates/host/punktfunk-host/src/native/bitrate.rs
+index d93c2b0..eea602b 100644
+--- a/crates/host/punktfunk-host/src/native/bitrate.rs
++++ b/crates/host/punktfunk-host/src/native/bitrate.rs
+@@ -151,6 +151,8 @@ const CABLE_PREFIX: u8 = 30;
+ pub(super) enum Chosen {
+     /// `PUNKTFUNK_PYROWAVE_BPP` or `PUNKTFUNK_DELIVERY`.
+     Env,
++    /// The value the console saved in row `pyrowave_bpp`.
++    Setting,
+     /// The deckwire cable's default.
+     Cable,
+     Client,
+@@ -162,6 +164,7 @@ impl Chosen {
+     fn name(self) -> &'static str {
+         match self {
+             Chosen::Env => "env",
++            Chosen::Setting => "setting",
+             Chosen::Cable => "cable default",
+             Chosen::Client => "client",
+             Chosen::Stock => "stock",
+@@ -194,6 +197,18 @@ pub(super) fn session_on_cable(local: Option<std::net::IpAddr>, peer: std::net::
+     on_cable(Some(ip), peer, prefix)
+ }
+ 
++/// Says at host start that a saved row `pyrowave_bpp` is an override: before this build it
++/// reached only a client that sent no quality.
++pub(super) fn log_saved_quality() {
++    if let Some(bpp) = pf_host_config::config().pyrowave_bpp_setting {
++        tracing::info!(
++            pyrowave_bpp = bpp,
++            "saved PyroWave quality applies to every PyroWave session — reset it in Host \
++             settings, Video, for automatic"
++        );
++    }
++}
++
+ /// What a session streams at, and where each value came from.
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub(super) struct StreamChoice {
+@@ -203,19 +218,23 @@ pub(super) struct StreamChoice {
+     pub(super) delivery: (Option<Forced>, Chosen),
+ }
+ 
+-/// The session's PyroWave bits per pixel: `forced` (`PUNKTFUNK_PYROWAVE_BPP`), else
+-/// [`CABLE_PYROWAVE_BPP`] on the deckwire cable, else the client's quality
++/// The session's PyroWave bits per pixel: `forced` (`PUNKTFUNK_PYROWAVE_BPP`), else `saved`
++/// (the console's value), else [`CABLE_PYROWAVE_BPP`] on the deckwire cable, else the
++/// client's quality
+ /// ([`EXT_TAG_PYROWAVE_QUALITY`](punktfunk_core::quic::EXT_TAG_PYROWAVE_QUALITY)) held inside
+-/// `[BPP_FLOOR, BPP_MAX]`, else the host's row. `forced` and the cable may pass `BPP_MAX`:
+-/// the stock client's decode slot holds 6 bits a pixel, so the row stops at 4.0.
++/// `[BPP_FLOOR, BPP_MAX]`, else the host's row. `forced`, `saved` and the cable may pass
++/// `BPP_MAX`: the stock client's decode slot holds 6 bits a pixel, so the row stops at 4.0.
+ fn pick_pyrowave_bpp(
+     client_x100: u16,
+     host: f64,
+     forced: Option<f64>,
++    saved: Option<f64>,
+     on_cable: bool,
+ ) -> (f64, Chosen) {
+     if let Some(bpp) = forced {
+         (bpp, Chosen::Env)
++    } else if let Some(bpp) = saved {
++        (bpp, Chosen::Setting)
+     } else if on_cable {
+         (CABLE_PYROWAVE_BPP, Chosen::Cable)
+     } else if let Some(bpp) = punktfunk_core::pyrowave::bpp_of_x100(client_x100) {
+@@ -240,11 +259,12 @@ fn pick_stream(
+     client_x100: u16,
+     host_bpp: f64,
+     forced_bpp: Option<f64>,
++    saved_bpp: Option<f64>,
+     env_delivery: Option<Forced>,
+     on_cable: bool,
+ ) -> StreamChoice {
+     StreamChoice {
+-        bpp: pick_pyrowave_bpp(client_x100, host_bpp, forced_bpp, on_cable),
++        bpp: pick_pyrowave_bpp(client_x100, host_bpp, forced_bpp, saved_bpp, on_cable),
+         delivery: pick_delivery(env_delivery, on_cable),
+     }
+ }
+@@ -258,6 +278,7 @@ pub(super) fn session_stream(client_x100: u16, on_cable: bool, pyrowave: bool) -
+         client_x100,
+         c.pyrowave_bpp,
+         c.pyrowave_bpp_override,
++        c.pyrowave_bpp_setting,
+         crate::send_pacing::forced(),
+         on_cable,
+     );
+@@ -893,7 +914,7 @@ mod tests {
+     #[test]
+     fn the_cable_sets_quality_and_delivery_under_the_env() {
+         let pick = |client, env_bpp, env_delivery, on_cable| {
+-            let c = pick_stream(client, 1.6, env_bpp, env_delivery, on_cable);
++            let c = pick_stream(client, 1.6, env_bpp, None, env_delivery, on_cable);
+             (c.bpp, c.delivery)
+         };
+         let burst = Some(Forced::Shape(Shape::Burst));
+@@ -916,6 +937,16 @@ mod tests {
+             pick(0, None, Some(Forced::Capped), false).1,
+             (Some(Forced::Capped), Chosen::Env)
+         );
++
++        // The console's saved value: under the env, over the cable and the client, on any
++        // network, even at the row's default.
++        let saved =
++            |env_bpp, saved, on_cable| pick_stream(200, 1.6, env_bpp, saved, None, on_cable).bpp;
++        assert_eq!(saved(None, Some(3.0), true), (3.0, Chosen::Setting));
++        assert_eq!(saved(None, Some(1.6), true), (1.6, Chosen::Setting));
++        assert_eq!(saved(None, Some(0.5), false), (0.5, Chosen::Setting));
++        assert_eq!(saved(Some(2.5), Some(3.0), true), (2.5, Chosen::Env));
++        assert_eq!(saved(None, None, true), (4.0, Chosen::Cable));
+     }
+ 
+     /// `PUNKTFUNK_PYROWAVE_BPP` from the environment outranks the client's quality and may pass
+@@ -923,13 +954,13 @@ mod tests {
+     #[test]
+     fn the_env_pyrowave_bpp_outranks_the_client() {
+         use crate::encode::{ChromaFormat, Codec};
+-        assert_eq!(pick_pyrowave_bpp(200, 1.6, None, false).0, 2.0);
+-        assert_eq!(pick_pyrowave_bpp(900, 1.6, None, false).0, 2.0);
+-        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, false).0, 1.6);
+-        assert_eq!(pick_pyrowave_bpp(200, 3.0, Some(3.0), false).0, 3.0);
+-        assert_eq!(pick_pyrowave_bpp(0, 4.0, Some(4.0), false).0, 4.0);
++        assert_eq!(pick_pyrowave_bpp(200, 1.6, None, None, false).0, 2.0);
++        assert_eq!(pick_pyrowave_bpp(900, 1.6, None, None, false).0, 2.0);
++        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, None, false).0, 1.6);
++        assert_eq!(pick_pyrowave_bpp(200, 3.0, Some(3.0), None, false).0, 3.0);
++        assert_eq!(pick_pyrowave_bpp(0, 4.0, Some(4.0), None, false).0, 4.0);
+         assert_eq!(
+-            pick_pyrowave_bpp(200, 1.0, Some(1.0), false).0,
++            pick_pyrowave_bpp(200, 1.0, Some(1.0), None, false).0,
+             1.0,
+             "it may lower too"
+         );
+@@ -947,7 +978,7 @@ mod tests {
+                 &deck,
+                 ChromaFormat::Yuv420,
+                 8,
+-                pick_pyrowave_bpp(200, 1.6, forced, false).0,
++                pick_pyrowave_bpp(200, 1.6, forced, None, false).0,
+                 ceiling,
+             )
+         };
+@@ -986,7 +1017,7 @@ mod tests {
+                 &deck,
+                 ChromaFormat::Yuv420,
+                 depth,
+-                pick_pyrowave_bpp(200, 1.6, forced, false).0,
++                pick_pyrowave_bpp(200, 1.6, forced, None, false).0,
+                 None,
+             )
+         };
+@@ -1021,7 +1052,7 @@ mod tests {
+                 &deck,
+                 ChromaFormat::Yuv444,
+                 8,
+-                pick_pyrowave_bpp(200, 1.6, forced, false).0,
++                pick_pyrowave_bpp(200, 1.6, forced, None, false).0,
+                 None,
+             )
+         };
+diff --git a/l10n/messages/web/de.json b/l10n/messages/web/de.json
+index 3cf172f..52a7a0b 100644
+--- a/l10n/messages/web/de.json
++++ b/l10n/messages/web/de.json
+@@ -1402,8 +1402,11 @@
+ 	"setting_lazy_capture_hint": "Der Stream fordert jedes Bild einzeln an, sofern der Compositor das unterstützt.",
+ 	"setting_kwin_paced": "KWin-Taktung",
+ 	"setting_kwin_paced_hint": "Einschalten, wenn KWin bei Mausbewegung Bilder verliert.",
+-	"setting_pyrowave_bpp": "PyroWave-Qualität",
+-	"setting_pyrowave_bpp_hint": "1,6 sieht sauber aus. Niedrigere Werte sparen Bandbreite und machen das Bild weicher.",
++	"setting_pyrowave_bpp": "PyroWave-Qualität (Übersteuerung)",
++	"setting_pyrowave_bpp_hint": "Bits pro Pixel für jeden PyroWave-Stream. 4,0 sind etwa 600 Mbit/s bei 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automatisch: 4,0 am Deck-Kabel, sonst die Qualität des Clients.",
++	"setting_pyrowave_bpp_placeholder": "Automatisch",
++	"setting_pyrowave_bpp_saved": "Gespeichert: gilt ab der nächsten Sitzung für jede PyroWave-Sitzung. Zurücksetzen stellt wieder auf automatisch.",
+ 	"setting_pyrowave_max_mbps": "PyroWave-Bitratenlimit",
+ 	"setting_pyrowave_max_mbps_hint": "Begrenzt jeden PyroWave-Stream. 0 heißt kein Limit.",
+ 	"setting_instant_replay_pause": "Instant Replay pausieren",
+diff --git a/l10n/messages/web/en.json b/l10n/messages/web/en.json
+index dced5ae..18a3b1f 100644
+--- a/l10n/messages/web/en.json
++++ b/l10n/messages/web/en.json
+@@ -1587,8 +1587,11 @@
+ 	"setting_lazy_capture_hint": "Lets the stream ask for each frame on compositors that support it.",
+ 	"setting_kwin_paced": "KWin capture pacing",
+ 	"setting_kwin_paced_hint": "Turn it on if KWin drops frames while the pointer moves.",
+-	"setting_pyrowave_bpp": "PyroWave quality",
+-	"setting_pyrowave_bpp_hint": "1.6 looks clean. Lower saves bandwidth and softens the picture.",
++	"setting_pyrowave_bpp": "PyroWave quality override",
++	"setting_pyrowave_bpp_hint": "Bits per pixel for every PyroWave stream. 4.0 is about 600 Mbit/s at 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automatic: 4.0 on the Deck cable, the client's quality elsewhere.",
++	"setting_pyrowave_bpp_placeholder": "Automatic",
++	"setting_pyrowave_bpp_saved": "Saved: applies to every PyroWave session from the next one. Reset returns to automatic.",
+ 	"setting_pyrowave_max_mbps": "PyroWave bitrate cap",
+ 	"setting_pyrowave_max_mbps_hint": "Caps every PyroWave stream. 0 means no cap.",
+ 	"setting_instant_replay_pause": "Pause Instant Replay",
+diff --git a/l10n/messages/web/es.json b/l10n/messages/web/es.json
+index 13cec39..0130aab 100644
+--- a/l10n/messages/web/es.json
++++ b/l10n/messages/web/es.json
+@@ -1453,8 +1453,11 @@
+ 	"setting_lazy_capture_hint": "Permite que la transmisión solicite cada fotograma en compositores compatibles.",
+ 	"setting_kwin_paced": "Sincronización de captura KWin",
+ 	"setting_kwin_paced_hint": "Actívalo si KWin pierde fotogramas mientras el puntero se mueve.",
+-	"setting_pyrowave_bpp": "Calidad de PyroWave",
+-	"setting_pyrowave_bpp_hint": "1.6 se ve nítido. Valores más bajos ahorran ancho de banda y suavizan la imagen.",
++	"setting_pyrowave_bpp": "Calidad de PyroWave (forzada)",
++	"setting_pyrowave_bpp_hint": "Bits por píxel de cada transmisión PyroWave. 4.0 son unos 600 Mbit/s a 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automático: 4.0 con el cable del Deck; en otro caso, la calidad del cliente.",
++	"setting_pyrowave_bpp_placeholder": "Automático",
++	"setting_pyrowave_bpp_saved": "Guardado: se aplica a cada sesión PyroWave desde la próxima. Restablecer vuelve a automático.",
+ 	"setting_pyrowave_max_mbps": "Límite de tasa de bits de PyroWave",
+ 	"setting_pyrowave_max_mbps_hint": "Limita cada transmisión PyroWave. 0 significa sin límite.",
+ 	"setting_instant_replay_pause": "Pausar repetición instantánea",
+diff --git a/l10n/messages/web/fr.json b/l10n/messages/web/fr.json
+index 526baf4..9ea470d 100644
+--- a/l10n/messages/web/fr.json
++++ b/l10n/messages/web/fr.json
+@@ -1447,8 +1447,11 @@
+ 	"setting_lazy_capture_hint": "Le flux demande chaque image sur les compositeurs qui le permettent.",
+ 	"setting_kwin_paced": "Cadencement de la capture KWin",
+ 	"setting_kwin_paced_hint": "À activer si KWin perd des images quand le pointeur bouge.",
+-	"setting_pyrowave_bpp": "Qualité PyroWave",
+-	"setting_pyrowave_bpp_hint": "1,6 donne une image nette. Plus bas, la bande passante baisse et l’image s’adoucit.",
++	"setting_pyrowave_bpp": "Qualité PyroWave (forcée)",
++	"setting_pyrowave_bpp_hint": "Bits par pixel de chaque flux PyroWave. 4,0 représente environ 600 Mbit/s en 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automatique : 4,0 sur le câble du Deck, sinon la qualité du client.",
++	"setting_pyrowave_bpp_placeholder": "Automatique",
++	"setting_pyrowave_bpp_saved": "Enregistré : s’applique à chaque session PyroWave dès la prochaine. Réinitialiser revient à l’automatique.",
+ 	"setting_pyrowave_max_mbps": "Plafond de débit PyroWave",
+ 	"setting_pyrowave_max_mbps_hint": "Plafonne chaque flux PyroWave. 0 signifie aucun plafond.",
+ 	"setting_instant_replay_pause": "Mettre Instant Replay en pause",
+diff --git a/l10n/messages/web/it.json b/l10n/messages/web/it.json
+index a7edc24..891ed9a 100644
+--- a/l10n/messages/web/it.json
++++ b/l10n/messages/web/it.json
+@@ -1447,8 +1447,11 @@
+ 	"setting_lazy_capture_hint": "Lascia che lo streaming richieda ogni fotogramma sui compositor che lo supportano.",
+ 	"setting_kwin_paced": "Cadenza di cattura KWin",
+ 	"setting_kwin_paced_hint": "Attivalo se KWin perde fotogrammi mentre il puntatore si muove.",
+-	"setting_pyrowave_bpp": "Qualità PyroWave",
+-	"setting_pyrowave_bpp_hint": "1,6 ha un aspetto pulito. Valori più bassi risparmiano banda e ammorbidiscono l’immagine.",
++	"setting_pyrowave_bpp": "Qualità PyroWave (forzata)",
++	"setting_pyrowave_bpp_hint": "Bit per pixel di ogni flusso PyroWave. 4,0 sono circa 600 Mbit/s a 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automatico: 4,0 con il cavo del Deck, altrimenti la qualità del client.",
++	"setting_pyrowave_bpp_placeholder": "Automatico",
++	"setting_pyrowave_bpp_saved": "Salvato: vale per ogni sessione PyroWave dalla prossima. Ripristina torna ad automatico.",
+ 	"setting_pyrowave_max_mbps": "Limite di bitrate PyroWave",
+ 	"setting_pyrowave_max_mbps_hint": "Limita ogni streaming PyroWave. 0 significa nessun limite.",
+ 	"setting_instant_replay_pause": "Metti in pausa Instant Replay",
+diff --git a/l10n/messages/web/notes.json b/l10n/messages/web/notes.json
+index bad70bb..d953648 100644
+--- a/l10n/messages/web/notes.json
++++ b/l10n/messages/web/notes.json
+@@ -1260,8 +1260,11 @@
+ 	"setting_lazy_capture_hint": "Under 'On-demand capture'. A compositor is the Linux display server.",
+ 	"setting_kwin_paced": "Setting label, Video tab (Linux, advanced); Off/On buttons. KWin is KDE's window manager; keep the name.",
+ 	"setting_kwin_paced_hint": "Under 'KWin capture pacing'. 'It' is that setting; the pointer is the mouse pointer.",
+-	"setting_pyrowave_bpp": "Setting label, Video tab; number field followed by 'bits/pixel'. Picture quality of PyroWave streams.",
+-	"setting_pyrowave_bpp_hint": "Under 'PyroWave quality'. 1.6 is a value in bits per pixel; 'lower' is a smaller number.",
++	"setting_pyrowave_bpp": "Setting label, Video tab; number field followed by 'bits/pixel'. Picture quality of PyroWave streams; a saved value overrides the automatic choice.",
++	"setting_pyrowave_bpp_hint": "Under 'PyroWave quality override'. 4.0 is a value in bits per pixel; 1280×800, 90 Hz, 4:4:4 is one example stream.",
++	"setting_pyrowave_bpp_auto": "Status line under 'PyroWave quality override' while no value is saved. 'Deck' is the Steam Deck, 'the client' the device that receives the stream.",
++	"setting_pyrowave_bpp_placeholder": "Placeholder in the empty number field of 'PyroWave quality override' while no value is saved.",
++	"setting_pyrowave_bpp_saved": "Status line under 'PyroWave quality override' while a value is saved. 'Reset' is the button named by host_settings_reset.",
+ 	"setting_pyrowave_max_mbps": "Setting label, Video tab (advanced); number field followed by the unit 'Mbps'. Ceiling for PyroWave stream bitrate.",
+ 	"setting_pyrowave_max_mbps_hint": "Under 'PyroWave bitrate cap'. 0 is the value typed in the field.",
+ 	"setting_instant_replay_pause": "Setting label, Video tab (Windows hosts); buttons 'Auto', 'On', 'Off'. Instant Replay is NVIDIA's background recording feature.",
+diff --git a/l10n/messages/web/pt-BR.json b/l10n/messages/web/pt-BR.json
+index 7355e63..5673519 100644
+--- a/l10n/messages/web/pt-BR.json
++++ b/l10n/messages/web/pt-BR.json
+@@ -1447,8 +1447,11 @@
+ 	"setting_lazy_capture_hint": "Permite que a transmissão peça cada quadro em compositores compatíveis.",
+ 	"setting_kwin_paced": "Ritmo de captura do KWin",
+ 	"setting_kwin_paced_hint": "Ative se o KWin descartar quadros enquanto o ponteiro se move.",
+-	"setting_pyrowave_bpp": "Qualidade do PyroWave",
+-	"setting_pyrowave_bpp_hint": "1,6 fica nítido. Menos economiza banda e suaviza a imagem.",
++	"setting_pyrowave_bpp": "Qualidade do PyroWave (forçada)",
++	"setting_pyrowave_bpp_hint": "Bits por pixel de toda transmissão PyroWave. 4,0 são cerca de 600 Mbit/s em 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automático: 4,0 no cabo do Deck; fora dele, a qualidade do cliente.",
++	"setting_pyrowave_bpp_placeholder": "Automático",
++	"setting_pyrowave_bpp_saved": "Salvo: vale para toda sessão PyroWave a partir da próxima. Redefinir volta ao automático.",
+ 	"setting_pyrowave_max_mbps": "Limite de taxa de bits do PyroWave",
+ 	"setting_pyrowave_max_mbps_hint": "Limita toda transmissão PyroWave. 0 significa sem limite.",
+ 	"setting_instant_replay_pause": "Pausar o Instant Replay",
+diff --git a/web/src/sections/HostSettings/controls.tsx b/web/src/sections/HostSettings/controls.tsx
+index 15247b9..cae18c0 100644
+--- a/web/src/sections/HostSettings/controls.tsx
++++ b/web/src/sections/HostSettings/controls.tsx
+@@ -254,6 +254,82 @@ const ListControl: FC<ControlProps> = ({
+ 	);
+ };
+ 
++/** The override a `pyrowave_bpp` row holds: `null` while nothing is saved or pinned. */
++export const overrideOf = (row: SettingState): number | null =>
++	row.source === "default" ? null : Number(row.value);
++
++/** The number a typed override stands for: `null` while it is empty, partial or out of range. */
++export const parseOverride = (
++	raw: string,
++	min?: number | null,
++	max?: number | null,
++): number | null => {
++	const n = Number(raw);
++	return raw.trim() !== "" &&
++		Number.isFinite(n) &&
++		n >= (min ?? -Infinity) &&
++		n <= (max ?? Infinity)
++		? n
++		: null;
++};
++
++/** One edit of the override field: a valid number waits to be saved, anything else drops the wait. */
++export const editOverride = (
++	raw: string,
++	row: SettingState,
++	saver: ReturnType<typeof saveOnPause<number | null>>,
++	onSet: (value: unknown) => void,
++) =>
++	saver.change(parseOverride(raw, row.min, row.max) ?? overrideOf(row), onSet);
++
++// `pyrowave_bpp` unsaved is automatic, not its default: the field stays empty until a number is
++// typed. Reset empties it again.
++export const OverrideControl: FC<ControlProps> = ({ row, disabled, onSet }) => {
++	const committed = overrideOf(row);
++	const text = committed === null ? "" : String(committed);
++	const [draft, setDraft] = useState(text);
++	const [saver] = useState(() =>
++		saveOnPause<number | null>(SAVE_AFTER_MS, committed),
++	);
++	useEffect(() => {
++		if (saver.follow(committed)) setDraft(text);
++	}, [saver, committed, text]);
++	useEffect(() => {
++		if (!disabled && saver.follow(committed)) setDraft(text);
++	}, [saver, committed, text, disabled]);
++	useEffect(() => saver.flush, [saver]);
++	return (
++		<div className="flex items-center gap-2">
++			<Input
++				className="w-28"
++				type="number"
++				inputMode="decimal"
++				aria-label={labelOf(row)}
++				placeholder={m.setting_pyrowave_bpp_placeholder()}
++				value={draft}
++				min={row.min ?? undefined}
++				max={row.max ?? undefined}
++				step={0.1}
++				disabled={disabled}
++				onChange={(e) => {
++					setDraft(e.target.value);
++					editOverride(e.target.value, row, saver, onSet);
++				}}
++				onBlur={() => {
++					if (parseOverride(draft, row.min, row.max) === null) setDraft(text);
++					saver.flush();
++				}}
++				onKeyDown={(e) =>
++					e.key === "Enter" && !isImeEvent(e) && e.currentTarget.blur()
++				}
++			/>
++			{row.unit && (
++				<span className="text-sm text-muted-foreground">{row.unit}</span>
++			)}
++		</div>
++	);
++};
++
+ const BY_KIND: Record<SettingState["kind"], FC<ControlProps>> = {
+ 	bool: BoolControl,
+ 	int: NumberControl,
+@@ -264,6 +340,7 @@ const BY_KIND: Record<SettingState["kind"], FC<ControlProps>> = {
+ };
+ 
+ export const Control: FC<ControlProps> = (props) => {
+-	const C = BY_KIND[props.row.kind];
++	const C =
++		props.row.id === "pyrowave_bpp" ? OverrideControl : BY_KIND[props.row.kind];
+ 	return <C {...props} />;
+ };
+diff --git a/web/src/sections/HostSettings/override.test.tsx b/web/src/sections/HostSettings/override.test.tsx
+new file mode 100644
+index 0000000..8d1ae17
+--- /dev/null
++++ b/web/src/sections/HostSettings/override.test.tsx
+@@ -0,0 +1,94 @@
++// The PyroWave quality override is empty and says Automatic until a value is saved, shows a
++// saved value, and is empty again after a reset.
++import { expect, jest, test } from "bun:test";
++import { renderToStaticMarkup } from "react-dom/server";
++import type { SettingState } from "@/api/gen/model";
++import { baseLocale, overwriteGetLocale } from "@/paraglide/runtime";
++import { Control, editOverride, overrideOf, parseOverride } from "./controls";
++import { saveOnPause } from "./saveOnPause";
++
++overwriteGetLocale(() => baseLocale);
++
++const row = (over: Partial<SettingState> = {}): SettingState =>
++	({
++		id: "pyrowave_bpp",
++		kind: "decimal",
++		min: 0.25,
++		max: 4,
++		unit: "bits/pixel",
++		default: 1.6,
++		value: 1.6,
++		source: "default",
++		stored: null,
++		title: "PyroWave quality",
++		...over,
++	}) as SettingState;
++
++const html = (r: SettingState) =>
++	renderToStaticMarkup(<Control row={r} disabled={false} onSet={() => {}} />);
++
++test("nothing stored: the field is empty and says Automatic", () => {
++	const unset = row();
++	expect(overrideOf(unset)).toBeNull();
++	expect(html(unset)).toContain('placeholder="Automatic"');
++	expect(html(unset)).toContain('value=""');
++	expect(html(unset)).not.toContain('value="1.6"');
++});
++
++test("a stored value is shown, also at the default", () => {
++	const two = row({ value: 2, stored: 2, source: "store" });
++	expect(overrideOf(two)).toBe(2);
++	expect(html(two)).toContain('value="2"');
++	const atDefault = row({ value: 1.6, stored: 1.6, source: "store" });
++	expect(html(atDefault)).toContain('value="1.6"');
++});
++
++test("after a reset the field is empty again", () => {
++	const saved = row({ value: 2, stored: 2, source: "store" });
++	const reset = { ...saved, value: 1.6, stored: null, source: "default" };
++	expect(html(reset as SettingState)).toContain('value=""');
++});
++
++test("a value pinned in host.env is shown", () => {
++	const env = row({
++		value: 4,
++		source: "env",
++		origin: "PUNKTFUNK_PYROWAVE_BPP",
++	});
++	expect(overrideOf(env)).toBe(4);
++	expect(html(env)).toContain('value="4"');
++});
++
++test("typed text is a number only when whole and in range", () => {
++	expect(parseOverride("1.6", 0.25, 4)).toBe(1.6);
++	expect(parseOverride("4", 0.25, 4)).toBe(4);
++	for (const raw of ["", " ", "-", "abc", "9", "0.1"])
++		expect(parseOverride(raw, 0.25, 4)).toBeNull();
++});
++
++test("a valid edit is saved after the pause, the shown default too", () => {
++	jest.useFakeTimers();
++	const sent: unknown[] = [];
++	const unset = row();
++	const saver = saveOnPause<number | null>(600, overrideOf(unset));
++	editOverride("1.6", unset, saver, (v) => sent.push(v));
++	jest.advanceTimersByTime(600);
++	expect(sent).toEqual([1.6]);
++	jest.useRealTimers();
++});
++
++test("an invalid edit drops the save that waited", () => {
++	jest.useFakeTimers();
++	const sent: unknown[] = [];
++	const two = row({ value: 2, stored: 2, source: "store" });
++	const saver = saveOnPause<number | null>(600, overrideOf(two));
++	editOverride("3", two, saver, (v) => sent.push(v));
++	editOverride("", two, saver, (v) => sent.push(v));
++	saver.flush();
++	jest.advanceTimersByTime(6000);
++	expect(sent).toEqual([]);
++	editOverride("9", two, saver, (v) => sent.push(v));
++	saver.flush();
++	expect(sent).toEqual([]);
++	jest.useRealTimers();
++});
+diff --git a/web/src/sections/HostSettings/view.tsx b/web/src/sections/HostSettings/view.tsx
+index efdbb9e..ad5b34d 100644
+--- a/web/src/sections/HostSettings/view.tsx
++++ b/web/src/sections/HostSettings/view.tsx
+@@ -81,6 +81,15 @@ const Status: FC<{ row: SettingState }> = ({ row }) => {
+ 			</p>
+ 		);
+ 	}
++	if (row.id === "pyrowave_bpp") {
++		return (
++			<p className="text-xs text-muted-foreground">
++				{row.source === "default"
++					? m.setting_pyrowave_bpp_auto()
++					: m.setting_pyrowave_bpp_saved()}
++			</p>
++		);
++	}
+ 	if (row.restart_pending) {
+ 		return (
+ 			<p className="text-xs text-amber-600 dark:text-amber-500">
+@@ -106,8 +115,11 @@ const SettingRow: FC<{
+ }> = ({ row, busy, onSet, playingApps }) => {
+ 	const locked = row.source === "env" || row.source === "flag";
+ 	const hint = SETTING_COPY[row.id]?.hint?.();
++	// A saved `pyrowave_bpp` is an override even at the default, so it can always be reset.
+ 	const resettable =
+-		!locked && row.stored != null && !same(row.stored, row.default);
++		!locked &&
++		row.stored != null &&
++		(row.id === "pyrowave_bpp" || !same(row.stored, row.default));
+ 	return (
+ 		<li className="flex flex-col gap-3 py-4 first:pt-1 last:pb-1 md:flex-row md:items-start md:justify-between md:gap-8">
+ 			<div className="min-w-0 space-y-1 md:max-w-md">
