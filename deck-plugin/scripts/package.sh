@@ -1,8 +1,10 @@
 #!/bin/bash
-# Build an installable Decky plugin zip: out/deckwire.zip
+# Build an installable Decky plugin zip: out/Deckwire.zip (folder inside: deckwire)
 set -euo pipefail
 
 NAME="deckwire"
+# Decky updates cleanly only when the file name is plugin.json's name.
+ZIP="Deckwire.zip"
 cd "$(dirname "$0")/.."
 pnpm build >/dev/null
 
@@ -13,7 +15,7 @@ cp main.py plugin.json package.json README.md LICENSE "$STAGE/$NAME/"
 rsync -a --exclude __pycache__ py_modules bin "$STAGE/$NAME/"
 
 mkdir -p out
-rm -f "out/$NAME.zip"
-(cd "$STAGE" && zip -qr - "$NAME") > "out/$NAME.zip"
+rm -f "out/$ZIP"
+(cd "$STAGE" && zip -qr - "$NAME") > "out/$ZIP"
 rm -rf "$STAGE"
-echo "out/$NAME.zip"
+echo "out/$ZIP"

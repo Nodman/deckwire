@@ -1,5 +1,5 @@
 {
-  "name": "deckwire",
+  "name": "Deckwire",
   "author": "deckwire contributors; based on Deck as Controller by jmedina21",
   "flags": [
     "root"
@@ -11,7 +11,7 @@
       "usb",
       "root"
     ],
-    "description": "Control panel for the deckwire cable: a USB-C network link between the Steam Deck and a Mac.",
+    "description": "Control panel for the Deckwire cable: a USB-C network link between the Steam Deck and a Mac.",
     "image": ""
   }
 }

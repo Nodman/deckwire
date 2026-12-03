@@ -1,6 +1,6 @@
 {
     "name": "deckwire",
-    "version": "0.6.0",
+    "version": "0.6.1",
     "description": "Steam Deck to Mac over one USB-C cable: the network link and its panel. Based on Deck as Controller 0.6.8.",
     "type": "module",
     "scripts": {

@@ -19,6 +19,7 @@ real state. Nothing runs while the cable is off. See [The panel and the cable se
 Levels: the unit and the gadget are device-verified (run by hand, `scripts/deckwire-service.py`);
 the plugin is unit-tested and type-checked; its real-kernel tests run in CI. 0.5.0 runs on the
 owner's Deck. 0.6.0 (controller code removed) has not run on a Deck yet: panel tests 32 to 38.
+0.6.1 (shown name "Deckwire", USB-C icon, zip file `Deckwire.zip`) has not run on a Deck yet.
 Test list: [Panel test list](#panel-test-list).
 
 Quick links: [Panel](#the-panel-and-the-cable-service) · [Install](#installing-on-a-deck) · [Which mode for which step](#which-mode-for-which-step)
@@ -114,7 +115,7 @@ until a click; the first start or restart from the panel writes the plugin's uni
 |---|---|---|
 | Load, Decky start | `_main` | Restores the cable after an update (below); updates the files of a unit that is stopped **and** not enabled (at boot Decky can load before systemd starts an enabled unit); starts nothing else. |
 | Decky reload or restart, plugin disabled | `_unload` | Leaves the cable alone. |
-| Update (store, or a zip named `deckwire.zip`) | `_unload`, `_uninstall`, deletes the folder, installs, `_main` | `_uninstall` stops and disables the cable, notes its state in `/run/deckwire/handover.json` and removes the unit, the copy and `/etc/deckwire`. The new version's `_main` reads the note (if under 2 minutes old) and starts the cable again with the same mode and boot setting. **The link drops once per update.** |
+| Update (store, or a zip named `Deckwire.zip`) | `_unload`, `_uninstall`, deletes the folder, installs, `_main` | `_uninstall` stops and disables the cable, notes its state in `/run/deckwire/handover.json` and removes the unit, the copy and `/etc/deckwire`. The new version's `_main` reads the note (if under 2 minutes old) and starts the cable again with the same mode and boot setting. **The link drops once per update.** |
 | Uninstall | `_unload`, `_uninstall`, deletes the folder | As above; nothing is started again. Only the note in `/run` stays, gone at the next boot. |
 
 Limits Decky sets:
@@ -129,8 +130,8 @@ Limits Decky sets:
   is skipped. Guard: the unit has `ConditionPathExists=<plugin folder>/plugin.json`, so after an
   uninstall it never starts again, even if it is still enabled. A cable running at that moment
   runs until it is turned off or the Deck restarts.
-- A zip with another file name is unpacked over the old folder with `_unload` only. The plugin
-  then shows **Update waiting** while the cable runs.
+- A zip whose file name is not the `name` in the installed `plugin.json` is unpacked over the old
+  folder with `_unload` only. The plugin then shows **Update waiting** while the cable runs.
 
 **Removed from the panel** (the code stays where the CLI, the service or the hardware test kit
 use it):
@@ -156,7 +157,7 @@ stay.
 | Area | Upstream 0.6.8 | deckwire 0.6.0 |
 |---|---|---|
 | What the port is | A DualSense (one HID function) | A network link (one CDC-NCM function), same identity |
-| Plugin and gadget names | "Deck as Controller", gadget `deck_as_controller`, `/run/sd-controller*` | "deckwire", gadget `deckwire`, `/run/deckwire*`. Both plugins can be installed; see [Beside Deck as Controller](#beside-deck-as-controller) |
+| Plugin and gadget names | "Deck as Controller", gadget `deck_as_controller`, `/run/sd-controller*` | "Deckwire" (since 0.6.1; folder `deckwire`), gadget `deckwire`, `/run/deckwire*`. Both plugins can be installed; see [Beside Deck as Controller](#beside-deck-as-controller) |
 | Network | none | NCM interface kept away from NetworkManager, fixed address, single-lease DHCP server in pure Python, firewall opened for the cable (`net.py`, `dhcp.py`, `firewall.py`, `wired.py`) |
 | Running | A daemon inside the plugin | A system unit (`deckwire-cable.service`) the panel drives |
 | CLI | none | `bin/deckwire-gadget up/down/status/usb-mode` |
@@ -378,7 +379,7 @@ same lock, so it never removes a new owner's files.
 |---|---|
 | Phase 0 test 3, the CLI (`deckwire-gadget up/status/down`), `deck_snapshot.sh`, `nettest.py` | **Desktop Mode**, Konsole, with sudo |
 | Simplest first stream over the cable | **Desktop Mode**: `sudo bin/deckwire-gadget up`, then the desktop Punktfunk app on the Deck, connecting to the Mac at its cable address (`status` shows it once leased: 10.77.90.2) |
-| Installing and using the plugin | **Gaming Mode**, from the Quick Access Menu (⋯ → Decky → deckwire). The cable keeps running in Desktop Mode. |
+| Installing and using the plugin | **Gaming Mode**, from the Quick Access Menu (⋯ → Decky → Deckwire). The cable keeps running in Desktop Mode. |
 
 ## Starting and leaving a stream
 
@@ -407,7 +408,7 @@ Shared names, checked:
 
 | Thing | Deck as Controller | deckwire | Clash? |
 |---|---|---|---|
-| Decky plugin name / folder / settings | "Deck as Controller" / `deck-as-controller` | "deckwire" / `deckwire` | no |
+| Decky plugin name / folder / settings | "Deck as Controller" / `deck-as-controller` | "Deckwire" / `deckwire` | no |
 | configfs gadget | `deck_as_controller` | `deckwire` | no |
 | Run files | `/run/sd-controller*`, `/run/sdcd-debug` | `/run/deckwire*` | no |
 | Python package in `py_modules` | `sdcd` | `sdcd` | **yes, by name.** Each Decky plugin runs in its own process with its own path, so imports don't mix. Where it mattered: a process scan for `python3 -m sdcd` finds its daemon. deckwire counts only `deckwire-gadget` processes as its own and recognises the other by its folder. |
@@ -421,33 +422,44 @@ Prerequisites: [Decky Loader](https://decky.xyz) installed. Deck as Controller c
 **Download (no build needed):** every push to `main` that touches the plugin runs the `deckwire
 gadget` workflow (`.github/workflows/deckwire-gadget.yml`). **Actions** → **deckwire gadget** → the
 latest successful run → **Artifacts** → **deckwire-plugin** (kept 90 days; needs a GitHub login).
-The download is a zip that contains `deckwire.zip`: unzip it once and copy `deckwire.zip` to the
-Deck, e.g. to `~/Downloads`. **Keep the file name `deckwire.zip`** (see below).
+The download is a zip that contains `Deckwire.zip`: unzip it once and copy `Deckwire.zip` to the
+Deck, e.g. to `~/Downloads`. **Keep the file name `Deckwire.zip`** (see below).
 
 On the Deck, Gaming Mode. Menu names from the decky-loader source (`main`, a1bb3f7), not yet
 followed on this Deck:
 
 1. **⋯ → Decky (plug icon) → ⚙ → General → Other → Developer mode**: on.
 2. **⚙ → Developer → Third-Party Plugins → Install Plugin from ZIP File → Browse**, pick
-   `deckwire.zip`, confirm the install prompt.
-3. Open **⋯ → deckwire**. The switch is off after a fresh install, and nothing runs. If the boot
+   `Deckwire.zip`, confirm the install prompt.
+3. Open **⋯ → Deckwire** (USB-C icon). The switch is off after a fresh install, and nothing runs. If the boot
    service from `scripts/deckwire-service.py` is installed, the panel shows it running: that is
    the take-over, nothing to do.
 4. If the panel says USB mode is off, turn it on there (Deck OLED BIOS F7G0114; the Deck restarts).
 5. Turn on **Cable to the Mac** and plug in the Mac.
 
-Updating: install the new `deckwire.zip` the same way. Decky then removes the old version first
-(`_uninstall`); the cable drops once and comes back as it was. A zip with any other name is
-unpacked over the old folder instead (Decky checks the file name, not `plugin.json`): stale files
-can stay, and a running cable keeps its old code until **Restart the cable**.
+Updating: install the new `Deckwire.zip` the same way. Decky then removes the old version first
+(`_uninstall`); the cable drops once and comes back as it was. A zip with any other file name is
+unpacked over the old folder instead (Decky looks for an installed plugin whose `plugin.json`
+`name` is the file name): stale files can stay, and a running cable keeps its old code until
+**Restart the cable**.
 
-Uninstalling: Decky → ⚙ → Plugins → deckwire → Uninstall. The cable stops, is disabled, and the
+**From 0.6.0 or older to 0.6.1 (once):** the plugin's name changed from "deckwire" to "Deckwire",
+so Decky does not see the old one as the same plugin. Read from Decky's source, not yet run on a
+Deck:
+
+1. Decky → ⚙ → Plugins → deckwire → Uninstall.
+2. Within 2 minutes install `Deckwire.zip`. The cable comes back as it was.
+
+Installing over the old one instead leaves two entries ("deckwire" and "Deckwire") until Decky
+restarts. The folder (`~/homebrew/plugins/deckwire`), settings and logs keep their names.
+
+Uninstalling: Decky → ⚙ → Plugins → Deckwire → Uninstall. The cable stops, is disabled, and the
 unit, `/var/lib/deckwire` and `/etc/deckwire` are removed. Decky keeps
 `~/homebrew/settings/deckwire` (the USB mode backup is there).
 
 **Build it yourself instead:** on any machine with Node 22 and pnpm 11.0.8 (`package.json`'s
 `packageManager`; `corepack enable` provides it), plus `rsync` and `zip`:
-`pnpm install --frozen-lockfile && scripts/package.sh` → `out/deckwire.zip`. Or, for testing in
+`pnpm install --frozen-lockfile && scripts/package.sh` → `out/Deckwire.zip`. Or, for testing in
 Desktop Mode only, copy this folder to the Deck and run `sudo python3 bin/deckwire-gadget …`.
 
 Logs: the panel's actions in Decky's plugin log (`~/homebrew/logs/deckwire/`); the cable in
@@ -540,7 +552,7 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
 **Take-over and install**
 
 1. Before installing: `S` shows active, enabled (the script's install). ___
-2. Install `deckwire.zip`. The panel opens. Switch **on**, "Start with the Deck" **on**, mode
+2. Install `Deckwire.zip`. The panel opens. Switch **on**, "Start with the Deck" **on**, mode
    "Network only", "Update waiting" shown. `S` unchanged (same MainPID). ___
 3. **Restart the cable** → confirm. Link back within about 10 s; "Update waiting" gone;
    `grep Condition /etc/systemd/system/deckwire-cable.service` names the plugin's plugin.json. ___
@@ -576,7 +588,7 @@ read-only and run as `deck` (in Desktop Mode or over ssh). `S` is
 14. Desktop Mode and back to Game Mode during a stream: the link stays (MainPID unchanged). ___
 15. Sleep and wake with the cable on: note what the Mac and the panel show after wake. ___
 16. Restart Decky (`sudo systemctl restart plugin_loader`): MainPID unchanged. ___
-17. Install the same `deckwire.zip` again (an update): link drops once and comes back; mode and
+17. Install the same `Deckwire.zip` again (an update): link drops once and comes back; mode and
     "Start with the Deck" kept. ___
 18. Start `sudo python3 bin/deckwire-gadget up --functions ncm` in Konsole with the switch off:
     the panel shows "Started outside the plugin"; the switch refuses with a message; **Stop it** ends it. ___
