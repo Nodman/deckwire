@@ -55,7 +55,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 | 22 | `feat(host/macos): lid-closed switch in the menu bar panel` | macOS only. The menu bar panel gets the lid-closed switch beside Start at Login. It reads and patches `lid_awake` through `/api/v1/host/settings`, the web console's own path. Turning it on shows the safety warning first (Cancel, Turn On); off asks nothing. Without the helper's socket the switch cannot turn on and says the helper is missing. A line shows the live state from `/api/v1/status`, which now carries `lid_awake` (setting, state, reason) for the operator only, not for paired devices. A failed settings read keeps the switch; closing the panel drops a pending turn-on question |
 | 23 | `feat(capture/macos): count what ScreenCaptureKit delivers per window` | *Diagnosis only.* Every 2 s under `PUNKTFUNK_PERF`, a `capture source` line: the window's ScreenCaptureKit frames by status (`complete`, `idle`, `blank`, `suspended`, `other`), display-time gaps over 1.5 periods (`gaps`) and the refreshes in them (`missed`), and complete frames replaced in the one-deep mailbox before the loop took them (`replaced`). `missed` ≈ `idle`: the screen had nothing new; `missed` ≫ `idle`: frames were skipped before delivery. No behaviour change. Also raises the status page's `patches` to 23 (patch 22 left it at 21) |
 | 24 | `feat(host/macos): install the lid-awake helper from the menu bar` | macOS only. The menu bar panel installs, updates and removes the lid-awake helper. Root runs one fixed script: copy the bundled `Contents/Helpers/deckwire-lidawake` into a root-owned folder, check the copy with `codesign --verify --strict -R` (the running host's team and identifier `io.github.deckwire.lidawake`; an ad hoc host pins the helper's cdhash), then run the copy's `--install --uid` or `--uninstall`. Password dialog through `NSAppleScript` `do shell script … with administrator privileges`. Update offered, never forced; Update and Remove only while no stream holds the Mac awake. `bundle.sh -k <helper>` bundles and signs it. The host reports a helper that does not answer 5 s after `hold` as `no-helper` / `helper not answering`. Installs helper version 2 (`mac-host/lidawake/`, `--install --uid <uid> --bundle-id <host's id>`); a bundled helper below version 2 keeps the patch 22 behaviour. Exit codes 64–77 are the helper's, 90–93 the root script's (stage folder, copy, signature, action); each has a short panel text |
-| 25 | `feat(host/macos): give a client's Xbox choice the Xbox Elite` | macOS only. The client's picker offers Xbox 360 and Xbox One, not the Elite; those pads have no paddle slot, so a Deck's back buttons were lost with an Xbox choice. An explicit `xbox360` or `xboxone` now gets the Xbox Elite (patch 17: R4/R5/L4/L5 → GameController `paddleButton1…4`). `PUNKTFUNK_GAMEPAD=xbox360` or `xboxone` in `host.env` keeps the plain pad. Auto (Xbox Wireless), `xboxelite`, every other choice and other OSes unchanged; a Deck on Automatic still sends `steamdeck` and gets the Edge. The Elite has no Share button: the Deck's `…` has no slot on it. Status `patches` 25 |
+| 25 | `feat(host/macos): give a Steam Deck the Xbox Elite` | macOS only. A Steam Deck (Automatic or the Steam Deck choice; the client sends `steamdeck`) gets the Xbox Elite instead of the DualSense Edge: GameController reads its four paddles (patch 17: R4/R5/L4/L5 → `paddleButton1…4`), the Edge's it does not. Loses gyro, trackpads, lights and the `…` button. `PUNKTFUNK_GAMEPAD=dualsenseedge` in `host.env` keeps the Edge, `dualsense` a plain DualSense; the client's DualSense choice still gets the Edge. Xbox and Elite choices and other OSes unchanged. Status `patches` 25 |
 
 ## On the Mac: get the app, run it, stream
 
@@ -225,19 +225,24 @@ Gamepad (patches 15 to 17, 25): the client's **Controller type** picks the pad. 
 
 | Client choice | Pad on the Mac | Deck back buttons L4/R4/L5/R5 |
 |---|---|---|
-| Automatic (a Deck sends `steamdeck`), DualSense, DualSense Edge, and every type macOS cannot build | DualSense Edge | Kept, as raw HID: L4/R4 → Edge back left/right, L5/R5 → Edge Fn left/right. Games that read the pad themselves (SDL, WoW) see them; Apple's GameController lists no paddles for the Edge |
-| Xbox 360, Xbox One, Xbox Elite (patch 25) | Xbox Elite Series 2 (`0B05`) | Kept, in GameController too: `paddleButton1…4` = R4, R5, L4, L5. SDL reads the same |
-| Xbox 360 or Xbox One with `PUNKTFUNK_GAMEPAD=xbox360` or `xboxone` in `host.env` | Xbox Wireless / Xbox One S | Dropped |
+| Automatic or Steam Deck on a Deck (the client sends `steamdeck`), patch 25 | Xbox Elite Series 2 (`0B05`) | Kept, in GameController too: `paddleButton1…4` = R4, R5, L4, L5. SDL reads the same |
+| DualSense, DualSense Edge, and every other type macOS cannot build | DualSense Edge | Kept, as raw HID: L4/R4 → Edge back left/right, L5/R5 → Edge Fn left/right. Games that read the pad themselves (SDL, WoW) see them; Apple's GameController lists no paddles for the Edge |
+| Xbox Elite | Xbox Elite Series 2 (`0B05`) | Kept, in GameController too: `paddleButton1…4` = R4, R5, L4, L5. SDL reads the same |
+| Xbox One, Xbox 360 | Xbox One S / Xbox Wireless | Dropped |
 | DualShock 4 | DualShock 4 | Dropped |
 | Switch Pro, Joy-Con pair, Switch 2 pads | Switch Pro | Dropped |
 
-- Xbox Elite against the Edge: A/B/X/Y glyphs and GameController paddles. It loses touchpad,
-  touchpad click, motion, lights, adaptive triggers, speaker and microphone. Rumble works,
-  trigger motors included. The Deck's `…` button has no slot on it.
-- `PUNKTFUNK_GAMEPAD=dualsense` in `host.env`: a plain DualSense instead of the host's Edge. A
-  client that chooses DualSense Edge still gets it. The web console does not show this row on
-  macOS; `host.env` sets it.
-- Log: `client gamepad served as a DualSense Edge`, or `honoring client gamepad request`.
+- Xbox Elite against the Edge: A/B/X/Y glyphs and GameController paddles. It loses the Deck's
+  gyro, both trackpads and their clicks, lights, adaptive triggers, speaker and microphone.
+  Rumble works, trigger motors included. The Deck's `…` button has no slot on it (the Edge
+  makes it Mute).
+- Gyro and touchpad on a Deck: choose DualSense in the client, or set
+  `PUNKTFUNK_GAMEPAD=dualsenseedge` in `host.env` to make the Deck default the Edge again.
+- `PUNKTFUNK_GAMEPAD=dualsense` in `host.env`: a plain DualSense instead of the host's Edge,
+  and for a Deck. A client that chooses DualSense Edge still gets it. The web console does not
+  show this row on macOS; `host.env` sets it.
+- Log: `client gamepad served as an Xbox Elite`, `client gamepad served as a DualSense Edge`,
+  or `honoring client gamepad request`.
 
 `PYROWAVE_PRECISION` (upstream's shader precision switch) is not a `PUNKTFUNK_` variable, so
 `host.env` cannot set it; run the binary from a terminal for that:
