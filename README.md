@@ -1,131 +1,143 @@
-# deckwire (working name)
+# deckwire
 
-A Steam Deck as a plug-and-play wired display and controller for an Apple Silicon Mac, over one USB-C cable.
-The Mac renders; the Deck shows the picture (PyroWave codec) and sends its controls back as real USB devices.
+Plug a Steam Deck into a Mac with one USB-C cable and play the Mac's games on it.
 
-`STATUS.md` records what has been verified and how. `docs/plan.md` has the phases and the ranked risks.
-`HANDOFF.md` is the summary for picking the work up in a new session.
+The Mac renders the game. The Deck is the screen and the controller. Nothing goes over Wi-Fi, so the
+picture can use a bitrate no wireless link would carry: about 600 Mbit/s at the Deck's native
+1280×800 and 90 Hz, with full colour resolution (4:4:4).
 
-## Where it stands
+It was built to play World of Warcraft from a MacBook on the couch. It works for anything that runs
+on the Mac.
 
-Everything was written without the Mac or the Deck at hand, then built and run on hosted machines:
-a GitHub macOS 26 runner and a Linux virtual machine with a simulated USB controller.
+> **State of things.** This runs daily on one MacBook Pro (M4 Pro) and one Steam Deck OLED. It is not
+> packaged: you build the Mac side yourself. Expect rough edges and read
+> [What does not work yet](#what-does-not-work-yet).
 
-- **Checked there:** the patched Mac host builds and streams PyroWave to a reference client on the same
-  machine; streams from the Mac encoder decode with the Deck-side decoder on a software GPU; the Deck's
-  USB gadget (network, DualSense, mouse and keyboard) enumerates, gets an address and passes input on a
-  real Linux kernel.
-- **Not checked anywhere:** the Mac host itself on the real Mac (only the encoder has run there), the Deck's USB controller or its GPU driver, macOS
-  meeting the gadget, 90 Hz, the lid, and how any of it feels.
+## How it works
 
-Both downloads below are built by CI, so nothing has to be compiled on the Mac except the small test tools.
+```
+ Mac                                  USB-C cable                       Steam Deck
+┌────────────────────────────┐  (a private two-address network)  ┌─────────────────────────┐
+│ game → virtual 1280×800    │                                   │ Punktfunk client        │
+│ display → PyroWave encoder │ ──── video + sound, ~600 Mbit/s ─▶│ decodes, shows 90 Hz    │
+│ (Metal)                    │                                   │                         │
+│ virtual Xbox Elite pad     │ ◀─── sticks, buttons, paddles ────│ the Deck's own controls │
+└────────────────────────────┘                                   └─────────────────────────┘
+```
 
-## When you are back at the hardware
+Three existing projects do the heavy lifting. deckwire is the glue and the missing pieces:
 
-Work through the steps in order. Each one names the document section that has the commands.
-Expect first-run fixes: write down what fails and where.
+- **[Punktfunk](https://git.unom.io/unom/punktfunk)** is the streaming software, host and client.
+  The Deck runs its stock Flatpak client, untouched. The Mac runs its host plus the patches in
+  [`mac-host/`](mac-host/).
+- **[PyroWave](https://github.com/Themaister/pyrowave)** is the video codec. It compresses every
+  frame on its own, very fast and very lightly, and pays for that with bitrate. That trade only
+  makes sense on a wire. Punktfunk had no PyroWave encoder for the Mac; the patches add one in Metal.
+- **[Deck as Controller](https://github.com/jmedina21/deck-as-controller)** is where the Deck plugin
+  started. It turns the Deck's USB-C port into a USB device. Our fork in [`deck-plugin/`](deck-plugin/)
+  keeps that idea and changes the device: instead of a gamepad, the Deck becomes a network adapter,
+  and the Mac sees an Ethernet cable.
 
-### A. Prepare both machines
+## What you get
 
-1. **Mac.** Install the Command Line Tools (`xcode-select --install`), clone this repository, fetch the
-   pinned upstreams and build the test tools: `phase0/README.md`, "Before you start".
-   ```sh
-   git clone https://github.com/Nodman/deckwire
-   cd deckwire && scripts/fetch-upstream.sh
-   ```
-2. **Deck, Desktop Mode.** Set a sudo password (`passwd`) if there is none and clone the repository to
-   `~/deckwire` (`git clone https://github.com/Nodman/deckwire ~/deckwire`).
-   Check that Decky Loader is installed and the USB-C port is in device mode, as set up for Deck as
-   Controller. Turn Deck as Controller's own **Use as controller** off so it does not hold the port.
-3. **Record and hold the versions.** Note the stock Punktfunk host's version on the Mac. On the Deck,
-   note the client's version and stop it updating (`flatpak mask`): `mac-host/README.md`, step 6.
-   The patched host is pinned at 0.48.0 and the client must keep speaking the same protocol.
-4. **Use a real USB 3 data cable**, marked 5 Gbps or faster. A charging cable limits the link to USB 2.0
-   and would fake a failure in test 3.
+**On the Deck**
 
-### B. The four hardware tests, with the stock Punktfunk host
+- A Decky plugin, "Deckwire", with one switch: *Cable to the Mac*. Turn it on once; after that,
+  plugging in is enough.
+- A status card for the Mac, one button press away while you play: battery and time left, CPU, GPU,
+  temperature, and what the cable is carrying.
+- Warnings as toasts: Mac battery at 30% and 10%, Mac running hot.
 
-These decide whether the plan holds and which fallbacks apply. All commands are in `phase0/README.md`.
+**On the Mac**
 
-5. **Test 1, virtual display at 90 Hz**, then **test 2, lid closed**. Both stream over Wi-Fi with the
-   host you already use. About an hour together.
-6. **Test 3, one gadget with network and controller, and the link speed.** Deck in Desktop Mode, using
-   `deck-plugin/bin/deckwire-gadget` from the clone. While here, check the open risk: with the default
-   (Sony) identity, does the Mac see the mouse and keyboard as well as the DualSense? If not, repeat
-   with `--identity neutral` and note which devices work.
-7. **Test 4, PyroWave on the Mac and the round trip to the Deck.** Mac half first; the Deck half builds
-   the decoder in a distrobox (15 to 30 minutes).
-8. **Write the results into `STATUS.md`** and read the decision table at the end of `phase0/README.md`.
-   If test 1 or test 3 fails outright, stop there and report; the later steps assume they passed or
-   that a fallback was chosen.
+- The Deck's screen as a real 1280×800 90 Hz display, created when the stream starts and removed
+  when it ends.
+- The Deck's controls as an Xbox Elite controller: sticks, triggers, rumble, and the four back
+  buttons as paddles. Games see an ordinary pad.
+- *Stay awake with the lid closed while streaming*, a switch in the menu bar. Close the MacBook and
+  keep playing. When the stream ends the Mac goes to sleep within about 10 seconds. A small helper
+  does this; the host installs it itself and asks for your password once.
+- The right stream settings on the cable without a config file. On Wi-Fi the host behaves like
+  stock Punktfunk.
 
-### C. The patched host, over Wi-Fi first
+## Numbers
 
-All in `mac-host/README.md`, "On the Mac: get the app, run it, stream".
+All measured on the two machines above. One setup, so read them as "what happened here".
 
-9. **Download the app** from the newest green **deckwire mac-host** run (Actions tab, artifact
-   `punktfunk-host-deckwire-<commit>`), unzip it into `~/Applications/deckwire` and remove the
-   quarantine flag (step 1).
-10. **Quit the stock host and turn its Start at Login off**, then open the patched app (step 2). If the
-    stock host is still running, opening the patched app silently brings up the stock one.
-11. **Grant Screen Recording, System Audio, Local Network and Accessibility** to the patched app
-    (step 3). Accessibility lets the Deck's trackpad and keyboard reach the Mac through the Punktfunk
-    client. Every new build needs the grants again. After "Quit & Reopen", check the right copy runs:
-    `pgrep -lf punktfunk-host` must show `~/Applications/deckwire`.
-12. **Add the settings to `~/.config/punktfunk/host.env`** and restart the host (step 4).
-13. **Check the Deck is still paired**; pair by PIN if not (step 5).
-14. **Stream over Wi-Fi with PyroWave.** On the Deck: Settings → Video codec → "PyroWave (wired LAN)".
-    The client will warn that PyroWave wants a wired link; this run only checks that a picture arrives
-    with correct colours. Read the host log for the lines listed in step 8 and note the encoder's GPU
-    timings.
+| | |
+|---|---|
+| Picture | 1280×800, 90 Hz, 8-bit, 4:4:4, PyroWave |
+| Bitrate | 599 Mbit/s at 90 Hz, 399 Mbit/s at 60 Hz |
+| Stream start | first frame on the wire about 0.4 s after connecting |
+| Encoder cost on the Mac | about 1 ms of GPU time per frame |
+| What the cable can carry | 3 Gbit/s of UDP with no loss; 5.6 Gbit/s TCP (USB 3 cable, 10 Gbit/s link) |
+| On a USB 2 cable | works; the bitrate moves between 280 and 400 Mbit/s by itself |
 
-### D. The same stream over the cable
+The stream uses about an eighth of what the cable can carry. The cable is not the limit.
 
-15. **Deck, Desktop Mode:** `sudo deck-plugin/bin/deckwire-gadget up --functions ncm`, leave it running,
-    plug in the Mac.
-16. **Turn the Deck's Wi-Fi off**, add the host by its cable address `10.77.90.2` and pair by PIN
-    (`mac-host/README.md`, step 7). Start the stream.
-17. **Confirm the path and the rate:** the host log's `client connected` line must show
-    `peer=10.77.90.1`, and the client's Detailed overlay should hold 90 fps with PyroWave. This is the
-    first moment the whole idea is proven.
+## What you need
 
-### E. The plugin: controls and one-plug use
+- An Apple Silicon Mac. Built and tested on macOS 27; the encoder needs Metal.
+- A Steam Deck with [Decky Loader](https://decky.xyz). Tested on the OLED model. The LCD model is
+  untested.
+- The Punktfunk client on the Deck (Flatpak), version 0.48.0. The patches are made for that version.
+- A USB-C cable that carries data at 5 Gbit/s or more. Many charging cables are USB 2 inside. Those
+  still work, at about half the bitrate.
+- For the Mac build: Xcode's command line tools and Rust.
 
-All in `deck-plugin/README.md`.
+## Setting it up
 
-18. **Download `Deckwire.zip`** from the newest green **deckwire gadget** run (artifact
-    `deckwire-plugin`) and install it through Decky's "Install Plugin from ZIP File"
-    ("Installing on a Deck").
-19. **Set the Deck to view-only on the Mac host** so touches on the Deck's screen are not sent twice
-    ("Starting and leaving a stream").
-20. **Gaming Mode stream:** turn on **Cable to the computer**, plug in, start Punktfunk. The Deck's
-    controls go to the Mac as a DualSense; ⋯ + R1 switches the trackpads between touchpad and mouse.
-    To leave, hold ⋯ for 2 seconds, then use the client's Stop. While the plugin holds the controls,
-    only the touchscreen reaches SteamOS.
-21. **Work through the device test checklist** at the end of `deck-plugin/README.md` and record what
-    fails.
+The short version. Each step links to the full instructions.
 
-Not built yet: starting the stream automatically on plug-in, and lid-closed handling. Both wait for the
-results of tests 1 to 3.
+1. **Deck: install the plugin.** Take `Deckwire.zip` from the newest green *deckwire gadget* run
+   under Actions and install it in Decky ("Install plugin from ZIP").
+   → [`deck-plugin/README.md`](deck-plugin/README.md#installing-on-a-deck)
+2. **Deck: allow USB device mode.** One firmware setting, changed once with the plugin's command
+   line tool. It keeps a backup of the original.
+   → [`deck-plugin/README.md`](deck-plugin/README.md#cli-bindeckwire-gadget)
+3. **Mac: build the host.** `mac-host/apply.sh` puts the patches on the pinned Punktfunk source.
+   Build, sign and permissions are described there.
+   → [`mac-host/README.md`](mac-host/README.md)
+4. **Plug in, pair, play.** Turn on *Cable to the Mac*, plug in the cable, add the Mac in the
+   Punktfunk client at `10.77.90.2`, pair with the PIN, pick the PyroWave codec, start.
 
-## Layout
+To change the picture quality, open the host's web console → Host settings → Video → *PyroWave
+quality*. Empty means automatic. `2` halves the bitrate, which is the setting to try on a weak cable.
+
+## What does not work yet
+
+- **Frame dips in heavy scenes.** With the Mac's GPU above about 90%, the stream drops from 90 to
+  70–85 frames per second. The frames are lost before they reach the encoder. The workaround is
+  GPU headroom: a frame limit in the game, or a lower render scale. Do not use the game's VSync;
+  on the virtual display it halved the frame rate.
+- **No gyro and no trackpads through the pad.** The Xbox Elite identity keeps the back buttons but
+  has no place for those. A DualSense Edge identity with gyro and touchpad can be chosen with an
+  environment variable (`PUNKTFUNK_GAMEPAD=dualsenseedge`).
+- **No installer for the Mac.** You build and sign the host yourself.
+- **The client's bitrate caption is wrong.** The Deck's Punktfunk client says "about 300 Mbit/s"
+  next to PyroWave quality. The host sends what the table above says.
+- **One Mac, one Deck.** Other Macs, the LCD Deck and other macOS versions are untested.
+
+## In this repository
 
 | Path | What |
 |---|---|
-| `docs/` | Plan, research report, raw research notes |
-| `upstream.lock` | Pinned upstream repositories and commits |
-| `scripts/fetch-upstream.sh` | Clones the pins into `.upstream/` (not committed) |
-| `deck-plugin/` | Decky plugin for the Deck: the USB network cable (a system unit), its panel with the Mac card, and the `deckwire-gadget` command. Based on Deck as Controller (since 0.6.0 network only; the controller code is removed). |
-| `mac-host/` | Patch series against the pinned Punktfunk: a Metal PyroWave encoder for the Mac host |
-| `phase0/` | The four hardware truth tests: scripts and harnesses to run on the real Mac and Deck |
-| `STATUS.md` | Verification ledger |
-| `NOTICE.md` | Credits and licences of the projects this builds on |
-| `../.github/workflows/deckwire-*.yml` | CI: builds the app and the plugin, runs everything a hosted machine can |
+| [`deck-plugin/`](deck-plugin/) | The Decky plugin and the cable service behind it |
+| [`mac-host/`](mac-host/) | The patch series for the Punktfunk host, and how to build it |
+| [`phase0/`](phase0/) | The first hardware tests that decided whether the idea would hold |
+| [`docs/`](docs/) | The original plan and the research behind it |
+| [`STATUS.md`](STATUS.md) | What was verified, and how: on the devices, in CI, or only in unit tests |
+| [`upstream.lock`](upstream.lock) | The exact upstream commits everything is built against |
 
-## Rules
+`STATUS.md` is the honest ledger. Nothing in it counts as working until it ran on the real devices.
 
-- Nothing counts as working until it is verified on the real devices. `STATUS.md` records the level reached:
-  written, unit-tested, type-checked, CI-run, device-verified.
-- Upstream code is pinned in `upstream.lock`; large upstreams are carried as patches, not copied in.
-- Keep every upstream copyright notice. No code from projects without a licence (deckjoy has none).
-- All input from the Deck goes over the USB gadget, not the network. See `docs/plan.md` for why.
+## Credits
+
+deckwire stands on other people's work, and none of them are involved in it:
+
+- [Punktfunk](https://git.unom.io/unom/punktfunk) by unom and contributors, MIT or Apache-2.0
+- [PyroWave](https://github.com/Themaister/pyrowave) by Hans-Kristian Arntzen, MIT
+- [Deck as Controller](https://github.com/jmedina21/deck-as-controller) by jmedina21, MIT
+
+Their licences and copyright notices stay with their code. Details are in [`NOTICE.md`](NOTICE.md).
+If something here is broken, it is ours to fix, not theirs.
