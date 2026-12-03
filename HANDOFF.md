@@ -134,20 +134,21 @@ owner asked that every console workaround found in testing is added there at onc
   - Later host patch: built-in bpp 4 and burst (item 21), web console hint for `no-helper`,
     Mac cable MTU (item 17).
 - **Built after 22:00:** host patches 26 and 27 (branch `patch-26`). Device, one run on an
-  earlier build: cable default and a saved 2.0 applied. The final build (review fixes, /30
-  rule, empty Automatic field, USB 2 cap) is not run on the device.
-  - 26: bpp 4 and burst are the default on a cable session; a USB 2 cable (label `100baseTX`)
-    caps that default at 300 Mbit/s; `host.env` still wins.
+  earlier build: cable default and a saved 2.0 applied. The final build (/30 rule, empty
+  Automatic field, no USB 2 cap) is not run on the device. CI: pending.
+  - 26: bpp 4 and burst are the default on a cable session (both cable addresses and a /30 on
+    the Mac's interface); `host.env` still wins. Burst applies to H.265 and AV1 too.
   - 27: the web console's "PyroWave quality override" (Host settings → Video) outranks the
-    cable default and the client; Reset = automatic. Needs the new web payload.
+    cable default and the client, on Wi-Fi too; empty = Automatic; Reset empties it. The host
+    warns at start when a value is saved. Needs the new web payload.
+  - USB 2 cable: no cap in the host (built, then dropped; `STATUS.md` item 22). Save 2.0 in
+    the console for a calm stream.
   - Unsigned outputs in `~/deckwire-phase0/host-builds/`: `punktfunk-host-26`,
     `punktfunk-host-27`, `web-27/.output` (goes to `Contents/Resources/web/.output`). HostUI
     dylib and its bundle are unchanged from 25.
-  - Device test: remove the bpp and delivery lines from `host.env`, stream on each cable type,
-    read the log line `session quality and delivery chosen` (`cable_class`,
-    `pyrowave_cap_kbps`, `bpp_from`); then save a value in the console and start a new session.
-  - Burst on the cable applies to H.265 and AV1 too. A value saved in the console applies on
-    Wi-Fi too; the host warns at start when one is saved. CI: pending.
+  - Device test: remove the bpp and delivery lines from `host.env`, stream, read the log line
+    `session quality and delivery chosen`; then save a value in the console, start a new
+    session, press Reset, start another.
 - **Still open on the device:** Cancel and wrong password in the helper dialog, battery floor,
   desk check, "Sleep host" really sleeps, toasts over a stream.
 

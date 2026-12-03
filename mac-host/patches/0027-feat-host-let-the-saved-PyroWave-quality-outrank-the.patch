@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: deckwire <deckwire@localhost>
 Date: Thu, 3 Dec 2026 21:00:00 +0000
-Subject: [PATCH 27/27] feat(host): let the saved PyroWave quality outrank the cable
- default
+Subject: [PATCH 27/27] feat(host): let the saved PyroWave quality outrank the
+ cable default
 
 The console's "PyroWave quality" field only reached a client that sent
 no quality. The stock client always sends one. The field is now an
@@ -13,7 +13,6 @@ override.
   quality, else the row.
 - A saved value counts even at the row's 1.6. Only a reset row is
   automatic, so the console shows Reset for every saved value.
-- A saved value is a choice by hand: the USB 2 cable cap does not bind.
 - A value saved before this build did nothing for a client that sends
   a quality. It now applies on every network, so the host says so in
   one warning at start.
@@ -26,11 +25,11 @@ override.
 
 The deckwire status's patch count is 27.
 ---
- crates/host/pf-host-config/src/lib.rs         |  8 ++
- crates/host/pf-host-config/src/store.rs       | 42 ++++++++--
+ crates/host/pf-host-config/src/lib.rs         |  8 +++
+ crates/host/pf-host-config/src/store.rs       | 42 +++++++++---
  .../src/hostsys/deckwire_status.rs            |  2 +-
  crates/host/punktfunk-host/src/native.rs      |  1 +
- .../host/punktfunk-host/src/native/bitrate.rs | 81 +++++++++++++++----
+ .../host/punktfunk-host/src/native/bitrate.rs | 61 ++++++++++++-----
  l10n/messages/web/de.json                     |  7 +-
  l10n/messages/web/en.json                     |  7 +-
  l10n/messages/web/es.json                     |  7 +-
@@ -38,10 +37,10 @@ The deckwire status's patch count is 27.
  l10n/messages/web/it.json                     |  7 +-
  l10n/messages/web/notes.json                  |  7 +-
  l10n/messages/web/pt-BR.json                  |  7 +-
- web/src/sections/HostSettings/controls.tsx    | 65 ++++++++++++++-
- .../sections/HostSettings/override.test.tsx   | 59 ++++++++++++++
+ web/src/sections/HostSettings/controls.tsx    | 65 ++++++++++++++++++-
+ .../sections/HostSettings/override.test.tsx   | 59 +++++++++++++++++
  web/src/sections/HostSettings/view.tsx        | 14 +++-
- 15 files changed, 280 insertions(+), 41 deletions(-)
+ 15 files changed, 261 insertions(+), 40 deletions(-)
  create mode 100644 web/src/sections/HostSettings/override.test.tsx
 
 diff --git a/crates/host/pf-host-config/src/lib.rs b/crates/host/pf-host-config/src/lib.rs
@@ -146,7 +145,7 @@ index 7f07574..32ffcda 100644
  #[derive(Serialize, Default, Debug, Clone, PartialEq)]
  struct Battery {
 diff --git a/crates/host/punktfunk-host/src/native.rs b/crates/host/punktfunk-host/src/native.rs
-index 708bd32..3bd14f5 100644
+index e52fdc1..3d69cce 100644
 --- a/crates/host/punktfunk-host/src/native.rs
 +++ b/crates/host/punktfunk-host/src/native.rs
 @@ -252,6 +252,7 @@ pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
@@ -158,10 +157,10 @@ index 708bd32..3bd14f5 100644
          port: cfg.port,
          source: knobs.source,
 diff --git a/crates/host/punktfunk-host/src/native/bitrate.rs b/crates/host/punktfunk-host/src/native/bitrate.rs
-index be37a15..ddf6e23 100644
+index e3b4951..58e9e7e 100644
 --- a/crates/host/punktfunk-host/src/native/bitrate.rs
 +++ b/crates/host/punktfunk-host/src/native/bitrate.rs
-@@ -155,6 +155,8 @@ const CABLE_PREFIX: u8 = 30;
+@@ -151,6 +151,8 @@ const CABLE_PREFIX: u8 = 30;
  pub(super) enum Chosen {
      /// `PUNKTFUNK_PYROWAVE_BPP` or `PUNKTFUNK_DELIVERY`.
      Env,
@@ -170,7 +169,7 @@ index be37a15..ddf6e23 100644
      /// The deckwire cable's default.
      Cable,
      Client,
-@@ -166,6 +168,7 @@ impl Chosen {
+@@ -162,6 +164,7 @@ impl Chosen {
      fn name(self) -> &'static str {
          match self {
              Chosen::Env => "env",
@@ -178,8 +177,8 @@ index be37a15..ddf6e23 100644
              Chosen::Cable => "cable default",
              Chosen::Client => "client",
              Chosen::Stock => "stock",
-@@ -223,6 +226,18 @@ pub(super) fn session_cable(
-     Some((link_mbps, cable_class(link_mbps)))
+@@ -194,6 +197,18 @@ pub(super) fn session_on_cable(local: Option<std::net::IpAddr>, peer: std::net::
+     on_cable(Some(ip), peer, prefix)
  }
  
 +/// Says at host start that a saved row `pyrowave_bpp` is an override: before this build it
@@ -197,8 +196,8 @@ index be37a15..ddf6e23 100644
  /// What a session streams at, and where each value came from.
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub(super) struct StreamChoice {
-@@ -234,19 +249,23 @@ pub(super) struct StreamChoice {
-     pub(super) ceiling: Option<u32>,
+@@ -203,19 +218,23 @@ pub(super) struct StreamChoice {
+     pub(super) delivery: (Option<Forced>, Chosen),
  }
  
 -/// The session's PyroWave bits per pixel: `forced` (`PUNKTFUNK_PYROWAVE_BPP`), else
@@ -225,82 +224,55 @@ index be37a15..ddf6e23 100644
      } else if on_cable {
          (CABLE_PYROWAVE_BPP, Chosen::Cable)
      } else if let Some(bpp) = punktfunk_core::pyrowave::bpp_of_x100(client_x100) {
-@@ -273,11 +292,18 @@ fn pick_stream(
+@@ -240,11 +259,12 @@ fn pick_stream(
      client_x100: u16,
      host_bpp: f64,
      forced_bpp: Option<f64>,
 +    saved_bpp: Option<f64>,
      env_delivery: Option<Forced>,
-     operator: Option<u32>,
-     cable: Option<CableClass>,
+     on_cable: bool,
  ) -> StreamChoice {
--    let bpp = pick_pyrowave_bpp(client_x100, host_bpp, forced_bpp, cable.is_some());
-+    let bpp = pick_pyrowave_bpp(
-+        client_x100,
-+        host_bpp,
-+        forced_bpp,
-+        saved_bpp,
-+        cable.is_some(),
-+    );
-     let usb2 = cable == Some(CableClass::Usb2) && bpp.1 == Chosen::Cable;
      StreamChoice {
-         bpp,
-@@ -298,6 +324,7 @@ pub(super) fn session_stream(
+-        bpp: pick_pyrowave_bpp(client_x100, host_bpp, forced_bpp, on_cable),
++        bpp: pick_pyrowave_bpp(client_x100, host_bpp, forced_bpp, saved_bpp, on_cable),
+         delivery: pick_delivery(env_delivery, on_cable),
+     }
+ }
+@@ -257,6 +277,7 @@ pub(super) fn session_stream(client_x100: u16, on_cable: bool) -> StreamChoice {
          client_x100,
          c.pyrowave_bpp,
          c.pyrowave_bpp_override,
 +        c.pyrowave_bpp_setting,
          crate::send_pacing::forced(),
-         operator,
-         cable.map(|(_, class)| class),
-@@ -938,7 +965,7 @@ mod tests {
+         on_cable,
+     );
+@@ -892,7 +913,7 @@ mod tests {
+     #[test]
      fn the_cable_sets_quality_and_delivery_under_the_env() {
-         use CableClass::{Unknown, Usb2, Usb3};
-         let pick = |client, env_bpp, env_delivery, cable| {
--            let c = pick_stream(client, 1.6, env_bpp, env_delivery, None, cable);
-+            let c = pick_stream(client, 1.6, env_bpp, None, env_delivery, None, cable);
+         let pick = |client, env_bpp, env_delivery, on_cable| {
+-            let c = pick_stream(client, 1.6, env_bpp, env_delivery, on_cable);
++            let c = pick_stream(client, 1.6, env_bpp, None, env_delivery, on_cable);
              (c.bpp, c.delivery)
          };
          let burst = Some(Forced::Shape(Shape::Burst));
-@@ -963,6 +990,28 @@ mod tests {
-             pick(0, None, Some(Forced::Capped), None).1,
+@@ -915,6 +936,16 @@ mod tests {
+             pick(0, None, Some(Forced::Capped), false).1,
              (Some(Forced::Capped), Chosen::Env)
          );
 +
 +        // The console's saved value: under the env, over the cable and the client, on any
-+        // network, even at the row's default. A choice by hand, so USB 2 does not cap it.
-+        let saved = |env_bpp, saved, cable| {
-+            let c = pick_stream(200, 1.6, env_bpp, saved, None, None, cable);
-+            (c.bpp, c.ceiling)
-+        };
-+        assert_eq!(saved(None, Some(3.0), Some(Usb3)).0, (3.0, Chosen::Setting));
-+        assert_eq!(saved(None, Some(1.6), Some(Usb3)).0, (1.6, Chosen::Setting));
-+        assert_eq!(saved(None, Some(0.5), None).0, (0.5, Chosen::Setting));
-+        assert_eq!(
-+            saved(Some(2.5), Some(3.0), Some(Usb3)).0,
-+            (2.5, Chosen::Env)
-+        );
-+        assert_eq!(
-+            saved(None, Some(4.0), Some(Usb2)),
-+            ((4.0, Chosen::Setting), None)
-+        );
-+        assert_eq!(
-+            saved(None, None, Some(Usb2)),
-+            ((4.0, Chosen::Cable), Some(300_000))
-+        );
++        // network, even at the row's default.
++        let saved =
++            |env_bpp, saved, on_cable| pick_stream(200, 1.6, env_bpp, saved, None, on_cable).bpp;
++        assert_eq!(saved(None, Some(3.0), true), (3.0, Chosen::Setting));
++        assert_eq!(saved(None, Some(1.6), true), (1.6, Chosen::Setting));
++        assert_eq!(saved(None, Some(0.5), false), (0.5, Chosen::Setting));
++        assert_eq!(saved(Some(2.5), Some(3.0), true), (2.5, Chosen::Env));
++        assert_eq!(saved(None, None, true), (4.0, Chosen::Cable));
      }
  
-     /// A USB 2 cable caps the cable's default at 300 Mbit/s, at the start and under the
-@@ -979,7 +1028,7 @@ mod tests {
-         assert_eq!(cable_class(2_500), Usb3);
- 
-         let ceiling = |env_bpp, operator, cable| {
--            pick_stream(200, 1.6, env_bpp, None, operator, cable).ceiling
-+            pick_stream(200, 1.6, env_bpp, None, None, operator, cable).ceiling
-         };
-         assert_eq!(ceiling(None, None, Some(Usb2)), Some(300_000));
-         assert_eq!(ceiling(Some(4.0), None, Some(Usb2)), None);
-@@ -1040,13 +1089,13 @@ mod tests {
+     /// `PUNKTFUNK_PYROWAVE_BPP` from the environment outranks the client's quality and may pass
+@@ -922,13 +953,13 @@ mod tests {
      #[test]
      fn the_env_pyrowave_bpp_outranks_the_client() {
          use crate::encode::{ChromaFormat, Codec};
@@ -320,7 +292,7 @@ index be37a15..ddf6e23 100644
              1.0,
              "it may lower too"
          );
-@@ -1064,7 +1113,7 @@ mod tests {
+@@ -946,7 +977,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv420,
                  8,
@@ -329,7 +301,7 @@ index be37a15..ddf6e23 100644
                  ceiling,
              )
          };
-@@ -1103,7 +1152,7 @@ mod tests {
+@@ -985,7 +1016,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv420,
                  depth,
@@ -338,7 +310,7 @@ index be37a15..ddf6e23 100644
                  None,
              )
          };
-@@ -1138,7 +1187,7 @@ mod tests {
+@@ -1020,7 +1051,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv444,
                  8,
@@ -348,7 +320,7 @@ index be37a15..ddf6e23 100644
              )
          };
 diff --git a/l10n/messages/web/de.json b/l10n/messages/web/de.json
-index 3cf172f..9049e28 100644
+index 3cf172f..52a7a0b 100644
 --- a/l10n/messages/web/de.json
 +++ b/l10n/messages/web/de.json
 @@ -1402,8 +1402,11 @@
@@ -359,14 +331,14 @@ index 3cf172f..9049e28 100644
 -	"setting_pyrowave_bpp_hint": "1,6 sieht sauber aus. Niedrigere Werte sparen Bandbreite und machen das Bild weicher.",
 +	"setting_pyrowave_bpp": "PyroWave-Qualität (Übersteuerung)",
 +	"setting_pyrowave_bpp_hint": "Bits pro Pixel für jeden PyroWave-Stream. 4,0 sind etwa 600 Mbit/s bei 1280×800, 90 Hz, 4:4:4.",
-+	"setting_pyrowave_bpp_auto": "Automatisch: 4,0 am Deck-Kabel (ein USB-2-Kabel ist auf etwa 300 Mbit/s begrenzt), sonst die Qualität des Clients.",
++	"setting_pyrowave_bpp_auto": "Automatisch: 4,0 am Deck-Kabel, sonst die Qualität des Clients.",
 +	"setting_pyrowave_bpp_placeholder": "Automatisch",
-+	"setting_pyrowave_bpp_saved": "Gespeichert: gilt ab der nächsten Sitzung für jede PyroWave-Sitzung, auch am USB-2-Kabel. Zurücksetzen stellt wieder auf automatisch.",
++	"setting_pyrowave_bpp_saved": "Gespeichert: gilt ab der nächsten Sitzung für jede PyroWave-Sitzung. Zurücksetzen stellt wieder auf automatisch.",
  	"setting_pyrowave_max_mbps": "PyroWave-Bitratenlimit",
  	"setting_pyrowave_max_mbps_hint": "Begrenzt jeden PyroWave-Stream. 0 heißt kein Limit.",
  	"setting_instant_replay_pause": "Instant Replay pausieren",
 diff --git a/l10n/messages/web/en.json b/l10n/messages/web/en.json
-index dced5ae..0e8b23c 100644
+index dced5ae..18a3b1f 100644
 --- a/l10n/messages/web/en.json
 +++ b/l10n/messages/web/en.json
 @@ -1587,8 +1587,11 @@
@@ -377,14 +349,14 @@ index dced5ae..0e8b23c 100644
 -	"setting_pyrowave_bpp_hint": "1.6 looks clean. Lower saves bandwidth and softens the picture.",
 +	"setting_pyrowave_bpp": "PyroWave quality override",
 +	"setting_pyrowave_bpp_hint": "Bits per pixel for every PyroWave stream. 4.0 is about 600 Mbit/s at 1280×800, 90 Hz, 4:4:4.",
-+	"setting_pyrowave_bpp_auto": "Automatic: 4.0 on the Deck cable (a USB 2 cable is limited to about 300 Mbit/s), the client's quality elsewhere.",
++	"setting_pyrowave_bpp_auto": "Automatic: 4.0 on the Deck cable, the client's quality elsewhere.",
 +	"setting_pyrowave_bpp_placeholder": "Automatic",
-+	"setting_pyrowave_bpp_saved": "Saved: applies to every PyroWave session from the next one, also on a USB 2 cable. Reset returns to automatic.",
++	"setting_pyrowave_bpp_saved": "Saved: applies to every PyroWave session from the next one. Reset returns to automatic.",
  	"setting_pyrowave_max_mbps": "PyroWave bitrate cap",
  	"setting_pyrowave_max_mbps_hint": "Caps every PyroWave stream. 0 means no cap.",
  	"setting_instant_replay_pause": "Pause Instant Replay",
 diff --git a/l10n/messages/web/es.json b/l10n/messages/web/es.json
-index 13cec39..a5b5dcd 100644
+index 13cec39..0130aab 100644
 --- a/l10n/messages/web/es.json
 +++ b/l10n/messages/web/es.json
 @@ -1453,8 +1453,11 @@
@@ -395,14 +367,14 @@ index 13cec39..a5b5dcd 100644
 -	"setting_pyrowave_bpp_hint": "1.6 se ve nítido. Valores más bajos ahorran ancho de banda y suavizan la imagen.",
 +	"setting_pyrowave_bpp": "Calidad de PyroWave (forzada)",
 +	"setting_pyrowave_bpp_hint": "Bits por píxel de cada transmisión PyroWave. 4.0 son unos 600 Mbit/s a 1280×800, 90 Hz, 4:4:4.",
-+	"setting_pyrowave_bpp_auto": "Automático: 4.0 con el cable del Deck (un cable USB 2 se limita a unos 300 Mbit/s); en otro caso, la calidad del cliente.",
++	"setting_pyrowave_bpp_auto": "Automático: 4.0 con el cable del Deck; en otro caso, la calidad del cliente.",
 +	"setting_pyrowave_bpp_placeholder": "Automático",
-+	"setting_pyrowave_bpp_saved": "Guardado: se aplica a cada sesión PyroWave desde la próxima, también con un cable USB 2. Restablecer vuelve a automático.",
++	"setting_pyrowave_bpp_saved": "Guardado: se aplica a cada sesión PyroWave desde la próxima. Restablecer vuelve a automático.",
  	"setting_pyrowave_max_mbps": "Límite de tasa de bits de PyroWave",
  	"setting_pyrowave_max_mbps_hint": "Limita cada transmisión PyroWave. 0 significa sin límite.",
  	"setting_instant_replay_pause": "Pausar repetición instantánea",
 diff --git a/l10n/messages/web/fr.json b/l10n/messages/web/fr.json
-index 526baf4..969de11 100644
+index 526baf4..9ea470d 100644
 --- a/l10n/messages/web/fr.json
 +++ b/l10n/messages/web/fr.json
 @@ -1447,8 +1447,11 @@
@@ -413,14 +385,14 @@ index 526baf4..969de11 100644
 -	"setting_pyrowave_bpp_hint": "1,6 donne une image nette. Plus bas, la bande passante baisse et l’image s’adoucit.",
 +	"setting_pyrowave_bpp": "Qualité PyroWave (forcée)",
 +	"setting_pyrowave_bpp_hint": "Bits par pixel de chaque flux PyroWave. 4,0 représente environ 600 Mbit/s en 1280×800, 90 Hz, 4:4:4.",
-+	"setting_pyrowave_bpp_auto": "Automatique : 4,0 sur le câble du Deck (un câble USB 2 est limité à environ 300 Mbit/s), sinon la qualité du client.",
++	"setting_pyrowave_bpp_auto": "Automatique : 4,0 sur le câble du Deck, sinon la qualité du client.",
 +	"setting_pyrowave_bpp_placeholder": "Automatique",
-+	"setting_pyrowave_bpp_saved": "Enregistré : s’applique à chaque session PyroWave dès la prochaine, aussi avec un câble USB 2. Réinitialiser revient à l’automatique.",
++	"setting_pyrowave_bpp_saved": "Enregistré : s’applique à chaque session PyroWave dès la prochaine. Réinitialiser revient à l’automatique.",
  	"setting_pyrowave_max_mbps": "Plafond de débit PyroWave",
  	"setting_pyrowave_max_mbps_hint": "Plafonne chaque flux PyroWave. 0 signifie aucun plafond.",
  	"setting_instant_replay_pause": "Mettre Instant Replay en pause",
 diff --git a/l10n/messages/web/it.json b/l10n/messages/web/it.json
-index a7edc24..720f415 100644
+index a7edc24..891ed9a 100644
 --- a/l10n/messages/web/it.json
 +++ b/l10n/messages/web/it.json
 @@ -1447,8 +1447,11 @@
@@ -431,14 +403,14 @@ index a7edc24..720f415 100644
 -	"setting_pyrowave_bpp_hint": "1,6 ha un aspetto pulito. Valori più bassi risparmiano banda e ammorbidiscono l’immagine.",
 +	"setting_pyrowave_bpp": "Qualità PyroWave (forzata)",
 +	"setting_pyrowave_bpp_hint": "Bit per pixel di ogni flusso PyroWave. 4,0 sono circa 600 Mbit/s a 1280×800, 90 Hz, 4:4:4.",
-+	"setting_pyrowave_bpp_auto": "Automatico: 4,0 con il cavo del Deck (un cavo USB 2 è limitato a circa 300 Mbit/s), altrimenti la qualità del client.",
++	"setting_pyrowave_bpp_auto": "Automatico: 4,0 con il cavo del Deck, altrimenti la qualità del client.",
 +	"setting_pyrowave_bpp_placeholder": "Automatico",
-+	"setting_pyrowave_bpp_saved": "Salvato: vale per ogni sessione PyroWave dalla prossima, anche con un cavo USB 2. Ripristina torna ad automatico.",
++	"setting_pyrowave_bpp_saved": "Salvato: vale per ogni sessione PyroWave dalla prossima. Ripristina torna ad automatico.",
  	"setting_pyrowave_max_mbps": "Limite di bitrate PyroWave",
  	"setting_pyrowave_max_mbps_hint": "Limita ogni streaming PyroWave. 0 significa nessun limite.",
  	"setting_instant_replay_pause": "Metti in pausa Instant Replay",
 diff --git a/l10n/messages/web/notes.json b/l10n/messages/web/notes.json
-index bad70bb..96457a3 100644
+index bad70bb..d953648 100644
 --- a/l10n/messages/web/notes.json
 +++ b/l10n/messages/web/notes.json
 @@ -1260,8 +1260,11 @@
@@ -449,14 +421,14 @@ index bad70bb..96457a3 100644
 -	"setting_pyrowave_bpp_hint": "Under 'PyroWave quality'. 1.6 is a value in bits per pixel; 'lower' is a smaller number.",
 +	"setting_pyrowave_bpp": "Setting label, Video tab; number field followed by 'bits/pixel'. Picture quality of PyroWave streams; a saved value overrides the automatic choice.",
 +	"setting_pyrowave_bpp_hint": "Under 'PyroWave quality override'. 4.0 is a value in bits per pixel; 1280×800, 90 Hz, 4:4:4 is one example stream.",
-+	"setting_pyrowave_bpp_auto": "Status line under 'PyroWave quality override' while no value is saved. 'Deck' is the Steam Deck, 'USB 2' a cable type, 'the client' the device that receives the stream.",
++	"setting_pyrowave_bpp_auto": "Status line under 'PyroWave quality override' while no value is saved. 'Deck' is the Steam Deck, 'the client' the device that receives the stream.",
 +	"setting_pyrowave_bpp_placeholder": "Placeholder in the empty number field of 'PyroWave quality override' while no value is saved.",
-+	"setting_pyrowave_bpp_saved": "Status line under 'PyroWave quality override' while a value is saved. 'USB 2' is a cable type; 'Reset' is the button named by host_settings_reset.",
++	"setting_pyrowave_bpp_saved": "Status line under 'PyroWave quality override' while a value is saved. 'Reset' is the button named by host_settings_reset.",
  	"setting_pyrowave_max_mbps": "Setting label, Video tab (advanced); number field followed by the unit 'Mbps'. Ceiling for PyroWave stream bitrate.",
  	"setting_pyrowave_max_mbps_hint": "Under 'PyroWave bitrate cap'. 0 is the value typed in the field.",
  	"setting_instant_replay_pause": "Setting label, Video tab (Windows hosts); buttons 'Auto', 'On', 'Off'. Instant Replay is NVIDIA's background recording feature.",
 diff --git a/l10n/messages/web/pt-BR.json b/l10n/messages/web/pt-BR.json
-index 7355e63..d050ecc 100644
+index 7355e63..5673519 100644
 --- a/l10n/messages/web/pt-BR.json
 +++ b/l10n/messages/web/pt-BR.json
 @@ -1447,8 +1447,11 @@
@@ -467,9 +439,9 @@ index 7355e63..d050ecc 100644
 -	"setting_pyrowave_bpp_hint": "1,6 fica nítido. Menos economiza banda e suaviza a imagem.",
 +	"setting_pyrowave_bpp": "Qualidade do PyroWave (forçada)",
 +	"setting_pyrowave_bpp_hint": "Bits por pixel de toda transmissão PyroWave. 4,0 são cerca de 600 Mbit/s em 1280×800, 90 Hz, 4:4:4.",
-+	"setting_pyrowave_bpp_auto": "Automático: 4,0 no cabo do Deck (um cabo USB 2 fica limitado a cerca de 300 Mbit/s); fora dele, a qualidade do cliente.",
++	"setting_pyrowave_bpp_auto": "Automático: 4,0 no cabo do Deck; fora dele, a qualidade do cliente.",
 +	"setting_pyrowave_bpp_placeholder": "Automático",
-+	"setting_pyrowave_bpp_saved": "Salvo: vale para toda sessão PyroWave a partir da próxima, também com um cabo USB 2. Redefinir volta ao automático.",
++	"setting_pyrowave_bpp_saved": "Salvo: vale para toda sessão PyroWave a partir da próxima. Redefinir volta ao automático.",
  	"setting_pyrowave_max_mbps": "Limite de taxa de bits do PyroWave",
  	"setting_pyrowave_max_mbps_hint": "Limita toda transmissão PyroWave. 0 significa sem limite.",
  	"setting_instant_replay_pause": "Pausar o Instant Replay",
