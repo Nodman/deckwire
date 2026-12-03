@@ -16,20 +16,25 @@ default for a session whose two ends are on a deckwire cable network.
   (env, cable default, client, stock). It replaces the line that spoke
   only when PUNKTFUNK_PYROWAVE_BPP was set.
 - StreamConfig's forced-shape byte carries the session's delivery.
+- A USB 2 cable caps the cable default at 300 Mbit/s. macOS labels its
+  interface 100baseTX and a USB 3 one 2500Base-T, which the host reads
+  as 100 and 0. Under 1000 is USB 2; 0 is unknown and caps nothing.
+  PUNKTFUNK_PYROWAVE_MAX_MBPS and PUNKTFUNK_PYROWAVE_BPP switch the cap
+  off. One line per cable session names the label, class and cap.
 
 The deckwire status's patch count is 26.
 ---
  .../punktfunk-host/src/gamestream/stream.rs   |   1 +
  .../src/hostsys/deckwire_status.rs            |   2 +-
- crates/host/punktfunk-host/src/native.rs      |   1 +
- .../host/punktfunk-host/src/native/bitrate.rs | 190 ++++++++++++++----
- .../punktfunk-host/src/native/handshake.rs    |  26 ++-
+ crates/host/punktfunk-host/src/native.rs      |  11 +-
+ .../host/punktfunk-host/src/native/bitrate.rs | 289 +++++++++++++++---
+ .../punktfunk-host/src/native/handshake.rs    |  26 +-
  .../punktfunk-host/src/native/stream/send.rs  |   7 +-
  .../punktfunk-host/src/native/stream/state.rs |   2 +
  .../src/native/stream/synth_abr.rs            |   2 +
  .../host/punktfunk-host/src/native/wiring.rs  |   4 +
  .../src/telemetry/net_health.rs               |   3 +-
- 10 files changed, 189 insertions(+), 49 deletions(-)
+ 10 files changed, 297 insertions(+), 50 deletions(-)
 
 diff --git a/crates/host/punktfunk-host/src/gamestream/stream.rs b/crates/host/punktfunk-host/src/gamestream/stream.rs
 index 3c35deb..518454e 100644
@@ -57,10 +62,27 @@ index 6264b39..7f07574 100644
  #[derive(Serialize, Default, Debug, Clone, PartialEq)]
  struct Battery {
 diff --git a/crates/host/punktfunk-host/src/native.rs b/crates/host/punktfunk-host/src/native.rs
-index 9d4c151..e52fdc1 100644
+index 9d4c151..653e898 100644
 --- a/crates/host/punktfunk-host/src/native.rs
 +++ b/crates/host/punktfunk-host/src/native.rs
-@@ -1639,6 +1639,7 @@ async fn wire_session(
+@@ -1494,7 +1494,15 @@ async fn admit_here(
+         profile_ref,
+         count: session,
+         presence,
+-        knobs: SessionKnobs::read(),
++        knobs: {
++            let mut knobs = SessionKnobs::read();
++            knobs.pyrowave_max_kbps = bitrate::session_pyrowave_ceiling(
++                knobs.pyrowave_max_kbps,
++                conn.local_ip(),
++                conn.remote_address().ip(),
++            );
++            knobs
++        },
+         bringup: crate::bringup::Trace::start("bringup", Arc::new(AtomicU32::new(0))),
+         counters: Arc::new(crate::session_status::SessionCounters::default()),
+     };
+@@ -1639,6 +1647,7 @@ async fn wire_session(
              (n.host_link.iface_kind, n.host_link.link_mbps),
              (n.client_link.kind, n.client_link.mbps),
          ),
@@ -69,7 +91,7 @@ index 9d4c151..e52fdc1 100644
      // Shard renegotiation only if `Hello::max_shard_payload` and not PyroWave (PyroWave pins
      // the Welcome value for the session; a mid-stream re-key would desync). Not for a browser
 diff --git a/crates/host/punktfunk-host/src/native/bitrate.rs b/crates/host/punktfunk-host/src/native/bitrate.rs
-index a9b4490..fc58c1e 100644
+index a9b4490..63e465a 100644
 --- a/crates/host/punktfunk-host/src/native/bitrate.rs
 +++ b/crates/host/punktfunk-host/src/native/bitrate.rs
 @@ -11,6 +11,7 @@ use punktfunk_core::Session;
@@ -80,7 +102,7 @@ index a9b4490..fc58c1e 100644
  
  /// Fallback when `Hello::bitrate_kbps == 0` (20 Mbps). A client that knows its link asks.
  const DEFAULT_BITRATE_KBPS: u32 = 20_000;
-@@ -139,36 +140,106 @@ pub(super) fn resolve_bitrate_kbps(requested: u32) -> u32 {
+@@ -139,36 +140,160 @@ pub(super) fn resolve_bitrate_kbps(requested: u32) -> u32 {
      }
  }
  
@@ -119,6 +141,60 @@ index a9b4490..fc58c1e 100644
 +    local.is_some_and(cable) && cable(peer)
 +}
 +
++/// PyroWave ceiling on a USB 2 deckwire cable, kbps. The one cable measured lost packets near
++/// 400 Mbit/s and fell back to 280.
++const USB2_CABLE_KBPS: u32 = 300_000;
++
++/// What the label of the cable's interface says about the cable. The label is not a rate.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum CableClass {
++    Usb2,
++    Usb3,
++    /// The OS gave no speed the host knows: no cap.
++    Unknown,
++}
++
++/// macOS labels a USB 2 cable `100baseTX` and a USB 3 one `2500Base-T`, which
++/// [`link_facts`](punktfunk_core::transport::ifinfo::link_facts) reads as `0`.
++fn cable_class(link_mbps: u32) -> CableClass {
++    match link_mbps {
++        0 => CableClass::Unknown,
++        1..=999 => CableClass::Usb2,
++        _ => CableClass::Usb3,
++    }
++}
++
++/// A cable session's PyroWave ceiling, kbps: the operator's `PUNKTFUNK_PYROWAVE_MAX_MBPS`,
++/// else [`USB2_CABLE_KBPS`] on a USB 2 cable. A quality chosen by hand (`bpp_by_hand`) is
++/// not capped.
++fn pick_cable_ceiling(operator: Option<u32>, class: CableClass, bpp_by_hand: bool) -> Option<u32> {
++    operator.or((class == CableClass::Usb2 && !bpp_by_hand).then_some(USB2_CABLE_KBPS))
++}
++
++/// The session's PyroWave ceiling: `operator`'s off the deckwire cable, [`pick_cable_ceiling`]
++/// on it, with one line that names the label read, the class and the cap.
++pub(super) fn session_pyrowave_ceiling(
++    operator: Option<u32>,
++    local: Option<std::net::IpAddr>,
++    peer: std::net::IpAddr,
++) -> Option<u32> {
++    let Some(ip) = local.filter(|&l| on_cable(Some(l), peer)) else {
++        return operator;
++    };
++    let link_mbps = punktfunk_core::transport::ifinfo::link_facts(ip).mbps;
++    let class = cable_class(link_mbps);
++    let by_hand = pf_host_config::config().pyrowave_bpp_override.is_some();
++    let cap = pick_cable_ceiling(operator, class, by_hand);
++    tracing::info!(
++        link_mbps,
++        ?class,
++        cap_kbps = ?cap,
++        bpp_by_hand = by_hand,
++        "deckwire cable class from the interface label"
++    );
++    cap
++}
++
  /// The session's PyroWave bits per pixel: `PUNKTFUNK_PYROWAVE_BPP` from the environment when
 -/// set, else the client's quality
 +/// set, else [`CABLE_PYROWAVE_BPP`] on the deckwire cable, else the client's quality
@@ -135,14 +211,8 @@ index a9b4490..fc58c1e 100644
 +        c.pyrowave_bpp_override,
 +        on_cable,
 +    )
- }
- 
--/// [`session_pyrowave_bpp`] on given rows. `forced` may pass `BPP_MAX`: the stock client's
--/// decode slot holds 6 bits a pixel, so the row stops at 4.0.
--fn pick_pyrowave_bpp(client_x100: u16, host: f64, forced: Option<f64>) -> f64 {
--    forced
--        .or_else(|| punktfunk_core::pyrowave::bpp_of_x100(client_x100))
--        .unwrap_or(host)
++}
++
 +/// [`session_pyrowave_bpp`] on given rows. `forced` and the cable may pass `BPP_MAX`: the
 +/// stock client's decode slot holds 6 bits a pixel, so the row stops at 4.0.
 +fn pick_pyrowave_bpp(
@@ -162,6 +232,18 @@ index a9b4490..fc58c1e 100644
 +    }
  }
  
+-/// [`session_pyrowave_bpp`] on given rows. `forced` may pass `BPP_MAX`: the stock client's
+-/// decode slot holds 6 bits a pixel, so the row stops at 4.0.
+-fn pick_pyrowave_bpp(client_x100: u16, host: f64, forced: Option<f64>) -> f64 {
+-    forced
+-        .or_else(|| punktfunk_core::pyrowave::bpp_of_x100(client_x100))
+-        .unwrap_or(host)
++/// The session's delivery: `PUNKTFUNK_DELIVERY` when set, else a burst on the deckwire cable,
++/// else `None`, which leaves the shape to the client.
++pub(super) fn session_delivery(on_cable: bool) -> (Option<Forced>, Chosen) {
++    pick_delivery(crate::send_pacing::forced(), on_cable)
+ }
+ 
 -/// Says once, at a PyroWave session's start, that `PUNKTFUNK_PYROWAVE_BPP` replaced the
 -/// client's quality.
 -pub(super) fn log_pyrowave_override(client_x100: u16) {
@@ -171,12 +253,6 @@ index a9b4490..fc58c1e 100644
 -            client_bpp = ?punktfunk_core::pyrowave::bpp_of_x100(client_x100),
 -            "PyroWave quality from PUNKTFUNK_PYROWAVE_BPP, not the client's"
 -        );
-+/// The session's delivery: `PUNKTFUNK_DELIVERY` when set, else a burst on the deckwire cable,
-+/// else `None`, which leaves the shape to the client.
-+pub(super) fn session_delivery(on_cable: bool) -> (Option<Forced>, Chosen) {
-+    pick_delivery(crate::send_pacing::forced(), on_cable)
-+}
-+
 +fn pick_delivery(env: Option<Forced>, on_cable: bool) -> (Option<Forced>, Chosen) {
 +    match env {
 +        Some(f) => (Some(f), Chosen::Env),
@@ -205,7 +281,7 @@ index a9b4490..fc58c1e 100644
  /// PyroWave pins the session's bits per pixel (`pyrowave_bpp`, [`session_pyrowave_bpp`]) for
  /// the `picture` it encodes, not the 20 Mbps H.26x default: a Fixed session runs at the pin, an
  /// Automatic one adapts under it. A non-zero client rate asks for Fixed and its number is
-@@ -675,7 +746,7 @@ mod tests {
+@@ -675,7 +800,7 @@ mod tests {
          };
          use crate::encode::{ChromaFormat, Codec};
          // A client that sends no quality gets the host's row: ~1.6 bpp, not 20 Mbps.
@@ -214,7 +290,7 @@ index a9b4490..fc58c1e 100644
          let at = |codec, requested, chroma, depth| {
              resolve_bitrate_kbps_for(
                  codec,
-@@ -722,12 +793,12 @@ mod tests {
+@@ -722,12 +847,12 @@ mod tests {
              refresh_mhz: 0,
          };
          assert_eq!(
@@ -231,7 +307,7 @@ index a9b4490..fc58c1e 100644
          let none = None;
          let link = Some(200_000);
          let pin = |x100, ceiling| {
-@@ -737,7 +808,7 @@ mod tests {
+@@ -737,7 +862,7 @@ mod tests {
                  &Picture::of(fhd),
                  ChromaFormat::Yuv420,
                  8,
@@ -240,7 +316,7 @@ index a9b4490..fc58c1e 100644
                  ceiling,
              )
          };
-@@ -755,18 +826,63 @@ mod tests {
+@@ -755,18 +880,108 @@ mod tests {
          );
      }
  
@@ -289,6 +365,51 @@ index a9b4490..fc58c1e 100644
 +        );
 +    }
 +
++    /// A USB 2 cable caps a cable session at 300 Mbit/s; the operator's cap and a quality set
++    /// by hand stand, and an unknown label caps nothing.
++    #[test]
++    fn a_usb2_cable_caps_the_cable_default() {
++        use CableClass::{Unknown, Usb2, Usb3};
++        assert_eq!(cable_class(100), Usb2);
++        assert_eq!(cable_class(10), Usb2);
++        assert_eq!(cable_class(0), Unknown, "2500Base-T reads as 0 on macOS");
++        assert_eq!(cable_class(1_000), Usb3);
++        assert_eq!(cable_class(2_500), Usb3);
++
++        assert_eq!(pick_cable_ceiling(None, Usb2, false), Some(300_000));
++        assert_eq!(pick_cable_ceiling(None, Usb2, true), None);
++        assert_eq!(
++            pick_cable_ceiling(Some(150_000), Usb2, false),
++            Some(150_000)
++        );
++        assert_eq!(
++            pick_cable_ceiling(Some(500_000), Usb2, false),
++            Some(500_000)
++        );
++        assert_eq!(pick_cable_ceiling(None, Usb3, false), None);
++        assert_eq!(pick_cable_ceiling(None, Unknown, false), None);
++        assert_eq!(pick_cable_ceiling(Some(150_000), Usb3, true), Some(150_000));
++
++        // Off the cable the operator's ceiling passes through untouched.
++        let lan = "192.0.2.7".parse().unwrap();
++        assert_eq!(session_pyrowave_ceiling(Some(7), Some(lan), lan), Some(7));
++        assert_eq!(session_pyrowave_ceiling(None, None, lan), None);
++
++        // The Deck's mode at 4:4:4: the cable's 4.0 pins 599 Mbit/s, USB 2 holds it at 300.
++        let deck = Picture::of(punktfunk_core::config::Mode {
++            width: 1280,
++            height: 800,
++            refresh_hz: 90,
++            refresh_mhz: 0,
++        });
++        let chroma = crate::encode::ChromaFormat::Yuv444;
++        let bounds = |ceiling| pyrowave_bounds_kbps(&deck, chroma, 8, 4.0, ceiling);
++        assert_eq!(bounds(None).1, 599_040);
++        let (floor, pin) = bounds(pick_cable_ceiling(None, Usb2, false));
++        assert_eq!(pin, 300_000);
++        assert!(floor < pin);
++    }
++
      /// `PUNKTFUNK_PYROWAVE_BPP` from the environment outranks the client's quality and may pass
      /// 2.0; unset, the client's quality stands as before.
      #[test]
@@ -310,7 +431,7 @@ index a9b4490..fc58c1e 100644
              1.0,
              "it may lower too"
          );
-@@ -784,7 +900,7 @@ mod tests {
+@@ -784,7 +999,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv420,
                  8,
@@ -319,7 +440,7 @@ index a9b4490..fc58c1e 100644
                  ceiling,
              )
          };
-@@ -823,7 +939,7 @@ mod tests {
+@@ -823,7 +1038,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv420,
                  depth,
@@ -328,7 +449,7 @@ index a9b4490..fc58c1e 100644
                  None,
              )
          };
-@@ -858,7 +974,7 @@ mod tests {
+@@ -858,7 +1073,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv444,
                  8,
@@ -337,7 +458,7 @@ index a9b4490..fc58c1e 100644
                  None,
              )
          };
-@@ -886,7 +1002,7 @@ mod tests {
+@@ -886,7 +1101,7 @@ mod tests {
              false,
              crate::session_plan::DEFAULT_SLICES,
          );
@@ -346,7 +467,7 @@ index a9b4490..fc58c1e 100644
          let uhd = punktfunk_core::config::Mode {
              width: 3840,
              height: 2160,
-@@ -915,7 +1031,7 @@ mod tests {
+@@ -915,7 +1130,7 @@ mod tests {
                  &Picture::of(tiny),
                  crate::encode::ChromaFormat::Yuv420,
                  8,
@@ -355,7 +476,7 @@ index a9b4490..fc58c1e 100644
                  None,
              ),
              MIN_BITRATE_KBPS
-@@ -933,7 +1049,7 @@ mod tests {
+@@ -933,7 +1148,7 @@ mod tests {
              refresh_hz: 240,
              refresh_mhz: 0,
          };
@@ -364,7 +485,7 @@ index a9b4490..fc58c1e 100644
          let pin = |requested, mode: &Mode, chroma, depth, ceiling: Option<u32>| {
              resolve_bitrate_kbps_for(
                  Codec::PyroWave,
-@@ -978,7 +1094,7 @@ mod tests {
+@@ -978,7 +1193,7 @@ mod tests {
      fn pyrowave_bounds_follow_the_mode_under_the_operator_ceiling() {
          use crate::encode::{ChromaFormat, Codec};
          use punktfunk_core::config::Mode;
