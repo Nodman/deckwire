@@ -21,7 +21,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 
 | Path | What |
 |---|---|
-| `patches/0001…0023-*.patch` | The series, from `git format-patch --zero-commit --no-signature`, in order |
+| `patches/0001…0024-*.patch` | The series, from `git format-patch --zero-commit --no-signature`, in order |
 | `apply.sh` | Applies the series onto a clean checkout of the pin, as commits on a branch. POSIX `sh`; on failure it puts the checkout back as it found it |
 | `ci/decode_check.mm`, `ci/build-decode-check.sh` | Decodes PyroWave AUs with upstream's Metal decoder and compares them with the input (PSNR per plane, and against swapped chroma). `--p010` checks the HDR smoke test's 10-bit dump, `--yuv444` the 4:4:4 one. CI and owner tool, not part of the series |
 | `ci/relax-gpu-family.sh` | **CI only:** lets a Mac2-family (paravirtual) GPU past upstream's Apple7 gate. Never in a build for a real Mac |
@@ -54,6 +54,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 | 21 | `feat(host): keep a streaming Mac awake with the lid closed` | macOS only. With `PUNKTFUNK_LID_AWAKE` on (default off; also a console toggle; on applies next session, off within 10 s), the first native session holds the deckwire lid-awake helper's socket and the last one closes it: its own refcount, connect and pings on a thread. A host Sleep action drops the hold first and waits up to 3 s for `SleepDisabled` to clear. When every holding session is stopping, the hold ends (a wedged stream thread cannot keep it). The status endpoint's `lid_awake` now reports the setting, the state (`off`, `on`, `refused`, `stopping`, `no-helper`) and the helper's reason; `patches` is 21. GameStream sessions do not hold. See [Lid-closed play](#lid-closed-play-patch-21) |
 | 22 | `feat(host/macos): lid-closed switch in the menu bar panel` | macOS only. The menu bar panel gets the lid-closed switch beside Start at Login. It reads and patches `lid_awake` through `/api/v1/host/settings`, the web console's own path. Turning it on shows the safety warning first (Cancel, Turn On); off asks nothing. Without the helper's socket the switch cannot turn on and says the helper is missing. A line shows the live state from `/api/v1/status`, which now carries `lid_awake` (setting, state, reason) for the operator only, not for paired devices. A failed settings read keeps the switch; closing the panel drops a pending turn-on question |
 | 23 | `feat(capture/macos): count what ScreenCaptureKit delivers per window` | *Diagnosis only.* Every 2 s under `PUNKTFUNK_PERF`, a `capture source` line: the window's ScreenCaptureKit frames by status (`complete`, `idle`, `blank`, `suspended`, `other`), display-time gaps over 1.5 periods (`gaps`) and the refreshes in them (`missed`), and complete frames replaced in the one-deep mailbox before the loop took them (`replaced`). `missed` ≈ `idle`: the screen had nothing new; `missed` ≫ `idle`: frames were skipped before delivery. No behaviour change. Also raises the status page's `patches` to 23 (patch 22 left it at 21) |
+| 24 | `feat(host/macos): install the lid-awake helper from the menu bar` | macOS only. The menu bar panel installs, updates and removes the lid-awake helper. Root runs one fixed script: copy the bundled `Contents/Helpers/deckwire-lidawake` into a root-owned folder, check the copy with `codesign --verify --strict -R` (the running host's team and identifier `io.github.deckwire.lidawake`; an ad hoc host pins the helper's cdhash), then run the copy's `--install --uid` or `--uninstall`. Password dialog through `NSAppleScript` `do shell script … with administrator privileges`. Update offered, never forced; Update and Remove only while no stream holds the Mac awake. `bundle.sh -k <helper>` bundles and signs it. The host reports a helper that does not answer 5 s after `hold` as `no-helper` / `helper not answering`. Needs a helper with `--version`, `--install` and `--uninstall` (version 2); with today's helper (1) the panel keeps the patch 22 behaviour |
 
 ## On the Mac: get the app, run it, stream
 
@@ -328,8 +329,11 @@ The host serves a small read-only status for the Deck's Decky panel. macOS only.
 
 Keeps the MacBook awake with the lid closed while the Deck streams. **Not verified on the device.**
 
-- Needs the root helper `deckwire-lidawake`: `mac-host/lidawake/` and its README (install with
-  `sudo ./install.sh`, which shows the warning). Without the helper nothing changes.
+- Needs the root helper `deckwire-lidawake`: `mac-host/lidawake/` and its README. Patch 24: the
+  menu bar installs it. Turning the switch on without it shows the warning, then the macOS
+  password dialog, then installs it and turns the switch on. "Update…" and "Remove helper…" sit
+  under the switch. Without a bundled helper of version 2, install with `sudo ./install.sh`.
+  Without the helper nothing changes.
 - Turn it on: the menu bar panel's switch **Stay awake with the lid closed while streaming**
   (patch 22; it shows the warning first), or web console → Settings → System, the same setting,
   or `PUNKTFUNK_LID_AWAKE=1` in `host.env`. Default off. No restart: turning it on applies to

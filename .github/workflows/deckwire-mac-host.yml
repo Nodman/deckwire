@@ -171,6 +171,9 @@ jobs:
           bash scripts/gen-l10n-hostui.sh
           swift build -c release --arch arm64 --package-path packaging/macos/HostUI
 
+      - name: Lid-awake helper tests (unit, end to end with a fake pmset, release checks)
+        run: bash repo/mac-host/lidawake/test.sh
+
       - name: Keep the decode tool for the host job
         uses: actions/upload-artifact@v4
         with:
@@ -332,15 +335,24 @@ jobs:
           echo "BUN=$BUN" >> "$GITHUB_ENV"
           bash scripts/ci/retry.sh 3 sh packaging/macos/build-payloads.sh -u "$BUN" -o "$RUNNER_TEMP/payloads"
 
+      - name: Lid-awake helper, release build (the menu bar installs it)
+        run: |
+          swiftc -swift-version 5 -O -parse-as-library -target arm64-apple-macos15 \
+            repo/mac-host/lidawake/lidawake.swift -o "$RUNNER_TEMP/deckwire-lidawake"
+          if grep -q LIDAWAKE_TEST "$RUNNER_TEMP/deckwire-lidawake"; then
+            echo "::error::the helper contains test hooks"; exit 1
+          fi
+
       - name: Bundle, ad-hoc signed
         working-directory: pf
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           APP="$(sh packaging/macos/bundle.sh -b target/release/punktfunk-host -i - -v "$VERSION" \
-            -o "$RUNNER_TEMP/dist" -u "$BUN" -w "$RUNNER_TEMP/payloads")"
+            -o "$RUNNER_TEMP/dist" -u "$BUN" -w "$RUNNER_TEMP/payloads" -k "$RUNNER_TEMP/deckwire-lidawake")"
           echo "APP=$APP" >> "$GITHUB_ENV"
           codesign -dv --verbose=2 "$APP" 2>&1 | head -20
+          codesign -dv "$APP/Contents/Helpers/deckwire-lidawake" 2>&1 | grep -x 'Identifier=io.github.deckwire.lidawake'
           "$APP/Contents/MacOS/punktfunk-host" --version
 
       - name: Package the app and its note
