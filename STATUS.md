@@ -240,6 +240,20 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
     switch in the menu bar panel, mac-host run 46988216513); plugin 0.6.0 (controller, mouse and
     Bluetooth code removed, -7,891 lines, USB identity pinned by a test, gadget run 46989588317
     with 30 kernel tests). Patches 20 and 21 passed CI for the first time (run 46984231621).
+  - **Device-verified on 3 December, afternoon (helper 344a7e7, patch 22, plugin 0.6.0):**
+    - Helper lid-sleep fix, AlDente quit. On AC: stream end 14:14:09, `lid closed: requesting
+      sleep` 14:14:14, `Clamshell Sleep` 14:14:14. On battery: stream end 14:19:57, request
+      14:20:02, `Software Sleep` 14:20:07 (pid of a short-lived process, taken to be our
+      `pmset sleepnow`; not proven by name). No second request, no fault. Streams were short
+      (20 s and 76 s).
+    - Patch 22: host started with no new permission prompt; menu switch off and on (confirm
+      box) logged as two settings updates; hold taken at the next stream, status page
+      `"state":"on"`. Flaw: the status page still says `"patches":21` (constant not raised).
+    - Plugin 0.6.0 installed over 0.5.0: cable back by itself, the Mac did not ask "Allow
+      accessory", one network service as before, Mac MTU 7986 kept, gadget 054c:0df2 bcdDevice
+      0x0100 with only `ncm.usb0`, unit shows `down --keep-plugin --only-pid $MAINPID`,
+      `cable.env` unchanged. No stream run on 0.6.0 yet when this was written.
+    - `patch-22`, `lid-awake`, `plugin-060` merged to `main`.
   - **Seen:** after a cable pull the Deck client probes the host over Wi-Fi every 10 s (no
     session, no hold); one short dark wake of the Mac followed. For 8 s the host sent jumbo
     packets on the Wi-Fi path ("Message too long"), then the session ended.

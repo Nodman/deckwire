@@ -1,4 +1,4 @@
-# Handoff: state on 3 December 2026
+# Handoff: state on 3 December 2026, afternoon
 
 For a new session picking this project up with no memory of the earlier ones. Read this file, then
 `README.md` (the ordered checklist) and `STATUS.md` (what is verified and how). `docs/plan.md` has the
@@ -114,7 +114,21 @@ owner asked that every console workaround found in testing is added there at onc
   Recommended: keep the Sony identity and the grab, and let the plugin make a uinput mouse on the
   Deck that the Punktfunk client sends to the Mac. It lists a three-step hardware test.
 
-## State on 3 December, 00:20 (read this first)
+## State on 3 December, 14:30 (read this first)
+
+- **Passed on the device today:** helper 344a7e7 (the Mac sleeps 5 to 10 s after a lid-closed
+  stream ends, on AC and on battery), host patch 22 (menu bar switch), plugin 0.6.0. Details in
+  `STATUS.md`, entry "Device-verified on 3 December, afternoon".
+- **Merged to `main`:** `patch-22`, `lid-awake`, `plugin-060`. The section below is history;
+  its "one thing to do first" and "morning order" steps 1 to 4 are done.
+- **Installed now:** Mac host = patches 1 to 22 (`backup-patch21.app` and `backup-patch19.app`
+  in `~/deckwire-phase0/host-builds/`); helper 344a7e7; Deck plugin 0.6.0. Toggle on.
+- **Next:** the host installs the helper itself (no terminal) and the helper starts on demand,
+  with a new review. Small fix for the next host build: `PATCHES` constant still 21.
+- **Still open on the device:** a stream on plugin 0.6.0; helper reboot tests, battery floor,
+  uninstall, desk check; "Sleep host" really sleeps; toasts over a stream.
+
+## State on 3 December, 00:20 (history)
 
 Written when the owner went to sleep, in the middle of the helper's lid-sleep fix. Levels:
 **device** = the owner saw it work on the Deck and Mac; **CI**; **unit** = tests on the build Mac
@@ -451,8 +465,8 @@ record every result in `STATUS.md`. CI so far: mac-host green for patches 1 to 1
 Paste this as the first message:
 
 > Read `HANDOFF.md`, then `README.md` and `STATUS.md`, in `~/repos/deckwire` (`Nodman/deckwire`,
-> branch `main`). I'm at my Mac with the Steam Deck on the USB 3 cable. Continue from "The one
-> thing to do first" in the handoff's 3 December section. First check what is really installed
+> branch `main`). I'm at my Mac with the Steam Deck on the USB 3 cable. Continue from "Next" in
+> the handoff's "State on 3 December, 14:30" section. First check what is really installed
 > and running on both devices. Tell me exactly what to do on each device, one step at a time, and
 > record results in `STATUS.md` as we go.
 
