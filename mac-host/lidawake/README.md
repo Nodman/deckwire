@@ -144,8 +144,10 @@ On demand:
   delete the binary, the plist, `.new` leftovers, the socket file and `/var/run/deckwire`;
   `pmset -a disablesleep 0` again. Not installed: exit 0.
 - "During a stream" means `SleepDisabled` reads 1 and the helper is running: `launchctl print`
-  shows a `pid =` line or `state = running`. If the job is loaded and neither line can be read
-  (a new output format), a 1 also counts as a stream (fail closed). A 1 with a readable "not
+  shows a `pid =` line or `state = running`. Only exit 113 (service not found) counts as "not
+  loaded". Any other result (another exit code, a 10 s timeout, `launchctl` not starting) or a
+  loaded job where neither line can be read (a new output format): a 1 also counts as a stream
+  (fail closed). A 1 with a readable "not
   running" state is stale: uninstall sets 0, and the new daemon of an install resets it at load.
 - Output: progress lines on stdout starting with `deckwire-lidawake: `; the last one is
   `deckwire-lidawake: installed deckwire-lidawake 2 for uid <uid>` or `deckwire-lidawake: removed`.
@@ -309,7 +311,8 @@ Example:
   first), refused during a stream (75, nothing changed), state 1 with no daemon loaded goes on,
   state 1 with the job loaded but not running goes on (install and uninstall), state 1 with
   `state = running` and no pid, or with unreadable `launchctl print` output, is refused (75; with
-  0 it goes on), an existing shared folder keeps its sticky bit, install under umask
+  0 it goes on), `launchctl print` failing with another code, timing out, or not starting with 1
+  → 75, an existing shared folder keeps its sticky bit, install under umask
   077 and over a 0700 socket folder (folders 755), its own binary or folder writable by others (73),
   bootout stuck (70, sets 0), bootstrap fails 5 times (70), a failed update sets 0, a failed fresh
   install runs no `pmset`, socket missing or wrong mode (70), a non-socket
