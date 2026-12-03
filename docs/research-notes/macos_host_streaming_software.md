@@ -1,5 +1,7 @@
 # macOS-host game-streaming software for a Steam Deck client (state as of 26 Nov 2026)
 
+> Research note of 26 November 2026, from before anything was built. Not updated since; some of it is overtaken. What is true now: [`STATUS.md`](../../STATUS.md). Sections 8 and 9, about one particular game and its publisher's terms, were removed on 4 December 2026.
+
 Scope: off-the-shelf host/client stacks where an Apple Silicon Mac (macOS 26 era) hosts and a Steam Deck (SteamOS) is the client. The physical link (USB-C/IP) is out of scope. Every claim carries a version/date where the source gave one. "Confirmed" = read on a primary page (GitHub PR/issue/release, vendor doc) during this research; "secondary" = forum/blog/README self-claim; "unverified" = could not be confirmed.
 
 Note on naming: GitHub URLs under `LizardByte/Sunshine` now render as the repository `SunshineStream/Sunshine` (docs, Homebrew tap and libvirtualhid still live under LizardByte). I found no announcement explaining the move; treat them as the same upstream project.
@@ -127,7 +129,7 @@ The Deck is a strong Moonlight client: hardware decode times are sub-millisecond
 ## 4. Steam Remote Play with a Mac host
 
 ### Takeaway
-Valve officially supports macOS as a Remote Play host and non-Steam shortcuts "may work but [are] not officially supported"; Valve has been actively improving Remote Play in 2026 (HDR to Deck OLED, AV1, the very-low-latency Pyrowave codec which is listed for macOS in Steam Beta). But I found no confirmed report of a Mac host streaming a non-Steam game (e.g. WoW/Battle.net) to a Steam Deck, and no documentation of Apple Silicon hardware encoding in Remote Play - this path is plausible and cheap to test but unverified.
+Valve officially supports macOS as a Remote Play host and non-Steam shortcuts "may work but [are] not officially supported"; Valve has been actively improving Remote Play in 2026 (HDR to Deck OLED, AV1, the very-low-latency Pyrowave codec which is listed for macOS in Steam Beta). But I found no confirmed report of a Mac host streaming a non-Steam game (e.g.
 
 ### Cited Findings
 - Valve's Remote Play FAQ (as quoted in search results; the page body itself did not render for me): streaming from a macOS host is supported on macOS 10.8 and newer; "Streaming non-Steam games in the Steam library may work but is not officially supported." — [Steam Support: Steam Remote Play](https://help.steampowered.com/en/faqs/view/0689-74B8-92AC-10F2)
@@ -140,12 +142,11 @@ Valve officially supports macOS as a Remote Play host and non-Steam shortcuts "m
 
 ### Inferences
 - If the wired USB-C link provides >=1 Gbit/s IP, Pyrowave (100-500 Mbit/s, GPU encode/decode on both ends) is the one stack designed for exactly "fat wired link, minimal latency" - and unlike Sunshine it would bring Valve's own controller forwarding (Steam Input) for free. Whether Pyrowave encode works on an Apple Silicon *host* and decode on the Deck in Nov 2026 is not confirmed by any source I read.
-- Remote Play's controller path on a macOS host would hand WoW a Steam-virtualised controller only if Steam can inject one on macOS; otherwise Steam Input would send keyboard/mouse. Not verified.
+- Remote Play's controller path on a macOS host would hand the game a Steam-virtualised controller only if Steam can inject one on macOS; otherwise Steam Input would send keyboard/mouse. Not verified.
 
 ### Gaps
 - No source confirming Mac host -> Steam Deck Remote Play of a non-Steam game in 2025-2026, nor quality/latency figures, nor whether Remote Play uses VideoToolbox hardware encode on Apple Silicon.
 - No source on whether Remote Play/Steam Link host discovery works across a point-to-point USB network (it relies on LAN discovery; behaviour on a USB NCM/RNDIS link was not found). Needs a hands-on test or the link researcher's input.
-- Whether Battle.net's launcher handoff (shortcut launches Battle.net, which launches WoW) breaks Remote Play's game-window tracking on macOS: not found.
 
 ---
 
@@ -163,10 +164,10 @@ Parsec can host on Apple Silicon macOS and has a Linux client that can be run on
 - Mac mini M4 user (Jul 2026, wired): "both Parsec and even TeamViewer perform way better than sunshine in terms of latency" (comparison against Sunshine 2026.715, before native VT/SCK). — [Sunshine issue #5441](https://github.com/LizardByte/Sunshine/issues/5441)
 
 ### Inferences
-- Parsec is a viable fallback for a KB+M-mapped WoW session but requires an account/online auth, and the Linux client on SteamOS runs outside Valve's packaging (Desktop Mode / added as non-Steam app), so hardware decode quality on the Deck is unverified.
+- Parsec is a viable fallback for a KB+M-mapped the game session but requires an account/online auth, and the Linux client on SteamOS runs outside Valve's packaging (Desktop Mode / added as non-Steam app), so hardware decode quality on the Deck is unverified.
 
 ### Gaps
-- No 2026 confirmation of Parsec Linux client behaviour (hardware decode, 90 fps) on SteamOS 3.8; no measured Mac-host latency numbers; no statement on whether "mouse in first person games" (relative mouse) on macOS hosts has been fixed - this matters for WoW's right-click camera turn.
+- No 2026 confirmation of Parsec Linux client behaviour (hardware decode, 90 fps) on SteamOS 3.8; no measured Mac-host latency numbers; no statement on whether "mouse in first person games" (relative mouse) on macOS hosts has been fixed - this matters for the game's right-click camera turn.
 
 ---
 
@@ -202,60 +203,13 @@ Upstream Sunshine has no macOS virtual-display feature; you must supply the disp
 - A third-party streaming-setup doc ("fauxput") describes a macOS virtual-display streaming setup (seen in search results only; not read). — [fauxput streaming setup](https://bdelwood.github.io/fauxput/streaming-setup.html)
 
 ### Inferences
-- The cleanest route for "Deck-native 1280x800 (16:10), 90 Hz, independent of the MacBook panel" is a virtual display whose refresh rate is >= the stream fps; BetterDisplay is the mainstream tool, Lumen automates it. WoW's native macOS client lets you choose the monitor and a windowed/fullscreen resolution in its Graphics settings, so running it on a virtual display should be possible, but I have no source confirming it.
+- The cleanest route for "Deck-native 1280x800 (16:10), 90 Hz, independent of the MacBook panel" is a virtual display whose refresh rate is >= the stream fps; BetterDisplay is the mainstream tool, Lumen automates it. The game's native macOS client lets you choose the monitor and a windowed/fullscreen resolution in its Graphics settings, so running it on a virtual display should be possible, but I have no source confirming it.
 - 16:10 at 1280x800 is also exactly a scaled MacBook mode, so simply streaming the built-in display at a scaled resolution (lid open) is the zero-extra-software fallback; the ProMotion panel is 120 Hz.
 
 ### Gaps
 - No source confirming ScreenCaptureKit delivers a true 120 fps from a virtual (CGVirtualDisplay/BetterDisplay) display on macOS 26, nor whether virtual displays' refresh pacing is real vsync.
 - Clamshell requirements (power + external display, or whether a virtual display alone keeps an Apple Silicon MacBook awake with the lid closed) were not researched to a citable source. Background (unverified): Apple's clamshell mode normally requires AC power and an external display; a virtual display alone is generally not sufficient and users rely on dummy plugs or tools that prevent lid-close sleep.
 - No source on HDMI dummy plugs supporting 1280x800@90/120 on Apple Silicon.
-
----
-
-## 8. Input path for World of Warcraft (gamepad vs. keyboard/mouse mapping)
-
-### Takeaway
-WoW has had native gamepad support since 9.0.1 (Oct 2020) via `/console GamePadEnable 1`, and according to a 2026 third-party tool it reads pads through a bundled SDL2 (with a per-install `gamecontrollerdb.txt`) on macOS too - which means a virtual HID gamepad on the Mac is likely to be seen by WoW even when Apple's GameController framework ignores it. With the Nov-2026 Sunshine pre-release + licensed Virtual HID Broker a true gamepad path now exists; the robust fallback (works on any host, incl. stable Sunshine, Parsec) is to let Steam Input on the Deck emit keyboard/mouse.
-
-### Cited Findings
-- Native gamepad support arrived in patch 9.0.1; enable with `/console GamePadEnable 1`; bind via the normal Key Bindings UI; left stick movement, right stick camera; CVars include `GamePadCursorCentering`, `GamePadEmulateCtrl/Shift/Alt`, `GamePadCursorLeftClick/RightClick`, `GamePadFaceMovement`, `GamePadEmulateEsc`, `GamePadForceXInput`; shoulder buttons act as Ctrl/Shift modifiers by default (community guide, 17 Oct 2020; tested with Xbox 360/One pads; no macOS statements). — [Blizzard forums: Guide to the new gamepad/controller support in 9.0.1](https://us.forums.blizzard.com/en/wow/t/guide-to-the-new-gamepadcontroller-support-in-901/683913)
-- macOS specifics (old reports): Xbox One controller worked with WoW's native support on a Mac while a PS5 DualSense was not registered by WoW although other apps saw it. — [Blizzard forums: WoW for mac not working with PS5 game controller](https://us.forums.blizzard.com/en/wow/t/wow-for-mac-not-working-with-ps5-game-controller/796945); [WoW not recognizing PS4 controller on Mac](https://us.forums.blizzard.com/en/wow/t/wow-not-recognizing-ps4-controller-on-mac/689955)
-- 2026 third-party tool "ForeverPad": states WoW bundles SDL2 and reads controllers through SDL; mappings go in `gamecontrollerdb.txt` in each flavor's `WTF` folder (paths given for Windows and macOS, `_retail_`, `_classic_`, etc.); tested on macOS 26.5.2 with SDL 2.32; notes macOS's GameController framework ignores generic DInput pads; also states ConsolePort 3.3.10 is blocked by client addon restrictions in the build it tested ("World of Warcraft: Forever" 1.60.1.70790), so native gamepad bindings are used there. Secondary source, not verified against the client. — [lcx0cd/foreverpad](https://github.com/lcx0cd/foreverpad)
-- ConsolePort is the main gamepad UI addon; PC Gamer (2025-2026 era) describes it as an "excellent gamepad friendly addon"; its wiki notes the legacy version needed third-party KB/M emulation while modern versions build on native gamepad support. — [PC Gamer](https://www.pcgamer.com/games/world-of-warcraft/playing-world-of-warcraft-with-a-controller-might-become-my-preferred-playstyle-thanks-to-this-excellent-gamepad-friendly-addon-thats-letting-me-enjoy-azeroth-from-my-couch); [ConsolePort wiki](https://github.com/seblindfors/ConsolePort/wiki/1.-Instructions)
-- Can a client-only controller be presented to the Mac? Yes in principle since Sep-Nov 2026: Sunshine pre-release + Virtual HID Broker (Xbox/DS4/DualSense/Switch Pro/generic profiles); earlier experimental device was recognised by SDL/XInput-style consumers and Steam but **not** by Apple GameController.framework; libvirtualhid later added "let GameController decode virtual Xbox controllers" (#208, Nov 2026 pre-release). — [Sunshine README](https://github.com/LizardByte/Sunshine); [PR #5171](https://github.com/LizardByte/Sunshine/pull/5171); [libvirtualhid releases](https://github.com/LizardByte/libvirtualhid/releases)
-- Workaround without host gamepad emulation: Steam Input can translate Deck controls into keyboard and mouse events for any non-Steam shortcut (e.g. Moonlight), mapping the cursor to a stick or trackpad and frequently used keys to buttons. — [nerdburglars: Master controller support on Steam Deck](https://nerdburglars.net/how-to-master-controller-support-on-steam-deck-from-unplayable-to-perfect/); [nerdburglars: Steam Deck with mouse and keyboard](https://nerdburglars.net/gameguides/how-to-play-steam-deck-games-with-mouse-and-keyboard/)
-- Host-side KB/M quality notes for macOS: Sunshine forwards keyboard/mouse via CoreGraphics synthetic input; Command is not forwarded by Moonlight (Right Option = Command); 2026 fixes for modifier state, left/right modifier identity, scroll scaling, and "mouse clicks dropped after a cursor warp" (libvirtualhid #205); reports of laggy remote cursor/mouse on macOS hosts. — [Sunshine docs: Getting Started](https://docs.lizardbyte.dev/projects/sunshine/master/md_docs_2getting__started.html); [Release v2026.516.143833](https://github.com/LizardByte/Sunshine/releases/tag/v2026.516.143833); [libvirtualhid releases](https://github.com/LizardByte/libvirtualhid/releases); [moonlight-qt issue #1895](https://github.com/moonlight-stream/moonlight-qt/issues/1895)
-
-### Inferences
-- Because WoW (per ForeverPad) consumes controllers via SDL rather than only Apple's GameController framework, the virtual pad most likely to "just work" in WoW on macOS is an SDL-known identity (Xbox-style profile); the earlier failure mode "GameController.framework doesn't see it" is probably not fatal for WoW. This is an inference chain from two secondary sources - needs an on-device test.
-- KB+M mapping through Steam Input is acceptable for WoW in principle (the game is natively KB+M, and pre-9.0 ConsolePort worked exactly this way), but it loses analog movement/camera and makes WoW's mouselook dependent on relative-mouse behaviour over the stream - the area where macOS hosts have had the most bugs (cursor warp, laggy cursor). The native-gamepad route avoids mouse emulation for camera entirely, which is a strong reason to prefer it.
-- Deck trackpads as mouse + back paddles as modifiers is the usual Deck WoW layout when running WoW locally; the same layout applies unchanged when the target is Moonlight.
-
-### Gaps
-- No Blizzard documentation found on which controllers/framework WoW's macOS client supports in 2026; no report of WoW on macOS recognising a Sunshine/OJD virtual gamepad.
-- No Moonlight-specific documentation found on how Steam Input KB/M events vs. Moonlight's own gamepad capture interact in Gaming Mode (e.g. needing a Steam Input layout that sends only KB/M so Moonlight does not also forward a gamepad).
-- ConsolePort status on macOS/Apple Silicon and on the current retail build was not verified.
-
----
-
-## 9. Blizzard ToS / Warden concerns (streaming your own session; input remapping)
-
-### Takeaway
-There is no official Blizzard statement that self-hosted streaming (Sunshine/Moonlight, Steam Remote Play) of your own client to your own device is allowed or forbidden. The EULA's "Cloud Computing" clause (1.C.v) targets unauthorized third-party cloud/streaming services; community opinion on whether it covers self-hosting is split, and Blizzard declines to give yes/no answers. One-to-one remapping is generally regarded as fine; automation/multi-action input and input broadcasting are the enforced area.
-
-### Cited Findings
-- EULA Section 1.C.v ("Cloud Computing") as quoted on Blizzard's forums: prohibits use "in connection with any unauthorized third-party 'cloud computing' services, 'cloud gaming' services, or any software or service designed to enable the unauthorized streaming or transmission of Game content from a third-party server to any device", and "does not prohibit the use of any service that has been authorized by Blizzard." — [Blizzard forums: Clarity on supported streaming options (20-22 Sep 2026)](https://us.forums.blizzard.com/en/wow/t/clarity-on-supported-streaming-options/2356149)
-- In that Sep 2026 thread a user asked specifically about Sunshine/Moonlight desktop-to-laptop and Steam Remote Play; no Blizzard staff replied; a community member argued Sunshine's self-description as a "cloud gaming server" makes it risky; the Remote Play question went unanswered. — [same thread](https://us.forums.blizzard.com/en/wow/t/clarity-on-supported-streaming-options/2356149)
-- May 2025 thread on streaming WoW from one's own PC to a Steam Deck: no staff reply; posters cite an older blue post saying "you aren't going to get a 'Yes' or 'No' answer as there are too many variables to consider"; opinions split between "clause targets third-party services, own machines not banned though not explicitly approved" and "your PC becomes a third-party server". — [Blizzard forums: A question about streaming the game to a Steam Deck and the TOS](https://us.forums.blizzard.com/en/wow/t/a-question-about-streaming-the-game-to-a-steam-deck-and-the-tos/2105089)
-- GeForce NOW is an authorized service for WoW (announced via NVIDIA 30 May 2024; Blizzard confirmed on forums). — [MassivelyOP, 2024-06-03](https://massivelyop.com/2024/06/03/world-of-warcraft-arrives-on-geforce-nows-cloud-service-though-blizzard-hasnt-confirmed-it/)
-- Input: community consensus in Blizzard forum threads is that key remapping "has never been an issue"; the problem is one key press executing more than one command, and Blizzard's 2020 policy change targeted software that mirrors keystrokes to multiple clients. — [Blizzard forums: Blizzard banning all software that emulates a key input](https://us.forums.blizzard.com/en/wow/t/blizzard-banning-all-software-that-emulates-a-key-input/956893?page=2)
-- Steam Deck users report never having read of bans for remote desktop or Deck play (anecdotal). — [Blizzard forums: Steam Deck and WoW](https://us.forums.blizzard.com/en/wow/t/steam-deck-and-wow/1289787)
-
-### Inferences
-- In the user's setup the WoW client runs unmodified on its supported platform (macOS) and nothing touches the game process; the stream host only captures the screen and injects OS-level HID/synthetic input. Practical risk appears low and I found no report of action taken for self-hosted streaming, but it is formally a grey area, not an explicitly permitted use. Keep Steam Input layouts strictly one-press-one-action (no turbo/macros/sequences).
-
-### Gaps
-- Did not read the EULA text on blizzard.com directly, nor locate the original blue post. No information found on Warden behaviour toward synthetic (CGEvent) input or virtual HID devices specifically.
 
 ---
 
@@ -276,7 +230,7 @@ Reports are sparse and mostly from GitHub rather than Reddit; they describe a Ma
 
 ### Inferences
 - Expect the experience to depend heavily on the exact Sunshine build: stable 2026.914 = the complaints above; a build containing #5511 + #6086 (+ #5807 and the broker for gamepad) = likely close to a Windows host for SDR HEVC at 1280x800, with fps above 90 and HDR still unproven.
-- An M5 MacBook Pro running WoW at 120 fps plus a hardware HEVC encode has ample headroom (native VT used ~20% of one core on M5 Mac Studio), but capture + game on the same GPU and thermals on battery are untested.
+- An M5 MacBook Pro running the game at 120 fps plus a hardware HEVC encode has ample headroom (native VT used ~20% of one core on M5 Mac Studio), but capture + game on the same GPU and thermals on battery are untested.
 
 ### Gaps
-- Reddit (r/SteamDeck, r/MoonlightStreaming, r/macgaming, r/wow) threads did not surface in search results; no first-hand report of WoW specifically streamed Mac -> Deck was found. No user reports yet (as of 26 Nov 2026) for the days-old pre-releases with gamepad support.
+- No user reports yet (as of 26 Nov 2026) for the days-old pre-releases with gamepad support.

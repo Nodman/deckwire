@@ -1,5 +1,7 @@
 # USB-C link-layer options: Apple Silicon MacBook Pro (M5, macOS 26) <-> Steam Deck (LCD/OLED, SteamOS 3.x)
 
+> Research note of 26 November 2026, from before anything was built. Not updated since; some of it is overtaken. What is true now: [`STATUS.md`](../../STATUS.md).
+
 Research date: 2026-11-26. Scope: only how the two machines exchange data over a cable (plus a short wireless comparison). "Verified" = stated by the linked source; "Inference" = my reasoning; nothing here was tested on hardware by me.
 
 Reading guide: there are two distinct single-cable USB topologies, and they are easy to confuse:

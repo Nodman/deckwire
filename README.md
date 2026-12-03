@@ -70,7 +70,7 @@ All measured on the two machines above. One setup, so read them as "what happene
 |---|---|
 | Picture | 1280×800, 90 Hz, 8-bit, 4:4:4, PyroWave |
 | Bitrate | 599 Mbit/s at 90 Hz, 399 Mbit/s at 60 Hz |
-| Stream start | first frame on the wire about 0.4 s after connecting |
+| Stream start | about half a second from connecting to the first frame on the wire (377 ms and 532 ms in two runs) |
 | Encoder cost on the Mac | about 1 ms of GPU time per frame |
 | What the cable can carry | 3 Gbit/s of UDP with no loss; 5.6 Gbit/s TCP (USB 3 cable, 10 Gbit/s link) |
 | On a USB 2 cable | works; the bitrate moves between 280 and 400 Mbit/s by itself |
@@ -127,11 +127,12 @@ quality*. Empty means automatic. `2` halves the bitrate, which is the setting to
 | [`deck-plugin/`](deck-plugin/) | The Decky plugin and the cable service behind it |
 | [`mac-host/`](mac-host/) | The patch series for the Punktfunk host, and how to build it |
 | [`phase0/`](phase0/) | The first hardware tests that decided whether the idea would hold |
-| [`docs/`](docs/) | The original plan and the research behind it |
+| [`docs/`](docs/) | The dated test ledger, developer notes, and the research from before the build |
 | [`STATUS.md`](STATUS.md) | What was verified, and how: on the devices, in CI, or only in unit tests |
 | [`upstream.lock`](upstream.lock) | The exact upstream commits everything is built against |
 
-`STATUS.md` is the honest ledger. Nothing in it counts as working until it ran on the real devices.
+`STATUS.md` is the honest summary; the dated history behind it is
+[`docs/test-ledger.md`](docs/test-ledger.md). Nothing counts as working until it ran on the real devices.
 
 ## Credits
 
@@ -143,3 +144,16 @@ deckwire stands on other people's work, and none of them are involved in it:
 
 Their licences and copyright notices stay with their code. Details are in [`NOTICE.md`](NOTICE.md).
 If something here is broken, it is ours to fix, not theirs.
+
+## Contributing
+
+- Say at which level a change was checked: on the devices, in CI, or in unit tests only. A fix
+  counts as done when it was seen on a real Mac and Deck (log, status output, screenshot).
+- Keep every upstream copyright notice and licence file. Punktfunk stays a patch series against
+  the commit in `upstream.lock`, not a copy of its source.
+- Only code whose licence allows it. [deckjoy](https://github.com/Lucaber/deckjoy) has no
+  licence: ideas only, never its code.
+- Nothing that bypasses DRM, anti-tamper, licence or store checks.
+- The repository is public. No game files, certificates, provisioning profiles, signing keys or
+  build outputs, and no personal details: names, email addresses, home network addresses, Apple
+  team ids, personal bundle ids. Not in commits, logs or test data either.

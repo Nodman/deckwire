@@ -21,10 +21,10 @@ Usage:
   python3 gen_frames.py -o clip.y4m --frames 30     # shorter
   python3 gen_frames.py --sha256 -o clip.y4m        # also print the file hash
 
-To use a real capture instead (e.g. a WoW screen recording), convert it with ffmpeg:
+To use a real capture instead (e.g. a game screen recording), convert it with ffmpeg:
   ffmpeg -i capture.mov -an -frames:v 180 \\
          -vf "scale=1280:800:flags=lanczos:out_range=full,format=yuv420p" \\
-         -color_range pc -f yuv4mpegpipe wow.y4m
+         -color_range pc -f yuv4mpegpipe game.y4m
   (checked with ffmpeg 6.1: the header gets C420jpeg XCOLORRANGE=FULL)
 """
 

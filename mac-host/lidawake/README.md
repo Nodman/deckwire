@@ -3,9 +3,10 @@
 A small root helper. While a Deck stream holds it, the MacBook stays awake with the lid closed
 (`pmset -a disablesleep 1`). Everything else sets it back to 0.
 
-**State:** version 1 (script install, always running) passed the device tests on 2 and 3 December
-2026. Version 2 (on demand, installs itself) is written and tested without root only. See
-"Not verified".
+**State:** version 2 (on demand, installed by the host app) runs on the test Mac, a MacBook Pro
+on macOS 27.2, since 3 December 2026. Install and update from the menu bar, start on demand,
+idle exit, removal and a reboot were checked there. Version 1 (script install, always running)
+passed its device tests on 2 and 3 December. What is still open: "Not verified".
 
 - One Swift file, `lidawake.swift`. No dependencies. Built with `swiftc` from the Command Line Tools.
 - Runs as a LaunchDaemon: `/Library/PrivilegedHelperTools/deckwire-lidawake`, label
@@ -175,7 +176,7 @@ signature-checked copy with `--install`). For development, with the Command Line
 (`xcode-select --install`):
 
 ```sh
-cd ~/repos/deckwire/mac-host/lidawake
+cd mac-host/lidawake
 ./test.sh                 # unprivileged; all tests must pass
 ./install.sh              # as yourself: warning, type yes, build, then sudo asks for your password
 ```
@@ -203,7 +204,7 @@ Failures are logged as faults.
 ## Uninstall
 
 ```sh
-~/repos/deckwire/mac-host/lidawake/uninstall.sh    # as yourself; sudo asks for your password
+mac-host/lidawake/uninstall.sh    # as yourself; sudo asks for your password
 ```
 
 Builds the helper and runs it as root with `--uninstall`: sets `disablesleep 0`, stops the daemon,
@@ -381,7 +382,7 @@ Terminal A holds, terminal B checks. Run the steps in order.
    - Close both. `./install.sh` again without a floor.
 10. Lid. Hold in A, on battery, close the lid for 2 minutes, open: A printed all the time
     (`pmset -g log | grep -iE 'sleep|wake'` shows no sleep).
-11. Lid sleep, with no third-party power tool running (quit AlDente and the like). Must pass both
+11. Lid sleep, with no third-party power tool running (a battery manager, for example, can put the Mac to sleep itself and hide a failure). Must pass both
     on AC and on battery:
     - Start the stream with the lid open and no external display. Close the lid. End the stream
       on the Deck.
@@ -398,29 +399,38 @@ Terminal A holds, terminal B checks. Run the steps in order.
     `./uninstall.sh` stop with exit 75 and change nothing. Close A.
 14. Uninstall: `./uninstall.sh` → 0; binary, plist, socket and `/var/run/deckwire` gone.
 
+## Verified on the device
+
+On the test Mac, 2 and 3 December 2026. Details: `docs/test-ledger.md` in this repository.
+
+- Version 1: manual tests 1 to 6 and 12 (hold gives 1; close, client kill and ping timeout give
+  0; daemon killed while held gives 0 on restart; another user is refused).
+- Lid closed on battery for 11 minutes during a stream held through the daemon: no sleep.
+- Lid sleep (manual test 11, first part): the Mac slept 5 s after the stream ended on power and
+  10 s after on battery. No second request, no fault.
+- Version 2, installed and updated by the host over version 1: password dialog, the old daemon
+  stopped and set 0, the installed file equals the bundled one.
+- Version 2 on demand: launchd starts it at the first stream, `power on` at hold, `power off` at
+  stream end, `idle exit after 30s`, the socket stays.
+- Removal from the host, then a fresh install: files, plist, job and `/var/run/deckwire` gone;
+  afterwards the socket is `srw-------` and owned by the user.
+- Reboot: `SleepDisabled` 0, socket and folder back, the helper ran once and left after 30 s.
+
 ## Not verified
 
-Everything that needs root. Checked only by tests with the fake `pmset`:
+Checked only by tests with the fake `pmset`, never on a device:
 
-- Real `pmset -a disablesleep 1/0` from the daemon, and that IORegistry `SleepDisabled` changes
-  within the 2 s read-back window. If it lags longer, every hold fails safe with
-  `off error power-on-failed`.
-- Version 2 in the system domain: socket activation, `SockPathOwner`, idle exit and restart were
-  tested only in the user's own domain with the test build. Whether launchd makes the missing
-  `/var/run/deckwire` at boot in the system domain is assumed (manual test 7 checks it).
-- `--install` and `--uninstall` as root: tested only against a fake prefix and a fake `launchctl`.
-  Update over version 1, `AssociatedBundleIdentifiers` in Login Items, and the "Background Items"
-  approval are not seen yet.
-- Peer-uid refusal for another user (manual test 12).
+- Reboot while held, and the boot reset after a power loss (manual tests 7 and 8).
+- The battery floor on a real drain (manual test 9). Never test by draining to 0.
 - `ProcessInfo.thermalState` inside a root daemon under real heat. Never forced.
-- Battery percent from IOPS on battery power, and the 5% stop on a real drain. Never test by
-  draining to 0.
-- What macOS does with `SleepDisabled = 1` at critical battery or thermal "sleeping" level. Unknown;
-  that is why the daemon stops first.
-- Lid-closed play with `disablesleep 1` set by hand worked on 2 December 2026 (one short run). Not yet
-  through this daemon.
-- `pmset sleepnow` from the root daemon while other apps hold idle-sleep assertions. Expected to
-  sleep (it is a forced request, not idle sleep), not yet seen.
+- What macOS does with `SleepDisabled = 1` at critical battery or thermal "sleeping" level.
+  Unknown; that is why the daemon stops first.
+- The desk check (manual test 11, last part): external display, lid closed before the stream.
+- Update and remove refused during a stream (exit 75, manual test 13).
+- `AssociatedBundleIdentifiers` in Login Items and the "Background Items" approval: not recorded.
+- The launchd test with `LIDAWAKE_REQUIRE_LAUNCHD=1` on the test Mac.
+- IORegistry `SleepDisabled` lagging more than the 2 s read-back window. If it does, every hold
+  fails safe with `off error power-on-failed`.
 
 ## Residual risks
 

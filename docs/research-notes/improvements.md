@@ -1,5 +1,7 @@
 # What can still be made better (2 December 2026)
 
+> Written on 2 December 2026, before the items were tried. Since then: 1 is in use on the test Deck, 2 is built (large packets, burst delivery), 3 made no difference, 7 is host patch 18. Results: [`test-ledger.md`](../test-ledger.md).
+
 Research only. Nothing was changed or run on the Mac or the Deck.
 
 - Start state: cable, 4:4:4 SDR, 599 Mbit/s, loss 0.00%, end-to-end 26.5 ms p50 = host 9.7 + network 2.4
@@ -19,8 +21,8 @@ Research only. Nothing was changed or run on the Mac or the Deck.
 |---|---|---|---|---|---|
 | 1 | Client: turn off the slot hold (`PUNKTFUNK_VRR_PACE=0`) | 0 to 8 ms end-to-end, depends on phase; about 4 ms [guess] | setting (Flatpak env) | judder when the two clocks drift across the latch | 5 min A/B: overlay e2e p50/p95, presented, judder in a slow pan |
 | 2 | Jumbo frames on the cable (MTU 9000 both ends) + `PUNKTFUNK_DELIVERY=burst` | host pace 4.2 → about 1 to 1.5 ms; e2e −2 to −3 ms [guess from measured per-packet cost] | small patch (Deck plugin) + Mac setting | medium: macOS NCM driver may refuse; wrong MTU = video loss | `perf` line: `pace_us_p50` ≤ 2000 and `sealed_pkts` about 1/6, loss 0.00% |
-| 3 | macOS Game Mode off (or WoW windowed) in busy 4:4:4 scenes | busy `new_fps` 71–79 → ≥ 86 if Game Mode is the cause; unknown | setting | WoW's own fps may drop | same busy scene, 2 min each: `wait_us` p50/p99, `new_fps` |
-| 4 | WoW's own frame queue: Low Latency Mode, triple buffering off, fps cap 90 | 0 to 11 ms input-to-photon (one game frame) [guess] | setting (in game) | low | 240 fps phone video, 10 jumps each, frames from press to motion |
+| 3 | macOS Game Mode off (or the game windowed) in busy 4:4:4 scenes | busy `new_fps` 71–79 → ≥ 86 if Game Mode is the cause; unknown | setting | The game's own fps may drop | same busy scene, 2 min each: `wait_us` p50/p99, `new_fps` |
+| 4 | The game's own frame queue: Low Latency Mode, triple buffering off, fps cap 90 | 0 to 11 ms input-to-photon (one game frame) [guess] | setting (in game) | low | 240 fps phone video, 10 jumps each, frames from press to motion |
 | 5 | Tearing: client `vsync: false` + SteamOS "Allow Tearing" | 3 to 8 ms [guess] | setting | a visible tear line rolling slowly | overlay e2e and display split; owner looks for the tear |
 | 6 | Steam Input trackpad smoothing off in the Deck layout | unknown | setting | low | same phone-video test with a fast trackpad flick |
 | 7 | Missed click: one debug line where the host swallows a press | diagnosis only | tiny patch | none | next missed click: log shows which drop point fired |
@@ -57,7 +59,7 @@ read-only checks), 3 (one click, may remove the busy-scene drops).
   anyway. Mac and Deck run at almost the same rate, so that phase stays put for a long time and drifts
   slowly. Gain is large when frames arrive just after a latch, small when just before. When the phase
   drifts across the deadline, frames alternate between hit and miss: judder for some seconds.
-- **Test:** WoW, same spot, 5 min with and 5 min without. Read the overlay every 30 s.
+- **Test:** the game, same spot, 5 min with and 5 min without. Read the overlay every 30 s.
   - Pass: e2e p50 down ≥ 2 ms, presented ≥ 89, `unshown`/`replaced` in the "present:" line not
     rising, owner sees no new judder in a slow camera pan.
   - Drop if: judder episodes appear, or e2e falls < 1 ms.
@@ -118,21 +120,21 @@ read-only checks), 3 (one click, may remove the busy-scene drops).
   (`pf:crates/host/punktfunk-host/src/native/stream/encode.rs:112,810`); it fired 5 times on
   1 December [measured, log "encode behind cadence"]. For PyroWave it only refuses bitrate climbs
   (`native/control/rate.rs:62`).
-- **Change:** setting only. With WoW full screen on the virtual display, use the Game Mode menu bar
-  item, "Turn Off Game Mode". Variant B: WoW windowed. Variant C: one graphics-quality step lower in WoW.
+- **Change:** setting only. With the game full screen on the virtual display, use the Game Mode menu bar
+  item, "Turn Off Game Mode". Variant B: The game windowed. Variant C: one graphics-quality step lower in the game.
 - **Test:** the same busy scene (a capital city at a busy hour), 2 min per variant. Host log
-  (`RUST_LOG=info,pf_encode=debug` is already set): `wait_us` p50/p99, `new_fps`; WoW's fps counter.
-  - Pass: busy `new_fps` ≥ 86 and `wait_us` p99 < 11 ms, WoW ≥ 80 fps.
-  - Drop if: `wait_us` changes < 1 ms, or WoW's fps falls more than the stream gains.
+  (`RUST_LOG=info,pf_encode=debug` is already set): `wait_us` p50/p99, `new_fps`; the game's fps counter.
+  - Pass: busy `new_fps` ≥ 86 and `wait_us` p99 < 11 ms, the game ≥ 80 fps.
+  - Drop if: `wait_us` changes < 1 ms, or the game's fps falls more than the stream gains.
 - **Adaptive fallback to 4:2:0: not worth it.** Bitrate hardly changes our GPU time (STATUS bench),
   and chroma is fixed in the Welcome, so a switch means a new session. The owner did not notice the
   drops.
 
-## 4. WoW's own frame queue (outside the overlay's numbers)
+## 4. The game's own frame queue (outside the overlay's numbers)
 
-- **Today:** the overlay starts at capture. Frames WoW holds before macOS composites them are not
-  counted. Not read in any source; WoW is closed.
-- **Change [guess]:** in WoW Graphics: Low Latency Mode = Built-in, Triple Buffering off, Max
+- **Today:** the overlay starts at capture. Frames the game holds before macOS composites them are not
+  counted. Not read in any source; the game is closed.
+- **Change [guess]:** in the game Graphics: Low Latency Mode = Built-in, Triple Buffering off, Max
   Foreground FPS = 90, V-Sync on (the display is 90 Hz; tearing cannot reach the capture anyway).
 - **Test:** phone in 240 fps slow motion, filming the Deck. Press jump 10 times per setting; count video
   frames from the press to the first motion. Pass: median ≥ 3 phone frames (12 ms) lower. Drop if no change.

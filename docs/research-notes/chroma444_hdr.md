@@ -1,5 +1,7 @@
 # 4:4:4 and HDR for the PyroWave stream from the Mac
 
+> Written on 1 December 2026, before host patches 11 (HDR) and 12 (4:4:4) existed. Both are built and run on the devices now; see [`STATUS.md`](../../STATUS.md).
+
 Research notes, 1 December 2026. Read-only study of the sources. Nothing here was run on hardware.
 
 - `pf:` = `.upstream/punktfunk` at `4fb9261` (Punktfunk 0.48.0). `pw:` = `.upstream/pyrowave` at
@@ -215,7 +217,7 @@ Test on the device:
 - Host log: `encode bit depth bit_depth=10 session_hdr=true display_hdr=true`; first buffer
   `format=xf20 … matrix=ITU_R_2020`.
 - Deck client log: no "tone-mapped to SDR" line; swapchain `hdr10_format=Some(…HDR10_ST2084…)`.
-- Look: an HDR test pattern or WoW with HDR; SDR desktop white not grey and not blinding.
+- Look: an HDR test pattern or the game with HDR; SDR desktop white not grey and not blinding.
 - Perf: `PUNKTFUNK_PERF=1` GPU times; capture stats `lift_us` (`pf-capture/src/macos/mod.rs:745`).
   Target: still 85+ fps, no loss at 212 Mbit/s.
 
@@ -251,7 +253,7 @@ Test on the device:
 - Host log: `encode chroma chroma=Yuv444`; rate pin about 300 Mbit/s.
 - Look: red, blue and magenta text on dark and light backgrounds; compare 4:2:0 and 4:4:4
   screenshots of the same screen.
-- Perf: Mac GPU time (test 4 had 0.55 ms median at 4:2:0 with WoW); Deck frame pacing, since 4:4:4
+- Perf: Mac GPU time (test 4 had 0.55 ms median at 4:2:0 with the game); Deck frame pacing, since 4:4:4
   leaves direct scanout for the CSC pass.
 
 ## Change list C: 4:4:4 + HDR (only if wanted after A and B)
@@ -286,7 +288,7 @@ Test on the device:
 - PyroWave Metal 4:4:4 encode time and the Deck's 4:4:4 CSC pass cost at 90 fps: never run.
   Test 4 measured 4:2:0 only. **unknown**
 - HDR picture: SDR content is streamed at 203 nits white; the Deck OLED tone-maps PQ above its
-  peak. How WoW looks in HDR on macOS is **unknown**.
+  peak. How the game looks in HDR on macOS is **unknown**.
 - Chroma siting: the lift pass averages 2×2 (centre); the stamp says LEFT. The client reads
   neither bit, so at most a half-pixel chroma shift. **[inference]** from `white.rs:56-79`,
   `pyrowave_wire.rs:25-40`, `video_pyrowave.rs:9-10`

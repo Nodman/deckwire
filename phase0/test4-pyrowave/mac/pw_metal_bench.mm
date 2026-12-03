@@ -1,6 +1,6 @@
 // pw_metal_bench.mm - deckwire Phase 0, test 4: PyroWave Metal encoder round trip and timing.
 //
-// Built and run on a hosted macOS 26 VM by CI (deckwire-mac-tools workflow); not yet run on real hardware.
+// Built and run on a hosted macOS 26 VM by CI (deckwire-mac-tools workflow); results from the real Mac and Deck: docs/test-ledger.md.
 //
 // What it does, per bitrate (default 100,150,200,300,400 Mbit/s at 90 fps):
 //   1. Write pass: encodes every source frame once from an NV12 full-range IOSurface with
@@ -400,7 +400,7 @@ static void usage()
 		"  --mtu N              packet boundary for the timed packetize, bytes (default 1400; 0 = skip)\n"
 		"  --no-verify          skip the Metal self-decode and PSNR in the write pass\n"
 		"  --no-pass-report     skip the separate per-pass GPU timestamp run at the end\n"
-		"  --label TEXT         free text stored with the results, e.g. idle or wow-running\n"
+		"  --label TEXT         free text stored with the results, e.g. idle or game-running\n"
 		"\n"
 		"Budget per frame = Mbit/s * 1e6 / 8 / fps, rounded down to a multiple of 4.\n"
 		"Writes DIR/metal_<mbps>mbps.pwv1, DIR/manifest.json, DIR/timing.csv, DIR/summary.json.\n"

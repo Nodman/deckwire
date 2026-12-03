@@ -1,5 +1,7 @@
 # Custom pipeline engineering: Steam Deck as a low-latency wired display + controller for an Apple Silicon Mac (capture -> encode -> transport -> decode -> present, plus input/audio return)
 
+> Research note of 26 November 2026, from before anything was built. Not updated since; some of it is overtaken. What is true now: [`STATUS.md`](../../STATUS.md).
+
 Research date: 2026-11-26. Conventions used below:
 - "Cited Findings" = stated by the linked source. Where I only saw a search-result summary of the page (the page itself did not load), the item is tagged **[snippet-only]**.
 - "Inferences" = my own engineering reasoning/estimates, tagged **[estimate]** where numeric. Items tagged **[background, unverified this session]** come from my prior knowledge and were not re-checked against a source today.
@@ -53,7 +55,7 @@ CGVirtualDisplay works and is widely used, but it is private, and the best-infor
 ### Inferences
 - If the 60 Hz cap still holds on macOS 26, three workarounds exist: (a) run the game on the MacBook Pro's built-in 120 Hz ProMotion panel at a scaled 16:10 mode and capture that (SCK is documented up to 120 fps there) and decimate 120 -> 90 (judder) or run the Deck at 60; (b) plug a real display or an HDMI/DP "dummy plug" whose EDID advertises 1280x800@90 so WindowServer runs a genuine 90 Hz CVDisplayLink; (c) accept 60 Hz, which is the LCD Deck's maximum anyway. **[estimate/engineering judgement]**
 - The MacBook Pro's native panel is 16:10, the same aspect ratio as the Deck, so a mirrored or scaled capture needs no letterboxing.
-- A 2560x1600 HiDPI virtual mode downscaled to 1280x800 gives supersampling but quadruples GPU cost; for WoW it is better to render at 1280x800 (or use the game's own render scale).
+- A 2560x1600 HiDPI virtual mode downscaled to 1280x800 gives supersampling but quadruples GPU cost; for the game it is better to render at 1280x800 (or use the game's own render scale).
 - A virtual display has no physical vblank; a game with vsync on is paced by WindowServer's virtual refresh; with vsync off the game renders unthrottled but only composited frames are capturable.
 - Private API risk: used by shipping products for years (BetterDisplay, Sunshine forks), so breakage risk per macOS release is real but historically low; the tool cannot be App Store distributed.
 
@@ -67,7 +69,7 @@ CGVirtualDisplay works and is widely used, but it is private, and the best-infor
 ## 3. Hooking / injecting into the game (excluded)
 
 ### Takeaway
-Excluded by constraint: injecting into or hooking the WoW process to grab frames is not acceptable (anti-cheat / ToS), and this repo's own rules reject anything that bypasses anti-tamper checks. All designs below use OS-level display capture only.
+Excluded by constraint: injecting into or hooking the game process to grab frames is not acceptable (anti-cheat / ToS), and this repo's own rules reject anything that bypasses anti-tamper checks. All designs below use OS-level display capture only.
 
 ### Cited Findings
 - None sought; this is a constraint from the assignment and from the repository's AGENTS.md, not a researched finding.
@@ -239,9 +241,9 @@ Exposing the Deck's controls as a USB HID function alongside the video link is f
 - VirtualHere: forum users note the Deck is a Linux PC that can run the VirtualHere Linux server and that its internal "Steam controller" could be redirected; VirtualHere users/support say macOS clients are "more sensitive to latency" and need Ethernet rather than Wi-Fi. No confirmed Deck-to-Mac test or latency figure. — [VirtualHere forum node/4079](https://virtualhere.com/node/4079); [VirtualHere forum node/1056](https://virtualhere.com/node/1056)
 
 ### Inferences
-- WoW is a keyboard-and-mouse game first. A composite HID gadget with **boot keyboard + mouse + gamepad** (what deckjoy already does) guarantees a working path: Deck buttons mapped to keys, trackpad/right stick to mouse, exactly like Steam Input desktop layouts. Keyboard/mouse HID needs no macOS framework support at all. **[engineering judgement]**
+- The game is a keyboard-and-mouse game first. A composite HID gadget with **boot keyboard + mouse + gamepad** (what deckjoy already does) guarantees a working path: Deck buttons mapped to keys, trackpad/right stick to mouse, exactly like Steam Input desktop layouts. Keyboard/mouse HID needs no macOS framework support at all. **[engineering judgement]**
 - For true gamepad semantics on the Mac, the options ranked by likelihood of working driverlessly: (1) present the exact VID/PID and report descriptor of a DualSense or DualShock 4 (plain HID over USB; must also answer the feature-report queries the host driver sends, e.g. calibration/pairing info, which newer kernels' `f_hid` GET_REPORT handling or a FunctionFS HID implementation can do **[background, unverified]**); (2) Nintendo Switch Pro Controller over USB (needs its vendor handshake emulated); (3) Xbox wired (non-HID GIP protocol, possible via FunctionFS but more work, and only on macOS 15+); (4) generic HID gamepad (works for IOKit/SDL/Steam-style consumers, unreliable for GameController). All four are **untested on macOS in any source I found**.
-- Whether WoW's macOS client reads controllers via GameController or raw HID was not researched; if it uses GameController, option (1) or keyboard/mouse mapping is needed.
+- Whether the game's macOS client reads controllers via GameController or raw HID was not researched; if it uses GameController, option (1) or keyboard/mouse mapping is needed.
 - Reading Deck inputs: simplest is to run the client as a non-Steam game and read the Steam Input virtual pad through SDL/evdev (gets gyro/trackpads/back buttons via Steam's configurator); the alternative is hidraw on 28DE:1205 with Steam's grab disabled.
 - **[estimate]** Latency: HID interrupt endpoint polled every 1 ms (or 125 µs at high speed) + evdev read + report write, i.e. ~1-2 ms on top of the Deck controller's own scan rate; this is better than Bluetooth pads and far better than any network-injected virtual controller. No measurement found.
 - VirtualHere/usbip would forward the raw 28DE:1205 device, which macOS has no driver for (Steam on the Mac would have to claim it); it adds a network hop and licensing. The HID gadget approach is cleaner.
@@ -341,7 +343,7 @@ The architecture has strong precedents: Oculus/Quest Link (PC renders, headset i
 - I recall open reverse-engineering of Quest Link's XRSP running over USB bulk endpoints via libusb (a Linux "XRSP host" project), but could not retrieve a source this session; the only XRSP document found describes it over TCP. **[background, unverified; sources conflict]**
 - No measured Quest Link/Steam Link wired bitrate-vs-latency data from a neutral party.
 - No "Sunshine over USB tethering" write-up with numbers was found, and no Looking Glass network/USB variant.
-- Whether Steam Remote Play can host from macOS with PyroWave *encoding* (and stream a non-Steam game such as WoW) is unconfirmed.
+- Whether Steam Remote Play can host from macOS with PyroWave *encoding* (and stream a non-Steam game) is unconfirmed.
 
 ---
 
