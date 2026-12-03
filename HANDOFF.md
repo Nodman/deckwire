@@ -114,43 +114,37 @@ owner asked that every console workaround found in testing is added there at onc
   Recommended: keep the Sony identity and the grab, and let the plugin make a uinput mouse on the
   Deck that the Punktfunk client sends to the Mac. It lists a three-step hardware test.
 
-## State on 3 December, 22:00 (read this first)
+## State on 4 December, 00:30 (read this first)
 
-- **Passed on the device this evening:** host patches 23 to 25 and helper v2 (a75d703):
-  install, update and remove from the menu bar with the password dialog, start on demand,
-  idle exit after 30 s, lid test, reboot, Xbox Elite as the default pad. Details in
-  `STATUS.md`, entry "Device-verified on 3 December, evening".
-- **Merged to `main`:** `patch-25` (holds 23, 24, `helper-ondemand`), `plugin-061`.
-- **Installed now:** Mac host = patches 1 to 25 (`app-25`; backups `backup-patch23.app` and
-  older in `~/deckwire-phase0/host-builds/`); helper v2 installed by the host; Deck plugin
-  0.6.1 ("Deckwire"). Toggle on. `host.env`: perf 1, bpp 4, burst.
-- **Signing a host build:** sign `Frameworks/libPunktfunkHostUI.dylib`, `Helpers/bun`
-  (`signing/bun.ent`), `Helpers/deckwire-lidawake` (`--identifier
-  io.github.deckwire.lidawake`, no entitlements), then the app (`signing/host.ent`); all with
-  `--options runtime --timestamp=none`. In zsh use a function, not a `$S` variable.
+- **Passed on the device on 3 December:** host patches 23 to 27, helper v2 (a75d703), plugin
+  0.6.1. Details in `STATUS.md`: entry "Device-verified on 3 December, evening", items 21 to 25.
+- **Merged to `main`:** everything. Only `main` exists on GitHub (merged branches deleted).
+- **Installed now:** Mac host = patches 1 to 27 (build of 0422f7a, `app-27-final` in
+  `~/deckwire-phase0/host-builds/`, backup `backup-patch25.app`); helper v2 installed by the
+  host; Deck plugin 0.6.1 ("Deckwire"). Lid switch on. `host.env`: the bpp and delivery lines
+  are commented out; the host's cable defaults apply. PyroWave quality field: empty (Automatic).
+- **Host behaviour now:** cable session = bpp 4 and burst by itself; the web console field
+  "PyroWave quality override" (Host settings → Video) outranks it; env on top. No USB 2 cap
+  (built, dropped; item 22).
+- **Signing a host build:** take the last signed app, replace `Contents/MacOS/punktfunk-host`
+  and `Contents/Resources/web/.output`, then sign only the app bundle (`signing/host.ent`,
+  `--options runtime --timestamp=none`). Do not re-sign the helper: its file must stay equal to
+  the installed one or the panel offers an update. A new helper or HostUI dylib is signed first
+  (`--identifier io.github.deckwire.lidawake` for the helper, no entitlements).
+- **Cleanup done on 3 December:** Deck has only `~/deckwire` (on `main`); the firmware backup
+  `AmdSetup.original` is in `~/homebrew/settings/deckwire/`. Mac: old work copies, test folders
+  and old builds removed.
 - **Next:**
-  - 4:4:4 frame dips: owner tries GPU headroom or a 90 fps cap in WoW; then read the patch 23
-    counters. See `STATUS.md`, "4:4:4 frame dips".
-  - Later host patch: built-in bpp 4 and burst (item 21), web console hint for `no-helper`,
-    Mac cable MTU (item 17).
-- **Built after 22:00:** host patches 26 and 27 (branch `patch-26`). Device, one run on an
-  earlier build: cable default and a saved 2.0 applied. The final build (/30 rule, empty
-  Automatic field, no USB 2 cap) is not run on the device. CI: pending.
-  - 26: bpp 4 and burst are the default on a cable session (both cable addresses and a /30 on
-    the Mac's interface); `host.env` still wins. Burst applies to H.265 and AV1 too.
-  - 27: the web console's "PyroWave quality override" (Host settings → Video) outranks the
-    cable default and the client, on Wi-Fi too; empty = Automatic; Reset empties it. The host
-    says so at start when a value is saved. Needs the new web payload.
-  - USB 2 cable: no cap in the host (built, then dropped; `STATUS.md` item 22). Save 2.0 in
-    the console for a calm stream.
-  - Unsigned outputs in `~/deckwire-phase0/host-builds/`: `punktfunk-host-26`,
-    `punktfunk-host-27`, `web-27/.output` (goes to `Contents/Resources/web/.output`). HostUI
-    dylib and its bundle are unchanged from 25.
-  - Device test: remove the bpp and delivery lines from `host.env`, stream, read the log line
-    `session quality and delivery chosen`; then save a value in the console, start a new
-    session, press Reset, start another.
-- **Still open on the device:** Cancel and wrong password in the helper dialog, battery floor,
-  desk check, "Sleep host" really sleeps, toasts over a stream.
+  - Repository cleanup for sharing: remove `HANDOFF.md` and `AGENTS.md` from the repo, drop
+    `docs/plan.md`, short "what is verified" page with the long ledger moved to `docs/`,
+    rewrite the two long READMEs (`deck-plugin/`, `mac-host/`) to what is true now.
+  - Local leftovers: `~/deckwire-phase0/src26` (14 GB), `~/repos/deckwire-patch26`, old
+    `host.env` backups, then `~/repos/deckwire-src` (old repository; sessions start in
+    `~/repos/deckwire` from now on).
+  - 4:4:4 frame dips: a frame limit helps at 60 Hz; not yet measured at 90 Hz with the patch 23
+    counters.
+  - Open on the device: one stream on the 0422f7a build, Cancel and wrong password in the
+    helper dialog, battery floor, desk check, "Sleep host" really sleeps, toasts over a stream.
 
 ## State on 3 December, 14:30 (history)
 
