@@ -332,15 +332,31 @@ jobs:
           echo "BUN=$BUN" >> "$GITHUB_ENV"
           bash scripts/ci/retry.sh 3 sh packaging/macos/build-payloads.sh -u "$BUN" -o "$RUNNER_TEMP/payloads"
 
+      # Same job and checkout as the bundled helper, so the tested source is the shipped one.
+      # LIDAWAKE_REQUIRE_LAUNCHD stays unset: a runner that cannot bootstrap a job skips that test.
+      - name: Lid-awake helper tests (unit, end to end with a fake pmset, release checks)
+        run: bash repo/mac-host/lidawake/test.sh
+
+      - name: Lid-awake helper, release build (the menu bar installs it)
+        run: |
+          swiftc -swift-version 5 -O -parse-as-library -target arm64-apple-macos15 \
+            repo/mac-host/lidawake/lidawake.swift -o "$RUNNER_TEMP/deckwire-lidawake"
+          if grep -q LIDAWAKE_TEST "$RUNNER_TEMP/deckwire-lidawake"; then
+            echo "::error::the helper contains test hooks"; exit 1
+          fi
+
       - name: Bundle, ad-hoc signed
         working-directory: pf
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           APP="$(sh packaging/macos/bundle.sh -b target/release/punktfunk-host -i - -v "$VERSION" \
-            -o "$RUNNER_TEMP/dist" -u "$BUN" -w "$RUNNER_TEMP/payloads")"
+            -o "$RUNNER_TEMP/dist" -u "$BUN" -w "$RUNNER_TEMP/payloads" -k "$RUNNER_TEMP/deckwire-lidawake")"
           echo "APP=$APP" >> "$GITHUB_ENV"
           codesign -dv --verbose=2 "$APP" 2>&1 | head -20
+          codesign -dv "$APP/Contents/Helpers/deckwire-lidawake" 2>&1 | grep -x 'Identifier=io.github.deckwire.lidawake'
+          HV=$("$APP/Contents/Helpers/deckwire-lidawake" --version | awk '$1 == "deckwire-lidawake" { print $2 }')
+          [ "${HV:-0}" -ge 2 ] || { echo "::error::bundled helper version '${HV}', want 2 or later"; exit 1; }
           "$APP/Contents/MacOS/punktfunk-host" --version
 
       - name: Package the app and its note

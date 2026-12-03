@@ -21,7 +21,7 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 
 | Path | What |
 |---|---|
-| `patches/0001…0022-*.patch` | The series, from `git format-patch --zero-commit --no-signature`, in order |
+| `patches/0001…0025-*.patch` | The series, from `git format-patch --zero-commit --no-signature`, in order |
 | `apply.sh` | Applies the series onto a clean checkout of the pin, as commits on a branch. POSIX `sh`; on failure it puts the checkout back as it found it |
 | `ci/decode_check.mm`, `ci/build-decode-check.sh` | Decodes PyroWave AUs with upstream's Metal decoder and compares them with the input (PSNR per plane, and against swapped chroma). `--p010` checks the HDR smoke test's 10-bit dump, `--yuv444` the 4:4:4 one. CI and owner tool, not part of the series |
 | `ci/relax-gpu-family.sh` | **CI only:** lets a Mac2-family (paravirtual) GPU past upstream's Apple7 gate. Never in a build for a real Mac |
@@ -53,6 +53,9 @@ and [Still to verify on the Mac](#still-to-verify-on-the-mac).
 | 20 | `feat(host): serve a read-only Mac status on the deckwire cable` | macOS only. `GET /deckwire/v1/status` on port 47970 (`PUNKTFUNK_DECKWIRE_STATUS_PORT`, 0 = off) answers one JSON object for the Deck's panel: battery, CPU and GPU load, thermal state, chip and battery temperature, lid, live sessions, host version, patch count. Only a connection with both ends on the cable /30 is answered; anything else is closed. A sampler thread at background QoS refreshes it every 5 s (about 3 ms CPU a tick). Chip and battery temperature use the private `IOHIDEventSystemClient`, in one module that is easy to drop. See [Mac status endpoint](#mac-status-endpoint-patch-20) |
 | 21 | `feat(host): keep a streaming Mac awake with the lid closed` | macOS only. With `PUNKTFUNK_LID_AWAKE` on (default off; also a console toggle; on applies next session, off within 10 s), the first native session holds the deckwire lid-awake helper's socket and the last one closes it: its own refcount, connect and pings on a thread. A host Sleep action drops the hold first and waits up to 3 s for `SleepDisabled` to clear. When every holding session is stopping, the hold ends (a wedged stream thread cannot keep it). The status endpoint's `lid_awake` now reports the setting, the state (`off`, `on`, `refused`, `stopping`, `no-helper`) and the helper's reason; `patches` is 21. GameStream sessions do not hold. See [Lid-closed play](#lid-closed-play-patch-21) |
 | 22 | `feat(host/macos): lid-closed switch in the menu bar panel` | macOS only. The menu bar panel gets the lid-closed switch beside Start at Login. It reads and patches `lid_awake` through `/api/v1/host/settings`, the web console's own path. Turning it on shows the safety warning first (Cancel, Turn On); off asks nothing. Without the helper's socket the switch cannot turn on and says the helper is missing. A line shows the live state from `/api/v1/status`, which now carries `lid_awake` (setting, state, reason) for the operator only, not for paired devices. A failed settings read keeps the switch; closing the panel drops a pending turn-on question |
+| 23 | `feat(capture/macos): count what ScreenCaptureKit delivers per window` | *Diagnosis only.* Every 2 s under `PUNKTFUNK_PERF`, a `capture source` line: the window's ScreenCaptureKit frames by status (`complete`, `idle`, `blank`, `suspended`, `other`), display-time gaps over 1.5 periods (`gaps`) and the refreshes in them (`missed`), and complete frames replaced in the one-deep mailbox before the loop took them (`replaced`). `missed` ≈ `idle`: the screen had nothing new; `missed` ≫ `idle`: frames were skipped before delivery. No behaviour change. Also raises the status page's `patches` to 23 (patch 22 left it at 21) |
+| 24 | `feat(host/macos): install the lid-awake helper from the menu bar` | macOS only. The menu bar panel installs, updates and removes the lid-awake helper. Root runs one fixed script: copy the bundled `Contents/Helpers/deckwire-lidawake` into a root-owned folder, check the copy with `codesign --verify --strict -R` (the running host's team, read from the kernel, and identifier `io.github.deckwire.lidawake`; only an ad hoc host pins the helper's cdhash), then run the copy's `--install --uid` or `--uninstall`. Refused before the password dialog when the app on disk no longer matches the running one, its seal is broken, or it names another team. Password dialog through `NSAppleScript` `do shell script … with administrator privileges`, the script under `env -i`. Update offered, never forced; Update and Remove only while no stream holds the Mac awake; Remove turns the setting off after it succeeds. `bundle.sh -k <helper>` bundles and signs it, and refuses a test build or a helper below version 2. The host reports a helper that does not answer 15 s after `hold` as `no-helper` / `helper not answering`. Installs helper version 2 (`mac-host/lidawake/`, `--install --uid <uid> --bundle-id <host's id>`); a bundled helper below version 2 keeps the patch 22 behaviour. Exit codes 64–77 are the helper's, 90–93 the root script's (stage folder, copy, signature, action); each has a short panel text |
+| 25 | `feat(host/macos): give a Steam Deck the Xbox Elite` | macOS only. A Steam Deck (Automatic or the Steam Deck choice; the client sends `steamdeck`) gets the Xbox Elite instead of the DualSense Edge: GameController reads its four paddles (patch 17: R4/R5/L4/L5 → `paddleButton1…4`), the Edge's it does not. Loses gyro, trackpads, lights and the `…` button. `PUNKTFUNK_GAMEPAD=dualsenseedge` in `host.env` keeps the Edge, `dualsense` a plain DualSense; the client's DualSense choice still gets the Edge. Xbox and Elite choices and other OSes unchanged. Status `patches` 25 |
 
 ## On the Mac: get the app, run it, stream
 
@@ -218,23 +221,28 @@ HDR (patch 11) is on by default once the client asks for it:
   buffer `format=BGRA`. With `PUNKTFUNK_PERF=1`: `pyrowave-metal 4:4:4 conversion per frame (no CPU wait)`
   with `cpu_us` and `gpu_us`.
 
-Gamepad (patches 15 to 17): the client's **Controller type** picks the pad. On macOS:
+Gamepad (patches 15 to 17, 25): the client's **Controller type** picks the pad. On macOS:
 
 | Client choice | Pad on the Mac | Deck back buttons L4/R4/L5/R5 |
 |---|---|---|
-| Automatic (a Deck sends `steamdeck`), DualSense, DualSense Edge, and every type macOS cannot build | DualSense Edge | Kept, as raw HID: L4/R4 → Edge back left/right, L5/R5 → Edge Fn left/right. Games that read the pad themselves (SDL, WoW) see them; Apple's GameController lists no paddles for the Edge |
+| Automatic or Steam Deck on a Deck (the client sends `steamdeck`), patch 25 | Xbox Elite Series 2 (`0B05`) | Kept, in GameController too: `paddleButton1…4` = R4, R5, L4, L5. SDL reads the same |
+| DualSense, DualSense Edge, and every other type macOS cannot build | DualSense Edge | Kept, as raw HID: L4/R4 → Edge back left/right, L5/R5 → Edge Fn left/right. Games that read the pad themselves (SDL, WoW) see them; Apple's GameController lists no paddles for the Edge |
 | Xbox Elite | Xbox Elite Series 2 (`0B05`) | Kept, in GameController too: `paddleButton1…4` = R4, R5, L4, L5. SDL reads the same |
 | Xbox One, Xbox 360 | Xbox One S / Xbox Wireless | Dropped |
 | DualShock 4 | DualShock 4 | Dropped |
 | Switch Pro, Joy-Con pair, Switch 2 pads | Switch Pro | Dropped |
 
-- Xbox Elite against the Edge: A/B/X/Y glyphs and GameController paddles. It loses touchpad,
-  touchpad click, motion, lights, adaptive triggers, speaker and microphone. Rumble works,
-  trigger motors included. The Deck's `…` button has no slot on it.
-- `PUNKTFUNK_GAMEPAD=dualsense` in `host.env`: a plain DualSense instead of the host's Edge. A
-  client that chooses DualSense Edge still gets it. The web console does not show this row on
-  macOS; `host.env` sets it.
-- Log: `client gamepad served as a DualSense Edge`, or `honoring client gamepad request`.
+- Xbox Elite against the Edge: A/B/X/Y glyphs and GameController paddles. It loses the Deck's
+  gyro, both trackpads and their clicks, lights, adaptive triggers, speaker and microphone.
+  Rumble works, trigger motors included. The Deck's `…` button has no slot on it (the Edge
+  makes it Mute).
+- Gyro and touchpad on a Deck: choose DualSense in the client, or set
+  `PUNKTFUNK_GAMEPAD=dualsenseedge` in `host.env` to make the Deck default the Edge again.
+- `PUNKTFUNK_GAMEPAD=dualsense` in `host.env`: a plain DualSense instead of the host's Edge,
+  and for a Deck. A client that chooses DualSense Edge still gets it. The web console does not
+  show this row on macOS; `host.env` sets it.
+- Log: `client gamepad served as an Xbox Elite`, `client gamepad served as a DualSense Edge`,
+  or `honoring client gamepad request`.
 
 `PYROWAVE_PRECISION` (upstream's shader precision switch) is not a `PUNKTFUNK_` variable, so
 `host.env` cannot set it; run the binary from a terminal for that:
@@ -327,8 +335,11 @@ The host serves a small read-only status for the Deck's Decky panel. macOS only.
 
 Keeps the MacBook awake with the lid closed while the Deck streams. **Not verified on the device.**
 
-- Needs the root helper `deckwire-lidawake`: `mac-host/lidawake/` and its README (install with
-  `sudo ./install.sh`, which shows the warning). Without the helper nothing changes.
+- Needs the root helper `deckwire-lidawake`: `mac-host/lidawake/` and its README. Patch 24: the
+  menu bar installs it. Turning the switch on without it shows the warning, then the macOS
+  password dialog, then installs it and turns the switch on. "Update…" and "Remove helper…" sit
+  under the switch; a successful remove turns the switch off. Without a bundled helper of version 2, use `mac-host/lidawake/install.sh`.
+  Without the helper nothing changes.
 - Turn it on: the menu bar panel's switch **Stay awake with the lid closed while streaming**
   (patch 22; it shows the warning first), or web console → Settings → System, the same setting,
   or `PUNKTFUNK_LID_AWAKE=1` in `host.env`. Default off. No restart: turning it on applies to
@@ -359,6 +370,10 @@ Keeps the MacBook awake with the lid closed while the Deck streams. **Not verifi
   LIDAWAKE_FAKE_PMSET=mac-host/lidawake/tests/fake-pmset.sh cargo test -p punktfunk-host --bin
   punktfunk-host matches_the_real_helper -- --ignored`.
 - Check on the Mac: during a stream `pmset -g | grep SleepDisabled` → 1; after it → 0.
+- Known limits (patch 24):
+  - The password dialog and the root run block the menu bar's main thread until they end.
+  - Update runs while a stream is connected but does not hold the Mac awake (setting off, or a
+    GameStream session).
 
 ### 8. What to look for in the host log, in order
 

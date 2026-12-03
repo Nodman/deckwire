@@ -5,7 +5,12 @@
 import Foundation
 import IOKit
 import IOKit.ps
+import launch
 import os
+
+let HELPER_VERSION = 2
+let LABEL = "io.github.deckwire.lidawake"
+let DEFAULT_IDLE_EXIT_S = 30.0
 
 let BATTERY_FLOOR_PCT = 5
 let DEFAULT_SOCKET = "/var/run/deckwire/lidawake.sock"
@@ -71,6 +76,24 @@ func shouldSleep(held: Bool, readback: Bool?, lid: Lid?, desk: Bool?) -> Bool {
     guard !held, readback == false, let lid, lid.closed else { return false }
     if let desk { return !desk }
     return lid.causesSleep
+}
+
+// Reads `launchctl print` of a loaded job. nil when neither a pid nor a state line parses.
+func jobRunning(_ text: String) -> Bool? {
+    var state: String?
+    for line in text.split(separator: "\n") {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("pid = "), let pid = Int(t.dropFirst(6)), pid > 0 { return true }
+        if state == nil, t.hasPrefix("state = ") { state = String(t.dropFirst(8)) }
+    }
+    guard let state else { return nil }
+    return state == "running"
+}
+
+// Idle exit only when nothing is held, pending or unverified.
+func idleReady(conns: Int, applied: Bool?, sleepPending: Bool, followUpPending: Bool,
+               startPending: Bool, phase: Phase) -> Bool {
+    conns == 0 && applied == false && !sleepPending && !followUpPending && !startPending && phase == .normal
 }
 
 // nil exit code is normal only if the Mac slept while pmset ran.
@@ -241,7 +264,9 @@ func loud(_ s: String) {
 }
 
 // Runs a command with a hard timeout. Returns the exit code, or nil on spawn failure, signal or timeout.
-func runCommand(_ path: String, _ args: [String], timeout: Double) -> Int32? {
+final class Captured { var data = [UInt8]() }
+
+func runCommand(_ path: String, _ args: [String], timeout: Double, quiet: Bool = false, capture: Captured? = nil) -> Int32? {
     var pid: pid_t = 0
     let argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
     defer { argv.forEach { free($0) } }
@@ -256,14 +281,38 @@ func runCommand(_ path: String, _ args: [String], timeout: Double) -> Int32? {
     posix_spawnattr_setsigdefault(&attr, &all)
     posix_spawnattr_setsigmask(&attr, &none)
     posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
-    for fd: Int32 in 0...2 { posix_spawn_file_actions_addinherit_np(&fa, fd) }
-    guard posix_spawn(&pid, path, &fa, &attr, argv, environ) == 0 else { return nil }
+    var out: [Int32] = [-1, -1]
+    if capture != nil {
+        guard pipe(&out) == 0 else { return nil }
+        _ = fcntl(out[0], F_SETFL, O_NONBLOCK)
+        posix_spawn_file_actions_adddup2(&fa, out[1], 1)
+    }
+    for fd: Int32 in 0...2 {
+        if fd == 1 && capture != nil { continue }
+        if quiet && fd > 0 { posix_spawn_file_actions_addopen(&fa, fd, "/dev/null", O_WRONLY, 0) }
+        else { posix_spawn_file_actions_addinherit_np(&fa, fd) }
+    }
+    let spawned = posix_spawn(&pid, path, &fa, &attr, argv, environ) == 0
+    if capture != nil { close(out[1]) }
+    defer { if capture != nil { close(out[0]) } }
+    guard spawned else { return nil }
+    // Drain while waiting, so a full pipe cannot block the child.
+    func drain() {
+        guard let capture else { return }
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = read(out[0], &chunk, chunk.count)
+            if n <= 0 { return }
+            capture.data += chunk[0..<n]
+        }
+    }
     var status: Int32 = 0
     func reap(within: Double) -> Bool {
         let end = monotonicNow() + within
         while true {
+            drain()
             let r = waitpid(pid, &status, WNOHANG)
-            if r == pid { return true }
+            if r == pid { drain(); return true }
             if r < 0 && errno != EINTR { return false }
             if monotonicNow() > end { return false }
             usleep(10_000)
@@ -328,6 +377,8 @@ struct Config {
     var followUpDelay = DEFAULT_FOLLOWUP_DELAY_S
     var sleepDelay = DEFAULT_SLEEP_DELAY_S
     var startSleepDelay = DEFAULT_START_SLEEP_DELAY_S
+    var idleExit = DEFAULT_IDLE_EXIT_S
+    var idleExitForced = false  // test build: idle exit without a launchd socket
 }
 
 struct Power {
@@ -385,6 +436,8 @@ final class Daemon {
     var core: Core
     var applied: Bool?  // last state set and verified; nil = unknown, forces a new "off"
     var listenFD: Int32 = -1
+    var fromLaunchd = false
+    var idleSince: Double?
     var kq: Int32 = -1
     var bufs: [Int32: [UInt8]] = [:]
     var nextCheck = 0.0
@@ -416,7 +469,7 @@ final class Daemon {
         // Unreadable counts as on: a crash may have left it on.
         startWasOn = power.read() != false
         if power.set(false) { offDone("start") } else { loud("power off at start failed; retrying") }
-        do { try listen() } catch { fatal("listen: \(error)") }
+        openListener()
         nextCheck = monotonicNow() + cfg.check
         while true { loopOnce() }
     }
@@ -434,22 +487,40 @@ final class Daemon {
         }
     }
 
+    // launchd owns the socket; the release build never binds or unlinks it.
+    func openListener() {
+        var fds: UnsafeMutablePointer<Int32>?
+        var cnt = 0
+        let rc = withUnsafeMutablePointer(to: &fds) { p in
+            p.withMemoryRebound(to: UnsafeMutablePointer<Int32>.self, capacity: 1) { launch_activate_socket("Listeners", $0, &cnt) }
+        }
+        if rc == 0, let fds, cnt > 0 {
+            defer { free(fds) }
+            for i in 1..<max(cnt, 1) { close(fds[i]) }
+            listenFD = fds[0]
+            fromLaunchd = true
+            setFlags(listenFD)
+            note("socket from launchd")
+            return
+        }
+        #if LIDAWAKE_TEST_HOOKS
+        do { try listen() } catch { fatal("listen: \(error)") }
+        #else
+        // Exit 0: launchd must not restart it in a loop. The start reset already ran.
+        loud("no launchd socket (launch_activate_socket \(rc)); runs only as the installed LaunchDaemon")
+        shutdown(Stop(reason: "error", detail: "no-socket"), why: "no launchd socket", code: 0)
+        #endif
+    }
+
+    #if LIDAWAKE_TEST_HOOKS
     func listen() throws {
         let path = cfg.socketPath
         let dir = (path as NSString).deletingLastPathComponent
-        #if LIDAWAKE_TEST_HOOKS
-        let dirOwner = getuid(), dirMode: mode_t = 0o700
-        #else
-        let dirOwner: uid_t = 0, dirMode: mode_t = 0o755
-        #endif
-        if mkdir(dir, dirMode) != 0 && errno != EEXIST { throw Err("mkdir \(dir) errno \(errno)") }
+        if mkdir(dir, 0o700) != 0 && errno != EEXIST { throw Err("mkdir \(dir) errno \(errno)") }
         var st = stat()
-        guard lstat(dir, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR, st.st_uid == dirOwner else {
-            throw Err("\(dir) is not a directory owned by uid \(dirOwner)")
+        guard lstat(dir, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR, st.st_uid == getuid() else {
+            throw Err("\(dir) is not a directory owned by uid \(getuid())")
         }
-        #if !LIDAWAKE_TEST_HOOKS
-        guard lchmod(dir, dirMode) == 0 else { throw Err("chmod \(dir) errno \(errno)") }
-        #endif
         if lstat(path, &st) == 0 {
             guard (st.st_mode & S_IFMT) == S_IFSOCK else { throw Err("\(path) exists and is not a socket") }
             unlink(path)
@@ -476,6 +547,7 @@ final class Daemon {
         guard Darwin.listen(fd, 32) == 0 else { throw Err("listen errno \(errno)") }
         listenFD = fd
     }
+    #endif
 
     func setFlags(_ fd: Int32) {
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
@@ -506,6 +578,29 @@ final class Daemon {
         sync()
         lidSleep()
         sleepFollowUp()
+        idleCheck(monotonicNow())
+    }
+
+    func idleCheck(_ now: Double) {
+        guard fromLaunchd || cfg.idleExitForced else { return }
+        guard idleReady(conns: core.conns.count, applied: applied, sleepPending: sleepDue != nil,
+                        followUpPending: followUp != nil, startPending: startWasOn != nil, phase: core.phase) else {
+            idleSince = nil
+            return
+        }
+        let since = idleSince ?? now
+        idleSince = since
+        guard now - since >= cfg.idleExit else { return }
+        var p = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
+        if poll(&p, 1, 0) > 0 {
+            idleSince = nil  // a client is waiting; serve it first
+            return
+        }
+        note("idle exit after \(Int(cfg.idleExit.rounded()))s")
+        #if LIDAWAKE_TEST_HOOKS
+        if !fromLaunchd { close(listenFD); unlink(cfg.socketPath) }
+        #endif
+        exit(0)
     }
 
     func checkSignals() {
@@ -771,7 +866,12 @@ final class Daemon {
             send(fd, core.stateLine(fd, now: now))
             close(fd)
         }
-        if listenFD >= 0 { close(listenFD); unlink(cfg.socketPath) }
+        if listenFD >= 0 {
+            close(listenFD)
+            #if LIDAWAKE_TEST_HOOKS
+            if !fromLaunchd { unlink(cfg.socketPath) }
+            #endif
+        }
         exit(code)
     }
 
@@ -831,16 +931,292 @@ func parseConfig(_ args: [String]) -> Config? {
     cfg.followUpDelay = ms("LIDAWAKE_TEST_FOLLOWUP_MS", cfg.followUpDelay)
     cfg.testSleptFile = env["LIDAWAKE_TEST_SLEPT_FILE"]
     cfg.testLidFile = env["LIDAWAKE_TEST_LID"]
+    if env["LIDAWAKE_TEST_IDLE_EXIT_MS"] != nil {
+        cfg.idleExit = ms("LIDAWAKE_TEST_IDLE_EXIT_MS", cfg.idleExit)
+        cfg.idleExitForced = true
+    }
     #else
     if !uidSet { return nil }
     #endif
     return cfg
 }
 
+// MARK: - Install and uninstall (run as root by the host or install.sh)
+
+enum Exit {
+    static let ok: Int32 = 0
+    static let usage: Int32 = 64
+    static let testBuild: Int32 = 69
+    static let launchctl: Int32 = 70
+    static let pmsetOff: Int32 = 71
+    static let files: Int32 = 73
+    static let streamActive: Int32 = 75
+    static let notRoot: Int32 = 77
+}
+
+struct InstallError: Error {
+    let code: Int32
+    let text: String
+}
+
+struct Installer {
+    let prefix: String
+    let launchctl: String
+    let power: Power
+    let asRoot: Bool
+
+    var bin: String { prefix + "/Library/PrivilegedHelperTools/deckwire-lidawake" }
+    var plist: String { prefix + "/Library/LaunchDaemons/\(LABEL).plist" }
+    var sockDir: String { prefix + "/var/run/deckwire" }
+    var sock: String { sockDir + "/lidawake.sock" }
+
+    func say(_ s: String) {
+        print("deckwire-lidawake: \(s)")
+        fflush(stdout)
+    }
+
+    func loaded() -> Bool {
+        runCommand(launchctl, ["print", "system/\(LABEL)"], timeout: 10, quiet: true) == 0
+    }
+
+    // true: running; false: not loaded, or loaded and launchd says not running; nil: cannot tell.
+    func helperRunning() -> Bool? {
+        let out = Captured()
+        let rc = runCommand(launchctl, ["print", "system/\(LABEL)"], timeout: 10, quiet: true, capture: out)
+        if rc == 113 { return false }  // launchctl: service not found
+        guard rc == 0 else { return nil }  // timeout, spawn failure, other errors
+        return jobRunning(String(decoding: out.data, as: UTF8.self))
+    }
+
+    // A 1 with no running helper is stale: uninstall sets 0, and a new daemon resets at load.
+    // If the launchctl output cannot be read, a 1 counts as a stream (fail closed).
+    func refuseIfStreaming() throws {
+        if power.read() == true && helperRunning() != false {
+            throw InstallError(code: Exit.streamActive, text: "a stream holds the Mac awake (SleepDisabled 1); try again after it ends")
+        }
+    }
+
+    // Root runs this binary, so nobody but root may have been able to change it.
+    func checkSelf(_ path: String) throws {
+        let owner: uid_t = asRoot ? 0 : getuid()
+        for p in [path, (path as NSString).deletingLastPathComponent] {
+            var st = stat()
+            guard lstat(p, &st) == 0, st.st_uid == owner, st.st_mode & 0o022 == 0 else {
+                throw InstallError(code: Exit.files, text: "\(p) must be owned by uid \(owner) and not writable by group or others")
+            }
+        }
+    }
+
+    func stopRunning() throws {
+        guard loaded() else { return }
+        say("stopping the installed helper")
+        _ = runCommand(launchctl, ["bootout", "system/\(LABEL)"], timeout: 30, quiet: true)
+        for _ in 0..<20 {
+            if !loaded() { return }
+            usleep(500_000)
+        }
+        throw InstallError(code: Exit.launchctl, text: "launchctl bootout did not stop the helper")
+    }
+
+    func selfPath() throws -> String {
+        var size: UInt32 = 0
+        _ = _NSGetExecutablePath(nil, &size)
+        var buf = [CChar](repeating: 0, count: Int(size) + 1)
+        guard _NSGetExecutablePath(&buf, &size) == 0, let r = realpath(buf, nil) else {
+            throw InstallError(code: Exit.files, text: "cannot find its own binary")
+        }
+        defer { free(r) }
+        return String(cString: r)
+    }
+
+    // Sets mode 755 only on a folder it made, or when ours is true (the socket folder).
+    // Shared folders such as /Library/PrivilegedHelperTools keep their mode (it may have the sticky bit).
+    func ensureDir(_ path: String, ours: Bool = false) throws {
+        let made = mkdir(path, 0o755) == 0
+        if !made && errno != EEXIST {
+            throw InstallError(code: Exit.files, text: "mkdir \(path) errno \(errno)")
+        }
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR, !asRoot || st.st_uid == 0 else {
+            throw InstallError(code: Exit.files, text: "\(path) is not a directory owned by root")
+        }
+        // The user must reach the socket folder whatever the caller's umask.
+        if made || ours {
+            guard lchmod(path, 0o755) == 0 else { throw InstallError(code: Exit.files, text: "chmod \(path) errno \(errno)") }
+        }
+    }
+
+    // Write to <path>.new, then rename: the old file stays whole until the new one is complete.
+    func writeAtomic(_ path: String, _ data: Data, mode: mode_t) throws {
+        let tmp = path + ".new"
+        unlink(tmp)
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)
+        guard fd >= 0 else { throw InstallError(code: Exit.files, text: "create \(tmp) errno \(errno)") }
+        let n = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        let owned = !asRoot || fchown(fd, 0, 0) == 0
+        let ok = n == data.count && owned && fchmod(fd, mode) == 0 && fsync(fd) == 0
+        close(fd)
+        guard ok, rename(tmp, path) == 0 else {
+            unlink(tmp)
+            throw InstallError(code: Exit.files, text: "write \(path) failed")
+        }
+    }
+
+    func remove(_ path: String, socketOnly: Bool = false) throws {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return }
+        if socketOnly && (st.st_mode & S_IFMT) != S_IFSOCK {
+            throw InstallError(code: Exit.files, text: "\(path) is not a socket")
+        }
+        guard unlink(path) == 0 else { throw InstallError(code: Exit.files, text: "remove \(path) errno \(errno)") }
+    }
+
+    func plistData(uid: uid_t, bundleID: String?, floor: Int?) throws -> Data {
+        var args = [bin, "--uid", String(uid)]
+        if let floor { args += ["--battery-floor", String(floor)] }
+        var d: [String: Any] = [
+            "Label": LABEL,
+            "ProgramArguments": args,
+            "RunAtLoad": true,
+            "KeepAlive": ["SuccessfulExit": false],
+            "Sockets": ["Listeners": ["SockPathName": sock, "SockPathMode": 0o600, "SockPathOwner": Int(uid)]],
+        ]
+        if let bundleID { d["AssociatedBundleIdentifiers"] = bundleID }
+        return try PropertyListSerialization.data(fromPropertyList: d, format: .xml, options: 0)
+    }
+
+    func install(uid: uid_t, bundleID: String?, floor: Int?) throws {
+        let me = try selfPath()
+        try checkSelf(me)
+        try refuseIfStreaming()
+        let data = try Data(contentsOf: URL(fileURLWithPath: me))
+        let stopping = loaded()
+        do {
+            try stopRunning()
+            try placeAndStart(uid: uid, bundleID: bundleID, floor: floor, data: data)
+        } catch {
+            // The old daemon may be gone; leave the Mac able to sleep.
+            if stopping && !power.set(false) { loud("pmset -a disablesleep 0 failed after a failed install") }
+            throw error
+        }
+    }
+
+    func placeAndStart(uid: uid_t, bundleID: String?, floor: Int?, data: Data) throws {
+        for d in ["/Library", "/Library/PrivilegedHelperTools", "/Library/LaunchDaemons", "/var", "/var/run"] where !prefix.isEmpty {
+            try ensureDir(prefix + d)
+        }
+        if prefix.isEmpty { try ensureDir("/Library/PrivilegedHelperTools") }
+        try writeAtomic(bin, data, mode: 0o755)
+        try writeAtomic(plist, try plistData(uid: uid, bundleID: bundleID, floor: floor), mode: 0o644)
+        try remove(sock, socketOnly: true)
+        try ensureDir(sockDir, ours: true)
+        _ = runCommand(launchctl, ["enable", "system/\(LABEL)"], timeout: 10, quiet: true)
+        var ok = false
+        for attempt in 1...5 {
+            if runCommand(launchctl, ["bootstrap", "system", plist], timeout: 30) == 0 { ok = true; break }
+            if attempt < 5 { sleep(1) }
+        }
+        guard ok else { throw InstallError(code: Exit.launchctl, text: "launchctl bootstrap failed") }
+        // launchd makes the socket at load.
+        for _ in 0..<50 {
+            var st = stat()
+            if lstat(sock, &st) == 0 && (st.st_mode & S_IFMT) == S_IFSOCK {
+                guard st.st_uid == uid, st.st_mode & 0o777 == 0o600 else {
+                    throw InstallError(code: Exit.launchctl, text: "socket has owner \(st.st_uid) mode \(String(st.st_mode & 0o777, radix: 8))")
+                }
+                say("installed deckwire-lidawake \(HELPER_VERSION) for uid \(uid)")
+                return
+            }
+            usleep(100_000)
+        }
+        throw InstallError(code: Exit.launchctl, text: "socket \(sock) did not appear")
+    }
+
+    func uninstall() throws {
+        try refuseIfStreaming()
+        if !power.set(false) { loud("pmset -a disablesleep 0 failed before uninstall") }
+        try stopRunning()
+        for p in [bin, bin + ".new", plist, plist + ".new"] { try remove(p) }
+        try remove(sock, socketOnly: true)
+        if rmdir(sockDir) != 0 && errno != ENOENT {
+            throw InstallError(code: Exit.files, text: "remove \(sockDir) errno \(errno)")
+        }
+        // Again, in case a holder turned it on before the bootout.
+        guard power.set(false) else {
+            throw InstallError(code: Exit.pmsetOff, text: "removed, but pmset -a disablesleep 0 failed; run it by hand")
+        }
+        say("removed")
+    }
+}
+
+func installerMain(_ args: [String]) -> Int32 {
+    func fail(_ code: Int32, _ text: String) -> Int32 {
+        toStderr("deckwire-lidawake: \(text)\n")
+        return code
+    }
+    umask(0o022)
+    #if LIDAWAKE_TEST_HOOKS
+    // A test build installs only into a fake prefix with a fake launchctl, never as root.
+    let env = ProcessInfo.processInfo.environment
+    guard geteuid() != 0, let prefix = env["LIDAWAKE_TEST_PREFIX"], prefix.hasPrefix("/"), prefix.count > 1,
+          let lc = env["LIDAWAKE_TEST_LAUNCHCTL"], lc != "/bin/launchctl", let pm = env["LIDAWAKE_TEST_PMSET"] else {
+        return fail(Exit.testBuild, "this is a test build; it cannot install or uninstall the helper")
+    }
+    var cfg = Config()
+    cfg.pmset = pm
+    cfg.testStateFile = env["LIDAWAKE_TEST_STATE_FILE"]
+    let inst = Installer(prefix: prefix, launchctl: lc, power: Power(cfg: cfg), asRoot: false)
+    #else
+    guard geteuid() == 0 else { return fail(Exit.notRoot, "must run as root") }
+    let inst = Installer(prefix: "", launchctl: "/bin/launchctl", power: Power(cfg: Config()), asRoot: true)
+    #endif
+    let usage = "usage: deckwire-lidawake --install --uid <uid> [--bundle-id <id>] [--battery-floor <pct>] | --uninstall"
+    do {
+        if args == ["--uninstall"] {
+            try inst.uninstall()
+            return Exit.ok
+        }
+        guard args.first == "--install", args.count % 2 == 1 else { return fail(Exit.usage, usage) }
+        var uid: uid_t?
+        var bundleID: String?
+        var floor: Int?
+        for i in stride(from: 1, to: args.count, by: 2) {
+            let v = args[i + 1]
+            switch args[i] {
+            case "--uid":
+                guard v.allSatisfy(\.isASCII), v.allSatisfy(\.isNumber), let u = uid_t(v), u > 0 else { return fail(Exit.usage, "bad uid") }
+                uid = u
+            case "--bundle-id":
+                let ok = v.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-").contains($0) }
+                guard ok, !v.isEmpty, v.count <= 255 else { return fail(Exit.usage, "bad bundle id") }
+                bundleID = v
+            case "--battery-floor":
+                guard let f = Int(v), (BATTERY_FLOOR_PCT...100).contains(f) else { return fail(Exit.usage, "battery floor must be \(BATTERY_FLOOR_PCT)-100") }
+                floor = f
+            default:
+                return fail(Exit.usage, usage)
+            }
+        }
+        guard let uid else { return fail(Exit.usage, usage) }
+        try inst.install(uid: uid, bundleID: bundleID, floor: floor)
+        return Exit.ok
+    } catch let e as InstallError {
+        return fail(e.code, e.text)
+    } catch {
+        return fail(Exit.files, "\(error)")
+    }
+}
+
 #if !LIDAWAKE_UNIT
 @main
 enum Main {
     static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        if args == ["--version"] {
+            print("deckwire-lidawake \(HELPER_VERSION)")
+            exit(0)
+        }
+        if args.first == "--install" || args.first == "--uninstall" { exit(installerMain(args)) }
         #if LIDAWAKE_TEST_HOOKS
         if geteuid() == 0 { loud("test build refuses to run as root"); exit(1) }
         let usage = "usage: LIDAWAKE_TEST_PMSET=<fake> deckwire-lidawake [--socket path] [--battery-floor pct]"

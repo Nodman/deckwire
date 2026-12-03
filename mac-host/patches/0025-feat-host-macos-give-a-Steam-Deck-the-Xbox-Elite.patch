@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Thu, 3 Dec 2026 13:43:41 +0000
+Subject: [PATCH 25/25] feat(host/macos): give a Steam Deck the Xbox Elite
+
+A Steam Deck client got the DualSense Edge on a macOS host. Its four
+back buttons reach games that read raw HID there, but Apple's
+GameController lists no paddles for the Edge. The Xbox Elite carries
+them as paddleButton1 to 4 (patch 17), so it is the new default.
+
+- A Steam Deck, on Automatic or chosen, gets the Xbox Elite on macOS.
+- PUNKTFUNK_GAMEPAD=dualsenseedge keeps the Edge, with gyro and
+  touchpad; dualsense a plain DualSense, as before.
+- Xbox, DualSense and Elite choices and every other OS are unchanged.
+
+The deckwire status's patch count is 25.
+---
+ .../src/hostsys/deckwire_status.rs            |  2 +-
+ .../host/punktfunk-host/src/native/gamepad.rs | 69 ++++++++++++++++---
+ 2 files changed, 61 insertions(+), 10 deletions(-)
+
+diff --git a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+index d9035e4..6264b39 100644
+--- a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
++++ b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+@@ -22,7 +22,7 @@ const TICK: Duration = Duration::from_secs(5);
+ const IO_TIMEOUT: Duration = Duration::from_secs(2);
+ const MAX_REQUEST: usize = 1024;
+ /// Patches in the deckwire series this build carries.
+-const PATCHES: u32 = 24;
++const PATCHES: u32 = 25;
+ 
+ #[derive(Serialize, Default, Debug, Clone, PartialEq)]
+ struct Battery {
+diff --git a/crates/host/punktfunk-host/src/native/gamepad.rs b/crates/host/punktfunk-host/src/native/gamepad.rs
+index 21a9402..4b84bf5 100644
+--- a/crates/host/punktfunk-host/src/native/gamepad.rs
++++ b/crates/host/punktfunk-host/src/native/gamepad.rs
+@@ -56,9 +56,10 @@ pub(super) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadP
+ /// two Switch 2 pads folding to the Switch Pro on Windows. Steam Controller 2 is Linux usbip
+ /// (UHID its fallback) and Windows DEVTYPE_TRITON; the SC2 Puck has a native Linux identity and
+ /// folds onto the wired one on Windows. macOS builds only what GameController allows virtual:
+-/// the Nintendo pads fold to the Switch Pro, and DualSense, Steam Deck and every other kind to
+-/// the DualSense Edge, so four back buttons land on the Edge's paddles. `PUNKTFUNK_GAMEPAD=
+-/// dualsense` makes those a plain DualSense; a client that names the Edge still gets it. The
++/// the Nintendo pads fold to the Switch Pro, a Steam Deck to the Xbox Elite, and DualSense and
++/// every other kind to the DualSense Edge, so four back buttons land on paddles. `PUNKTFUNK_GAMEPAD=
++/// dualsense` makes those Edges, and the Deck's Elite, a plain DualSense; `dualsenseedge` gives
++/// the Deck the Edge; a client that names the Edge still gets it. The
+ /// macOS Xbox 360 is the Xbox Wireless pad. Other wishes fold to Xbox 360 (never an error — a
+ /// session without rich pads still streams).
+ ///
+@@ -81,6 +82,11 @@ fn pick_gamepad(
+     } else {
+         GamepadPref::DualSenseEdge
+     };
++    // macOS: GameController reads the Elite's four paddles; the Edge's it does not.
++    let mac_deck = match env {
++        Some(GamepadPref::DualSense | GamepadPref::DualSenseEdge) => mac_edge,
++        _ => GamepadPref::XboxElite,
++    };
+     match want {
+         GamepadPref::DualSense if linux || windows => GamepadPref::DualSense,
+         GamepadPref::DualShock4 if linux || windows => GamepadPref::DualShock4,
+@@ -113,6 +119,7 @@ fn pick_gamepad(
+         GamepadPref::Switch2Pro if linux => GamepadPref::Switch2Pro,
+         GamepadPref::Switch2GameCube if linux => GamepadPref::Switch2GameCube,
+         GamepadPref::Switch2Pro | GamepadPref::Switch2GameCube if windows => GamepadPref::SwitchPro,
++        GamepadPref::SteamDeck if macos => mac_deck,
+         // macOS: `IOHIDUserDevice` identities GameController lists as allowed virtual.
+         GamepadPref::DualSenseEdge
+         | GamepadPref::DualShock4
+@@ -474,6 +481,14 @@ pub(super) fn resolve_gamepad(pref: GamepadPref, steam_force: bool) -> GamepadPr
+         want if want == chosen => {
+             tracing::info!(gamepad = chosen.as_str(), "honoring client gamepad request")
+         }
++        want if chosen == GamepadPref::XboxElite && cfg!(target_os = "macos") => {
++            tracing::info!(
++                requested = want.as_str(),
++                chosen = chosen.as_str(),
++                "client gamepad served as an Xbox Elite (keeps the back buttons; \
++                 PUNKTFUNK_GAMEPAD=dualsenseedge for gyro and touchpad)"
++            )
++        }
+         want if chosen == GamepadPref::DualSenseEdge && cfg!(target_os = "macos") => {
+             tracing::info!(
+                 requested = want.as_str(),
+@@ -708,7 +723,8 @@ mod tests {
+ 
+     /// Every kind a macOS client can ask for, with no `PUNKTFUNK_GAMEPAD`: the identities
+     /// GameController allows virtual stay, Nintendo pads become the Switch Pro, Xbox 360 and
+-    /// Auto the Xbox Wireless pad, and DualSense and the rest the DualSense Edge.
++    /// Auto the Xbox Wireless pad, a Steam Deck the Xbox Elite, and DualSense and the rest the
++    /// DualSense Edge.
+     #[test]
+     fn macos_gives_the_edge_unless_the_client_names_another_allowed_pad() {
+         use GamepadPref::*;
+@@ -721,7 +737,7 @@ mod tests {
+             (SwitchPro, SwitchPro),
+             (DualSenseEdge, DualSenseEdge),
+             (DualSense, DualSenseEdge),
+-            (SteamDeck, DualSenseEdge),
++            (SteamDeck, XboxElite),
+             (SteamController, DualSenseEdge),
+             (SteamController2, DualSenseEdge),
+             (SteamController2Puck, DualSenseEdge),
+@@ -744,7 +760,8 @@ mod tests {
+     }
+ 
+     /// `PUNKTFUNK_GAMEPAD=dualsense` on macOS: a plain DualSense wherever the host would pick
+-    /// the Edge. A client that names the Edge, or another allowed pad, keeps it.
++    /// the Edge, and for a Steam Deck. A client that names the Edge, or another allowed pad,
++    /// keeps it.
+     #[test]
+     fn macos_plain_dualsense_setting_replaces_only_the_hosts_edge() {
+         use GamepadPref::*;
+@@ -752,7 +769,7 @@ mod tests {
+             for client in ALL_PREFS {
+                 let edge = pick_gamepad(client, None, false, false, true);
+                 let want = match (client, edge) {
+-                    (Auto, _) => DualSense,
++                    (Auto | SteamDeck, _) => DualSense,
+                     (DualSenseEdge, _) => DualSenseEdge,
+                     (_, DualSenseEdge) => DualSense,
+                     (_, other) => other,
+@@ -777,7 +794,7 @@ mod tests {
+             ("series", XboxOne),
+             ("elite", XboxElite),
+             ("switch", SwitchPro),
+-            ("deck", DualSenseEdge),
++            ("deck", XboxElite),
+             ("dualsenseedge", DualSenseEdge),
+             ("joycons", SwitchPro),
+             ("bogus", Xbox360),
+@@ -785,11 +802,45 @@ mod tests {
+         for (env, want) in table {
+             assert_eq!(mac(Auto, env), want, "{env}");
+             assert_eq!(mac(DualSense, env), DualSenseEdge, "{env}");
+-            assert_eq!(mac(SteamDeck, env), DualSenseEdge, "{env}");
++            let deck = if env == "dualsenseedge" {
++                DualSenseEdge
++            } else {
++                XboxElite
++            };
++            assert_eq!(mac(SteamDeck, env), deck, "{env}");
+             assert_eq!(mac(XboxOne, env), XboxOne, "{env}");
+         }
+     }
+ 
++    /// A Steam Deck on macOS, on Automatic or chosen, gets the Xbox Elite. A DualSense or
++    /// DualSense Edge `PUNKTFUNK_GAMEPAD` keeps the DualSense class; Xbox and DualSense choices
++    /// and every other OS keep what they had.
++    #[test]
++    fn macos_gives_a_steam_deck_the_elite() {
++        use GamepadPref::*;
++        let mac = |p, env| pick_gamepad(p, env, false, false, true);
++        let table = [
++            (SteamDeck, None, XboxElite),
++            (SteamDeck, Some("xbox360"), XboxElite),
++            (SteamDeck, Some("deck"), XboxElite),
++            (SteamDeck, Some("dualsenseedge"), DualSenseEdge),
++            (SteamDeck, Some("dualsense"), DualSense),
++            (Auto, Some("deck"), XboxElite),
++            (Auto, None, Xbox360),
++            (Xbox360, None, Xbox360),
++            (XboxOne, None, XboxOne),
++            (XboxElite, None, XboxElite),
++            (DualSense, None, DualSenseEdge),
++            (DualSense, Some("dualsense"), DualSense),
++            (SteamController, None, DualSenseEdge),
++        ];
++        for (client, env, want) in table {
++            assert_eq!(mac(client, env), want, "{client:?} {env:?}");
++        }
++        assert_eq!(pick_gamepad(SteamDeck, None, true, false, false), SteamDeck);
++        assert_eq!(pick_gamepad(SteamDeck, None, false, true, false), SteamDeck);
++    }
++
+     /// The plain-DualSense setting is macOS only: Linux and Windows build every kind.
+     #[test]
+     fn plain_dualsense_setting_changes_nothing_off_macos() {

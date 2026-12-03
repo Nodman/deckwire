@@ -3,14 +3,18 @@
 A small root helper. While a Deck stream holds it, the MacBook stays awake with the lid closed
 (`pmset -a disablesleep 1`). Everything else sets it back to 0.
 
-**State: written and unit-tested.** Nothing here has run as root yet. See "Not verified".
+**State:** version 1 (script install, always running) passed the device tests on 2 and 3 December
+2026. Version 2 (on demand, installs itself) is written and tested without root only. See
+"Not verified".
 
 - One Swift file, `lidawake.swift`. No dependencies. Built with `swiftc` from the Command Line Tools.
 - Runs as a LaunchDaemon: `/Library/PrivilegedHelperTools/deckwire-lidawake`, label
-  `io.github.deckwire.lidawake`.
-- Listens only on a Unix socket, `/var/run/deckwire/lidawake.sock`. Never on the network.
-- **The daemon owns the `disablesleep` setting.** If you set it yourself with `pmset`, the daemon
-  sets it back within 10 s.
+  `io.github.deckwire.lidawake`. Version 2 (`deckwire-lidawake --version`).
+- **On demand.** launchd owns the Unix socket `/var/run/deckwire/lidawake.sock` and starts the
+  helper at boot and when a client connects. The helper exits after 30 s with nothing to do.
+  Never on the network.
+- **The helper owns the `disablesleep` setting while it runs.** If you set it yourself with `pmset`,
+  it sets it back within 10 s, or at its next start (boot or next stream) when it is not running.
 
 ## Fail-safe
 
@@ -18,20 +22,21 @@ A small root helper. While a Deck stream holds it, the MacBook stays awake with 
 
 | Event | Result | When |
 |---|---|---|
-| Daemon starts (boot, restart after crash, install; also with bad arguments) | Sets 0 | At start |
+| Daemon starts (boot, a connect while it is not running, restart after crash, install; also with bad arguments) | Sets 0 | At start |
 | Last holder closes the socket (stream ends, host quits or crashes) | Sets 0 | At once |
 | A holder sends no `ping` for 30 s (host hangs) | Drops that hold, closes it | 30 s |
 | SIGTERM, SIGINT, SIGHUP (shutdown, `launchctl bootout`) | Sets 0, then exits | At once |
-| Daemon killed with `kill -9` or crashes | launchd restarts it; start sets 0 | Up to ~10 s (launchd throttle) |
+| Daemon killed with `kill -9` or crashes | launchd restarts it (`KeepAlive` › `SuccessfulExit` false); start sets 0 | Up to ~10 s (launchd throttle) |
+| Nothing held, open or pending for 30 s | Exits 0; launchd keeps the socket and starts it at the next connect | 30 s |
 | Battery: charge ≤ 5%, on battery or on AC | `stopping battery 20`, then 0 | Checked every 10 s and at `hold`; 20 s grace |
 | Thermal serious (`ProcessInfo.thermalState`) | `stopping thermal 20`, then 0 | Same |
 | Thermal critical | `off thermal critical` at once, no grace | Checked every 10 s and at `hold` |
 | On battery and the percent is unreadable | Treated as below the floor | Same as battery |
 | `pmset` fails or the state does not read back as wanted | On: stop with `off error`. Off: retry every second, log loudly | At once |
-| State read back differs from what the daemon set (someone else ran `pmset`) | Held: stop with `off error readback`. Not held: set 0 again | Within 10 s |
+| State read back differs from what the daemon set (someone else ran `pmset`) | Held: stop with `off error readback`. Not held: set 0 again | Within 10 s while it runs; else at its next start |
 | `pmset` hangs | Killed after 5 s, counted as a failure | 5 s |
-| Ctrl-Z on a foreground run | Ignored (SIGTSTP, SIGTTIN, SIGTTOU) | — |
-| Uninstall | `uninstall.sh` sets 0 first | At uninstall |
+| Ctrl-Z on a foreground run (test build) | Ignored (SIGTSTP, SIGTTIN, SIGTTOU) | — |
+| Uninstall | `--uninstall` sets 0 first and again at the end | At uninstall |
 | Any `power off` above (not shutdown) while the lid is closed | `pmset sleepnow` | 5 s after off; 15 s at start, only if it was on |
 
 - The floor also applies on AC. A weak USB-C charger reports AC while the battery drains. Cost: on
@@ -90,40 +95,120 @@ Lid sleep:
 - Not on SIGTERM: a shutdown or `bootout` does not request sleep.
 - A lid closed after the off needs nothing: with `disablesleep` 0 macOS sleeps on lid close.
 
+On demand:
+
+- The release build takes its listening socket from launchd (`launch_activate_socket("Listeners")`).
+  It never binds, chowns or unlinks the socket; launchd makes it at load (owner = the user, 0600).
+  The peer-uid check stays.
+- It exits 0 only when all of these hold for 30 s: no connection is open (so never while held, and
+  never during a stop countdown), the off was set and read back, no lid check and no sleep
+  follow-up is pending, the start reset is done, and the phase is normal. A last non-blocking poll
+  of the listener must find no waiting client. Log: `idle exit after 30s`.
+- Exit 0 is not restarted; launchd starts it again at the next connect. Any other exit (crash,
+  `kill -9`, bad arguments) is restarted after launchd's 10 s throttle, and the start sets 0.
+- No launchd socket (run by hand, or launchd gave none): it keeps the start reset, logs a fault
+  `no launchd socket …` and exits 0, so launchd does not restart it in a loop.
+- Each start runs the start rule above, so every stream start costs one `pmset` reset. At boot
+  (`RunAtLoad`) it resets, runs the start lid check if it found 1, and exits.
+- Idle exit is on only with a launchd socket. The test build also turns it on with
+  `LIDAWAKE_TEST_IDLE_EXIT_MS`.
+
+## Command line (contract for the host)
+
+| Command | Who | Does |
+|---|---|---|
+| `deckwire-lidawake --version` | anyone | Prints `deckwire-lidawake 2` and a newline to stdout, exit 0. Version 1 has no such flag: run as the user, it prints `must run as root` to stderr and exits 1. |
+| `deckwire-lidawake --install --uid <uid> [--bundle-id <id>] [--battery-floor <pct>]` | root | Installs or updates the helper from its own binary (see below). |
+| `deckwire-lidawake --uninstall` | root | Removes the helper (any version). |
+| `deckwire-lidawake --uid <uid> [--battery-floor <pct>]` | launchd | The daemon. Not for people. |
+
+- `--uid`: digits only, not 0. The socket owner, and the only non-root peer allowed.
+- `--bundle-id`: the host app's bundle id, written as `AssociatedBundleIdentifiers` (macOS shows the
+  app's name in Login Items). Letters, digits, `.` and `-`, at most 255. Optional; never in this repo.
+- `--battery-floor`: 5 to 100, for the manual floor test. Optional.
+- Arguments come in this order: the command first, then pairs.
+- `--install` steps: refuse unless its own binary and the folder it sits in are owned by root and
+  not writable by group or others (73); refuse during a stream (75); read its own binary; `bootout` the loaded helper
+  and wait until it is gone (the old daemon sets 0 on SIGTERM); write the binary to
+  `/Library/PrivilegedHelperTools/deckwire-lidawake` (root:wheel 755) and the plist to
+  `/Library/LaunchDaemons/io.github.deckwire.lidawake.plist` (root:wheel 644), each through a
+  `.new` file and a rename; delete a stale socket file; create `/var/run/deckwire` (root, mode 755
+  whatever the caller's umask; it sets umask 022 and chmods that folder, and any folder it made;
+  an existing shared folder such as `/Library/PrivilegedHelperTools` keeps its mode); `launchctl enable`,
+  `launchctl bootstrap` (5 tries); wait up to 5 s for the socket with the right owner and mode 0600.
+- If any step fails after a loaded helper was booted out, it sets `disablesleep 0` before it exits.
+- Plist: `Label`, `ProgramArguments` (binary, `--uid`, uid, optional floor), `RunAtLoad` true,
+  `KeepAlive` › `SuccessfulExit` false, `Sockets` › `Listeners` (`SockPathName`, `SockPathMode`
+  384 = 0600, `SockPathOwner` uid), optional `AssociatedBundleIdentifiers`.
+- `--uninstall` steps: refuse during a stream (75); `pmset -a disablesleep 0`; `bootout` and wait;
+  delete the binary, the plist, `.new` leftovers, the socket file and `/var/run/deckwire`;
+  `pmset -a disablesleep 0` again. Not installed: exit 0.
+- "During a stream" means `SleepDisabled` reads 1 and the helper is running: `launchctl print`
+  shows a `pid =` line or `state = running`. Only exit 113 (service not found) counts as "not
+  loaded". Any other result (another exit code, a 10 s timeout, `launchctl` not starting) or a
+  loaded job where neither line can be read (a new output format): a 1 also counts as a stream
+  (fail closed). A 1 with a readable "not
+  running" state is stale: uninstall sets 0, and the new daemon of an install resets it at load.
+- Output: progress lines on stdout starting with `deckwire-lidawake: `; the last one is
+  `deckwire-lidawake: installed deckwire-lidawake 2 for uid <uid>` or `deckwire-lidawake: removed`.
+  On failure one line on stderr, `deckwire-lidawake: <reason>`.
+
+Exit codes:
+
+| Code | Meaning | Commands |
+|---|---|---|
+| 0 | Done. Daemon: also idle exit, a signal, or no launchd socket (fault logged) | all |
+| 1 | Daemon: not root, or a fatal error (launchd restarts it). Test build: run as root | daemon |
+| 2 | Daemon: bad arguments; it sets 0 first (launchd restarts it every 10 s) | daemon |
+| 64 | Bad arguments | `--install`, `--uninstall` |
+| 69 | Test build: it never installs or removes the real helper | `--install`, `--uninstall` |
+| 70 | launchctl failed: bootout did not stop the helper in 10 s, bootstrap failed 5 times, or the socket did not appear (or has the wrong owner or mode) | `--install`, `--uninstall` (bootout only) |
+| 71 | Removed, but the final `pmset -a disablesleep 0` failed; run it by hand | `--uninstall` |
+| 73 | A file could not be read, written or removed; a folder is not root-owned; something that is not a socket sits at the socket path; or (install) its own binary or folder is not root-owned or is writable by group or others | `--install`, `--uninstall` |
+| 75 | A stream holds the Mac awake (`SleepDisabled` 1 and the helper running, or its state unreadable); try again after it ends. Nothing was changed | `--install`, `--uninstall` |
+| 77 | Not root | `--install`, `--uninstall` |
+
 ## Install
 
-Needs the Command Line Tools (`xcode-select --install`).
+The host app installs the helper itself (a password dialog, then a root command runs the bundled,
+signature-checked copy with `--install`). For development, with the Command Line Tools
+(`xcode-select --install`):
 
 ```sh
 cd ~/repos/deckwire/mac-host/lidawake
 ./test.sh                 # unprivileged; all tests must pass
-sudo ./install.sh         # shows the warning; type yes
+./install.sh              # as yourself: warning, type yes, build, then sudo asks for your password
 ```
 
-- Run it again to update. It stops the old daemon (which sets 0), replaces the binary and plist,
-  and starts the new one.
+- `install.sh` builds the helper, copies it into a root-owned folder under
+  `/Library/PrivilegedHelperTools/` and runs that copy with `--install --uid <you>`, the same steps
+  as the host. Extra arguments go to `--install` (e.g. `--battery-floor 90`).
+- Run it again to update, also over version 1. Not during a stream (exit 75).
 - macOS may show "Background Items Added". Leave the item allowed in System Settings › General ›
-  Login Items & Extensions, or the boot reset does not run.
+  Login Items & Extensions, or the helper does not start.
 
 ## Check
 
 ```sh
 pmset -g | grep SleepDisabled                                   # 0 unless a stream holds it
 ls -l /var/run/deckwire/lidawake.sock                           # owned by you, srw-------
-sudo launchctl print system/io.github.deckwire.lidawake | grep -E 'state|pid'
+sudo launchctl print system/io.github.deckwire.lidawake | grep -E 'state|pid'   # not running when idle
 /usr/bin/log show --last 10m --predicate 'subsystem == "io.github.deckwire.lidawake"'
 ```
 
 (`/usr/bin/log`, because `log` is a zsh builtin.) The log has one line per state change: `hold`, `refused`, `power on`, `power off`,
-`stopping in 20s: battery 5% floor 5%`, `stopped`, `timeout`. Failures are logged as faults.
+`stopping in 20s: battery 5% floor 5%`, `stopped`, `timeout`, `socket from launchd`, `idle exit after 30s`.
+Failures are logged as faults.
 
 ## Uninstall
 
 ```sh
-sudo ~/repos/deckwire/mac-host/lidawake/uninstall.sh
+~/repos/deckwire/mac-host/lidawake/uninstall.sh    # as yourself; sudo asks for your password
 ```
 
-Sets `disablesleep 0`, stops the daemon, removes the binary, the plist and `/var/run/deckwire`.
+Builds the helper and runs it as root with `--uninstall`: sets `disablesleep 0`, stops the daemon,
+removes the binary, the plist, the socket and `/var/run/deckwire`, sets 0 again. It also removes
+version 1.
 
 ## Client protocol
 
@@ -216,26 +301,58 @@ Example:
   5 s lid-sleep delay, 15 s at start, 5% floor), cover the lid-sleep decision, read the real lid state (must
   match `ioreg`), check that the release parser refuses `--socket`, and check that `pmset` runs with
   default signal actions.
+- Idle exit (`tests/e2e.py`, with `LIDAWAKE_TEST_IDLE_EXIT_MS`): exits when idle; not while held;
+  not with a dead hold open or during the stop countdown; not while a lid check or a follow-up is
+  pending; not before the start reset; not while the off is unverified; not while the start lid
+  check is pending. `--version`. Unit tests cover the idle rule as a pure function.
+- Install (`tests/install_test.py`): the test build with `--install`/`--uninstall` against a fake
+  prefix, `tests/fake-launchctl.sh` and the fake `pmset`: fresh install (binary, modes, plist keys,
+  launchctl order, socket), bundle id and floor in the plist, update over a loaded helper (bootout
+  first), refused during a stream (75, nothing changed), state 1 with no daemon loaded goes on,
+  state 1 with the job loaded but not running goes on (install and uninstall), state 1 with
+  `state = running` and no pid, or with unreadable `launchctl print` output, is refused (75; with
+  0 it goes on), `launchctl print` failing with another code, timing out, or not starting with 1
+  → 75, an existing shared folder keeps its sticky bit, install under umask
+  077 and over a 0700 socket folder (folders 755), its own binary or folder writable by others (73),
+  bootout stuck (70, sets 0), bootstrap fails 5 times (70), a failed update sets 0, a failed fresh
+  install runs no `pmset`, socket missing or wrong mode (70), a non-socket
+  in the way (73), bad arguments (64), uninstall (files and folder gone, 0 before and after),
+  refused during a stream (75), not installed (0), pmset fails (71), the test build refuses an
+  empty or `/` prefix and the real `launchctl` (69), the release build needs root (77) and answers
+  `--version` without it.
+- launchd (`tests/launchd_test.py`): the test build as a temporary job in your own launchd domain
+  (`gui/<uid>`, else `user/<uid>`) with the fake `pmset`: `RunAtLoad` resets 1 to 0 and exits when
+  idle, the socket stays; a connect starts it and `hold` is served; `kill -9` while held → launchd
+  restarts it and the start sets 0; 16 connects (pings and holds) at gaps around the idle-exit
+  moment are all served, across several idle exits; SIGTERM sets 0 and exits 0, and launchd does
+  not restart it.
+  The job is removed at the end. A session that cannot bootstrap a job (e.g. a background ssh
+  session) prints `SKIPPED`; `LIDAWAKE_REQUIRE_LAUNCHD=1` makes that a failure.
 - Release build: has no test hooks, and refuses to run without root.
 
 Test hooks:
 
 - Exist only when compiled with `-D LIDAWAKE_TEST_HOOKS`: the fake `pmset` path, a state file for
-  read-back, a sensor file, a lid file, a sleep-clock offset, and short timings (`LIDAWAKE_TEST_*`
-  environment variables).
-- The test build refuses to run as root, and refuses to start without a fake `pmset`.
-- `install.sh` builds a copy of the source without the flag, prints its sha256, and refuses to
-  install a binary that contains a `LIDAWAKE_TEST` string. `test.sh` runs the same check.
-- `--socket` exists only in the test build. The release daemon always uses
-  `/var/run/deckwire/lidawake.sock`.
-- The one option in the release build is `--battery-floor N`. It can only raise the floor above
-  5%. The installer does not set it.
+  read-back, a sensor file, a lid file, a sleep-clock offset, short timings, idle exit without
+  launchd, and for `--install`/`--uninstall` a fake prefix and a fake `launchctl`
+  (`LIDAWAKE_TEST_*` environment variables).
+- The test build refuses to run as root, and refuses to start without a fake `pmset`. Its
+  `--install`/`--uninstall` work only with a fake prefix (not empty, not `/`) and a fake `launchctl`
+  (not `/bin/launchctl`); otherwise exit 69.
+- The test build uses a launchd socket when it has one, else its own (`--socket`).
+- `install.sh` and `uninstall.sh` refuse a build that contains a `LIDAWAKE_TEST` string. `test.sh`
+  runs the same check.
+- `--socket` exists only in the test build. The release daemon only takes the socket from launchd.
+- The one daemon option in the release build is `--battery-floor N`. It can only raise the floor
+  above 5%. The installer sets it only when asked (`--install … --battery-floor N`).
 
 ## Manual tests on the Mac (owner, after install)
 
 Terminal A holds, terminal B checks. Run the steps in order.
 
 1. After install: `pmset -g | grep SleepDisabled` → 0. Socket owned by you, `srw-------`.
+   After about 30 s: `sudo launchctl print system/io.github.deckwire.lidawake | grep state` →
+   `not running`. Steps 2 to 5 also show that a connect starts it.
 2. Hold. A: `(echo hold; while sleep 5; do echo ping; done) | nc -U /var/run/deckwire/lidawake.sock`
    prints `on` every 5 s. B: `pmset -g | grep SleepDisabled` → 1.
 3. Close. Ctrl-C in A. B → 0 at once.
@@ -245,22 +362,23 @@ Terminal A holds, terminal B checks. Run the steps in order.
 6. Daemon killed while held. Start A (→ 1). B: `sudo pkill -9 -x deckwire-lidawake`. A ends.
    Within ~10 s: `sudo launchctl print system/io.github.deckwire.lidawake | grep pid` shows a new
    pid, and `pmset -g | grep SleepDisabled` → 0. Note how long it stayed 1.
-7. Reboot while held. Start A (→ 1), then `sudo reboot`. After boot → 0 (the SIGTERM path).
+7. Reboot while held. Start A (→ 1), then `sudo reboot`. After boot → 0 (the SIGTERM path). The
+   socket exists again (launchd makes `/var/run/deckwire` at boot), and the helper is not running
+   after a minute.
 8. Boot reset without SIGTERM:
    `sudo launchctl bootout system/io.github.deckwire.lidawake; sudo pmset -a disablesleep 1; sudo reboot`.
-   After boot → 0 and the daemon runs.
-9. Battery floor, with a raised test floor. The floor applies on AC too.
-   - `sudo launchctl bootout system/io.github.deckwire.lidawake`
+   After boot → 0 (`RunAtLoad`), then the helper exits.
+9. Battery floor, with a raised test floor. The floor applies on AC too. The helper no longer runs in
+   the foreground; reinstall it with a floor and watch the log
+   (`/usr/bin/log stream --predicate 'subsystem == "io.github.deckwire.lidawake"'`).
    - Read the charge: `pmset -g batt` (say NN%).
-   - C: `sudo /Library/PrivilegedHelperTools/deckwire-lidawake --uid "$(id -u)" --battery-floor 100`
-     (foreground; it logs to the terminal). A → `refused battery NN% floor 100%`, on AC as well.
-     B → 0. Ctrl-C in C.
-   - C again with `--battery-floor <NN-1>`. Unplug power. A → `on`. Use the Mac until `pmset -g batt`
-     shows one percent less (a few minutes). Within 10 s A shows `stopping battery 20 …`, after
-     20 s `off battery …`. B → 0.
+   - `./install.sh --battery-floor 100`. A → `refused battery NN% floor 100%`, on AC as well. B → 0.
+     Close A.
+   - `./install.sh --battery-floor <NN-1>`. Unplug power. A → `on`. Use the Mac until
+     `pmset -g batt` shows one percent less (a few minutes). Within 10 s A shows
+     `stopping battery 20 …`, after 20 s `off battery …`. B → 0.
    - Plug in. A second terminal holds → `refused battery …` while the first A is still open.
-   - Ctrl-C in C → 0. Then
-     `sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.deckwire.lidawake.plist`.
+   - Close both. `./install.sh` again without a floor.
 10. Lid. Hold in A, on battery, close the lid for 2 minutes, open: A printed all the time
     (`pmset -g log | grep -iE 'sleep|wake'` shows no sleep).
 11. Lid sleep, with no third-party power tool running (quit AlDente and the like). Must pass both
@@ -276,7 +394,9 @@ Terminal A holds, terminal B checks. Run the steps in order.
     - `sudo chmod 666 /var/run/deckwire/lidawake.sock`
     - `echo ping | sudo -u nobody nc -U /var/run/deckwire/lidawake.sock` → `refused not-allowed`
     - `sudo chmod 600 /var/run/deckwire/lidawake.sock`
-13. Uninstall: `sudo ./uninstall.sh` → 0, files gone.
+13. Update and remove refused during a stream: hold in A (→ 1). `./install.sh` and
+    `./uninstall.sh` stop with exit 75 and change nothing. Close A.
+14. Uninstall: `./uninstall.sh` → 0; binary, plist, socket and `/var/run/deckwire` gone.
 
 ## Not verified
 
@@ -285,9 +405,13 @@ Everything that needs root. Checked only by tests with the fake `pmset`:
 - Real `pmset -a disablesleep 1/0` from the daemon, and that IORegistry `SleepDisabled` changes
   within the 2 s read-back window. If it lags longer, every hold fails safe with
   `off error power-on-failed`.
-- launchd: RunAtLoad and KeepAlive restart, its restart delay, bootstrap after bootout, and the
-  "Background Items" approval.
-- Socket in `/var/run/deckwire` with `chown` to the user; peer-uid refusal for another user.
+- Version 2 in the system domain: socket activation, `SockPathOwner`, idle exit and restart were
+  tested only in the user's own domain with the test build. Whether launchd makes the missing
+  `/var/run/deckwire` at boot in the system domain is assumed (manual test 7 checks it).
+- `--install` and `--uninstall` as root: tested only against a fake prefix and a fake `launchctl`.
+  Update over version 1, `AssociatedBundleIdentifiers` in Login Items, and the "Background Items"
+  approval are not seen yet.
+- Peer-uid refusal for another user (manual test 12).
 - `ProcessInfo.thermalState` inside a root daemon under real heat. Never forced.
 - Battery percent from IOPS on battery power, and the 5% stop on a real drain. Never test by
   draining to 0.
@@ -334,5 +458,14 @@ Paths where `disablesleep` could stay 1, or the Mac could stay awake with the li
     the Mac sleeps mid-stream.
   - A helper restart mid-stream and the host re-holds inside 15 s: "not desk mode" is kept, so a
     desk user in clamshell mode gets a sleep at that stream's end.
+- An outside `pmset -a disablesleep 1` is not set back while the helper is not running (it runs
+  only during and shortly after a stream, and at boot). It is set back at the next start. Accepted:
+  the price of not running all the time.
+- The installed helper started with no launchd socket resets, logs a fault and exits 0. launchd
+  does not restart it, and a client gets no answer (same as the next item).
+- launchd keeps the socket even when the helper cannot start (binary gone, item turned off in
+  Login Items). A connect then succeeds and nothing answers. The host must time out (no state line
+  5 s after `hold`) and report it.
+- A connect within 10 s of the last start after a crash waits for launchd's throttle.
 - A `pmset` child stuck in the kernel that survives SIGKILL. The daemon waits 1 s, logs it, leaves
   it, and goes on; the next attempt spawns a new child.

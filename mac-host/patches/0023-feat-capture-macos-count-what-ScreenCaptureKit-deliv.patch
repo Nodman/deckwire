@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Thu, 3 Dec 2026 12:45:58 +0000
+Subject: [PATCH 23/23] feat(capture/macos): count what ScreenCaptureKit
+ delivers per window
+
+Under a game at 90 fps the loop encodes about 71 frames a second while
+the encoder stays under budget. The loop cannot tell whether the
+missing frames never changed on screen, were skipped before delivery,
+or were replaced in the one-deep mailbox.
+
+Every 2 s under PUNKTFUNK_PERF, a "capture source" line now gives the
+window's frames by status (complete, idle, blank, suspended, other),
+display-time gaps over 1.5 periods and the refreshes in them, and
+complete frames replaced before the loop took them. No behaviour
+change. Feed::source_window carries it; other feeds return None.
+
+The deckwire status's patch count is 23.
+---
+ crates/host/pf-capture/src/capturer.rs        | 70 +++++++++++++++++++
+ crates/host/pf-capture/src/macos/mod.rs       | 37 +++++++++-
+ .../src/hostsys/deckwire_status.rs            |  2 +-
+ .../src/native/stream/encode.rs               | 17 +++++
+ 4 files changed, 123 insertions(+), 3 deletions(-)
+
+diff --git a/crates/host/pf-capture/src/capturer.rs b/crates/host/pf-capture/src/capturer.rs
+index 61f4f06..ab63a1e 100644
+--- a/crates/host/pf-capture/src/capturer.rs
++++ b/crates/host/pf-capture/src/capturer.rs
+@@ -248,6 +248,46 @@ pub trait Feed {
+     fn pool_use(&self) -> Option<PoolUse> {
+         None
+     }
++
++    /// What the producer delivered since the last call; each call starts a new window. `None`:
++    /// the feed does not count it.
++    fn source_window(&self) -> Option<SourceWindow> {
++        None
++    }
++}
++
++/// A producer's deliveries in one window, by frame status, for the 2 s capture diagnostic.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct SourceWindow {
++    /// Frames with new pixels.
++    pub complete: u64,
++    /// Frames with nothing new: the display did not change.
++    pub idle: u64,
++    pub blank: u64,
++    pub suspended: u64,
++    /// Any other status, e.g. started.
++    pub other: u64,
++    /// Display-time steps between complete frames longer than 1.5 periods.
++    pub gaps: u64,
++    /// Refreshes inside those gaps that brought no complete frame.
++    pub missed: u64,
++    /// Complete frames a newer one replaced before the loop took them.
++    pub replaced: u64,
++}
++
++impl SourceWindow {
++    /// Count one complete frame shown at `pts_ns`, `last` the one before; `period_ns` 0 counts
++    /// no gap.
++    pub fn note_display_time(&mut self, last: Option<u64>, pts_ns: u64, period_ns: u64) {
++        let Some(step) = last.and_then(|l| pts_ns.checked_sub(l)) else {
++            return;
++        };
++        if period_ns == 0 || step * 2 <= period_ns * 3 {
++            return;
++        }
++        self.gaps += 1;
++        self.missed += ((step + period_ns / 2) / period_ns).saturating_sub(1);
++    }
+ }
+ 
+ /// What ended a [`Feed::wait_paced`].
+@@ -696,4 +736,34 @@ mod tests {
+         );
+         assert_eq!(EncoderSite::Worker.label(Some("x264")), "worker");
+     }
++
++    /// At 90 Hz (11.1 ms): a step over 16.7 ms is a gap; the refreshes in it that brought no
++    /// complete frame are missed. The first frame and a backwards stamp count nothing.
++    #[test]
++    fn display_time_gaps_count_missed_refreshes() {
++        let period = 11_111_111;
++        let table = [
++            (None, 0, 0),
++            (Some(11_111_111), 0, 0),
++            (Some(16_000_000), 0, 0),
++            (Some(17_000_000), 1, 1),
++            (Some(22_222_222), 1, 1),
++            (Some(33_333_333), 1, 2),
++            (Some(55_555_555), 1, 4),
++        ];
++        for (step, gaps, missed) in table {
++            let mut w = super::SourceWindow::default();
++            let last = step.map(|_| 1_000_000_000u64);
++            w.note_display_time(last, 1_000_000_000 + step.unwrap_or(0), period);
++            assert_eq!((w.gaps, w.missed), (gaps, missed), "{step:?}");
++        }
++        let mut w = super::SourceWindow::default();
++        w.note_display_time(Some(2_000_000_000), 1_000_000_000, period);
++        w.note_display_time(Some(0), 1_000_000_000, 0);
++        assert_eq!(
++            w,
++            super::SourceWindow::default(),
++            "backwards or no period: nothing"
++        );
++    }
+ }
+diff --git a/crates/host/pf-capture/src/macos/mod.rs b/crates/host/pf-capture/src/macos/mod.rs
+index 81fab73..1b9670e 100644
+--- a/crates/host/pf-capture/src/macos/mod.rs
++++ b/crates/host/pf-capture/src/macos/mod.rs
+@@ -88,6 +88,7 @@ pub(crate) fn open(opts: DisplayCaptureOpts) -> Result<Box<dyn Capturer>> {
+     let shared = Arc::new(Shared {
+         tag_601: request.tag_601,
+         lift,
++        period_ns: 1_000_000_000 / u64::from(opts.stream_hz.max(1)),
+         ..Shared::default()
+     });
+     let moved: Arc<dyn Fn() + Send + Sync> = {
+@@ -255,6 +256,8 @@ struct Shared {
+     tag_601: bool,
+     /// [`plan::Request::lift`]: an HDR stream's frames pass through it.
+     lift: Option<white::Lift>,
++    /// The session's frame period, for the gap count; 0 counts none.
++    period_ns: u64,
+ }
+ 
+ #[derive(Default)]
+@@ -276,6 +279,10 @@ struct State {
+     other: u64,
+     /// The newest complete frame is BT.2100 PQ.
+     pq: bool,
++    /// [`Feed::source_window`] since its last call.
++    window: crate::SourceWindow,
++    /// The newest complete frame's display time, host clock.
++    last_pts: Option<u64>,
+ }
+ 
+ impl Shared {
+@@ -292,11 +299,25 @@ impl Shared {
+     fn arrive(&self, sample: &CMSampleBuffer) {
+         match frame_status(sample) {
+             Some(SCFrameStatus::Complete) => {}
+-            Some(SCFrameStatus::Idle) => return self.lock().idle += 1,
++            Some(SCFrameStatus::Idle) => {
++                let mut st = self.lock();
++                st.idle += 1;
++                st.window.idle += 1;
++                return;
++            }
+             Some(SCFrameStatus::Stopped) => {
+                 return self.stop("the stream reported it stopped".into())
+             }
+-            _ => return self.lock().other += 1,
++            status => {
++                let mut st = self.lock();
++                st.other += 1;
++                match status {
++                    Some(SCFrameStatus::Blank) => st.window.blank += 1,
++                    Some(SCFrameStatus::Suspended) => st.window.suspended += 1,
++                    _ => st.window.other += 1,
++                }
++                return;
++            }
+         }
+         // SAFETY: `sample` is the valid buffer the stream passed in.
+         let Some(image) = (unsafe { sample.image_buffer() }) else {
+@@ -332,6 +353,11 @@ impl Shared {
+         );
+         let pts_ns = wire_pts(pts_host);
+         let mut st = self.lock();
++        st.window.complete += 1;
++        if let Some(pts) = pts_host {
++            let last = st.last_pts.replace(pts);
++            st.window.note_display_time(last, pts, self.period_ns);
++        }
+         if st.paused || st.stopped.is_some() {
+             return;
+         }
+@@ -347,6 +373,9 @@ impl Shared {
+             cursor: None,
+             provenance: Provenance::source(seq, pts_host.unwrap_or(0)),
+         });
++        if replaced.is_some() {
++            st.window.replaced += 1;
++        }
+         drop(st);
+         drop(replaced);
+         self.changed.notify_all();
+@@ -729,6 +758,10 @@ impl Feed for ScCapturer {
+     fn take_keepalive(&mut self) -> Option<Box<dyn Send>> {
+         self.keepalive.take()
+     }
++
++    fn source_window(&self) -> Option<crate::SourceWindow> {
++        Some(std::mem::take(&mut self.shared.lock().window))
++    }
+ }
+ 
+ impl Drop for ScCapturer {
+diff --git a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+index c8c7d4a..8faf570 100644
+--- a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
++++ b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+@@ -22,7 +22,7 @@ const TICK: Duration = Duration::from_secs(5);
+ const IO_TIMEOUT: Duration = Duration::from_secs(2);
+ const MAX_REQUEST: usize = 1024;
+ /// Patches in the deckwire series this build carries.
+-const PATCHES: u32 = 21;
++const PATCHES: u32 = 23;
+ 
+ #[derive(Serialize, Default, Debug, Clone, PartialEq)]
+ struct Battery {
+diff --git a/crates/host/punktfunk-host/src/native/stream/encode.rs b/crates/host/punktfunk-host/src/native/stream/encode.rs
+index 2275b4f..cb5cde7 100644
+--- a/crates/host/punktfunk-host/src/native/stream/encode.rs
++++ b/crates/host/punktfunk-host/src/native/stream/encode.rs
+@@ -341,6 +341,23 @@ impl StreamState {
+              at high send rate ⇒ the source isn't producing frames, not an encode stall; \
+              regens alone are a cursor over a frozen image)"
+         );
++        if let Some(w) = self.live.capturer.feed().and_then(|f| f.source_window()) {
++            tracing::info!(
++                complete = w.complete,
++                idle = w.idle,
++                blank = w.blank,
++                suspended = w.suspended,
++                other = w.other,
++                gaps = w.gaps,
++                missed = w.missed,
++                replaced = w.replaced,
++                window_ms = (secs * 1e3) as u64,
++                "capture source: frames the producer delivered by status, display-time gaps \
++                 over 1.5 periods and the refreshes in them, frames replaced before the loop \
++                 took them (missed ≈ idle: nothing new to show; missed ≫ idle: frames skipped \
++                 before delivery)"
++            );
++        }
+         self.log_stage_perf();
+         self.diag.diag_new = 0;
+         self.diag.diag_repeat = 0;
