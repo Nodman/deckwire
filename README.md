@@ -127,11 +127,12 @@ quality*. Empty means automatic. `2` halves the bitrate, which is the setting to
 | [`deck-plugin/`](deck-plugin/) | The Decky plugin and the cable service behind it |
 | [`mac-host/`](mac-host/) | The patch series for the Punktfunk host, and how to build it |
 | [`phase0/`](phase0/) | The first hardware tests that decided whether the idea would hold |
-| [`docs/`](docs/) | The original plan and the research behind it |
+| [`docs/`](docs/) | The dated test ledger, developer notes, and the research from before the build |
 | [`STATUS.md`](STATUS.md) | What was verified, and how: on the devices, in CI, or only in unit tests |
 | [`upstream.lock`](upstream.lock) | The exact upstream commits everything is built against |
 
-`STATUS.md` is the honest ledger. Nothing in it counts as working until it ran on the real devices.
+`STATUS.md` is the honest summary; the dated history behind it is
+[`docs/test-ledger.md`](docs/test-ledger.md). Nothing counts as working until it ran on the real devices.
 
 ## Credits
 
@@ -143,3 +144,16 @@ deckwire stands on other people's work, and none of them are involved in it:
 
 Their licences and copyright notices stay with their code. Details are in [`NOTICE.md`](NOTICE.md).
 If something here is broken, it is ours to fix, not theirs.
+
+## Contributing
+
+- Say at which level a change was checked: on the devices, in CI, or in unit tests only. A fix
+  counts as done when it was seen on a real Mac and Deck (log, status output, screenshot).
+- Keep every upstream copyright notice and licence file. Punktfunk stays a patch series against
+  the commit in `upstream.lock`, not a copy of its source.
+- Only code whose licence allows it. [deckjoy](https://github.com/Lucaber/deckjoy) has no
+  licence: ideas only, never its code.
+- Nothing that bypasses DRM, anti-tamper, licence or store checks.
+- The repository is public. No game files, certificates, provisioning profiles, signing keys or
+  build outputs, and no personal details: names, email addresses, home network addresses, Apple
+  team ids, personal bundle ids. Not in commits, logs or test data either.
