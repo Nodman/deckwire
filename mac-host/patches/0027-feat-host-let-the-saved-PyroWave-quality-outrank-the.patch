@@ -1,0 +1,437 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: deckwire <deckwire@localhost>
+Date: Thu, 3 Dec 2026 21:00:00 +0000
+Subject: [PATCH 27/27] feat(host): let the saved PyroWave quality outrank the cable
+ default
+
+The console's "PyroWave quality" field only reached a client that sent
+no quality, and the stock client always sends one. The field is now an
+override the owner can read.
+
+- Order: PUNKTFUNK_PYROWAVE_BPP, else the value saved in
+  host-settings.json, else 4.0 on the deckwire cable, else the client's
+  quality, else the row.
+- A saved value counts even at the row's 1.6. Only a reset row is
+  automatic, so the console shows Reset for every saved value.
+- A saved value is a choice by hand: the USB 2 cable cap does not bind.
+- The row is named "PyroWave quality override". Its hint prices 4.0 at
+  1280x800, 90 Hz, 4:4:4. A line under it says automatic or saved.
+- The session's log line names the source "setting".
+
+The deckwire status's patch count is 27.
+---
+ crates/host/pf-host-config/src/lib.rs         |  8 +++
+ crates/host/pf-host-config/src/store.rs       | 34 ++++++++---
+ .../src/hostsys/deckwire_status.rs            |  2 +-
+ .../host/punktfunk-host/src/native/bitrate.rs | 58 +++++++++++++------
+ l10n/messages/web/de.json                     |  6 +-
+ l10n/messages/web/en.json                     |  6 +-
+ l10n/messages/web/es.json                     |  6 +-
+ l10n/messages/web/fr.json                     |  6 +-
+ l10n/messages/web/it.json                     |  6 +-
+ l10n/messages/web/notes.json                  |  6 +-
+ l10n/messages/web/pt-BR.json                  |  6 +-
+ web/src/sections/HostSettings/view.tsx        | 14 ++++-
+ 12 files changed, 116 insertions(+), 42 deletions(-)
+
+diff --git a/crates/host/pf-host-config/src/lib.rs b/crates/host/pf-host-config/src/lib.rs
+index bb4d6de..0a326f5 100644
+--- a/crates/host/pf-host-config/src/lib.rs
++++ b/crates/host/pf-host-config/src/lib.rs
+@@ -359,6 +359,10 @@ pub struct HostConfig {
+     /// [`Self::pyrowave_bpp`] when `PUNKTFUNK_PYROWAVE_BPP` set it: then it outranks the
+     /// client's own quality, up to the row's 4.0. `None` from the console or the default.
+     pub pyrowave_bpp_override: Option<f64>,
++    /// [`Self::pyrowave_bpp`] when the console saved it in `host-settings.json`: then it
++    /// outranks the cable default and the client's quality. A saved 1.6 counts; `None` once
++    /// the row is reset.
++    pub pyrowave_bpp_setting: Option<f64>,
+     /// Row `vdisplay_hz_mult` — virtual-display refresh as a multiple of the session
+     /// rate; the stream stays at the session rate. At most 4; `0` (unset) is
+     /// [`Self::vdisplay_hz_mult_for`]'s automatic choice per compositor.
+@@ -491,6 +495,10 @@ impl HostConfig {
+             .iter()
+             .any(|r| r.setting.id == "pyrowave_bpp" && r.source == Source::Env)
+             .then_some(self.pyrowave_bpp);
++        self.pyrowave_bpp_setting = rows
++            .iter()
++            .any(|r| r.setting.id == "pyrowave_bpp" && r.source == Source::Store)
++            .then_some(self.pyrowave_bpp);
+         // 0 is automatic, not "no display".
+         self.vdisplay_hz_mult = get("vdisplay_hz_mult")
+             .as_u64()
+diff --git a/crates/host/pf-host-config/src/store.rs b/crates/host/pf-host-config/src/store.rs
+index 485d37c..9680cce 100644
+--- a/crates/host/pf-host-config/src/store.rs
++++ b/crates/host/pf-host-config/src/store.rs
+@@ -701,23 +701,41 @@ mod tests {
+         }
+     }
+ 
+-    /// Only the environment's `PUNKTFUNK_PYROWAVE_BPP` outranks a client's quality, held at
+-    /// the row's 4.0; the console's value stays the host's own for clients that send none.
++    /// `PUNKTFUNK_PYROWAVE_BPP` and the console's saved value are told apart, the env held at
++    /// the row's 4.0. A saved value counts even at the row's default; a reset row is unset.
+     #[test]
+-    fn only_the_env_pyrowave_bpp_overrides_the_client() {
++    fn the_env_and_the_saved_pyrowave_bpp_are_told_apart() {
+         let console = obj(json!({"pyrowave_bpp": 1.2}));
+         let stored = build(&env_of(&[]), &console, &[]).config;
+         assert_eq!(
+-            (stored.pyrowave_bpp, stored.pyrowave_bpp_override),
+-            (1.2, None)
++            (
++                stored.pyrowave_bpp,
++                stored.pyrowave_bpp_override,
++                stored.pyrowave_bpp_setting
++            ),
++            (1.2, None, Some(1.2))
+         );
++        let at_default = obj(json!({"pyrowave_bpp": registry::PYROWAVE_BPP}));
++        let saved = build(&env_of(&[]), &at_default, &[]).config;
++        assert_eq!(saved.pyrowave_bpp_setting, Some(registry::PYROWAVE_BPP));
+         let unset = build(&env_of(&[]), &Map::new(), &[]).config;
+-        assert_eq!(unset.pyrowave_bpp_override, None);
++        assert_eq!(
++            (unset.pyrowave_bpp_override, unset.pyrowave_bpp_setting),
++            (None, None)
++        );
++        let mut file = at_default.clone();
++        apply_patch(&mut file, &obj(json!({"pyrowave_bpp": null}))).unwrap();
++        let reset = build(&env_of(&[]), &file, &[]).config;
++        assert_eq!(reset.pyrowave_bpp_setting, None);
+         for (raw, want) in [("3", 3.0), ("2.5", 2.5), ("9", 4.0)] {
+             let c = build(&env_of(&[("PUNKTFUNK_PYROWAVE_BPP", raw)]), &console, &[]).config;
+             assert_eq!(
+-                (c.pyrowave_bpp, c.pyrowave_bpp_override),
+-                (want, Some(want)),
++                (
++                    c.pyrowave_bpp,
++                    c.pyrowave_bpp_override,
++                    c.pyrowave_bpp_setting
++                ),
++                (want, Some(want), None),
+                 "{raw}"
+             );
+         }
+diff --git a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+index 7f07574..32ffcda 100644
+--- a/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
++++ b/crates/host/punktfunk-host/src/hostsys/deckwire_status.rs
+@@ -22,7 +22,7 @@ const TICK: Duration = Duration::from_secs(5);
+ const IO_TIMEOUT: Duration = Duration::from_secs(2);
+ const MAX_REQUEST: usize = 1024;
+ /// Patches in the deckwire series this build carries.
+-const PATCHES: u32 = 26;
++const PATCHES: u32 = 27;
+ 
+ #[derive(Serialize, Default, Debug, Clone, PartialEq)]
+ struct Battery {
+diff --git a/crates/host/punktfunk-host/src/native/bitrate.rs b/crates/host/punktfunk-host/src/native/bitrate.rs
+index 63e465a..1fece8d 100644
+--- a/crates/host/punktfunk-host/src/native/bitrate.rs
++++ b/crates/host/punktfunk-host/src/native/bitrate.rs
+@@ -148,6 +148,8 @@ const CABLE_PYROWAVE_BPP: f64 = 4.0;
+ pub(super) enum Chosen {
+     /// `PUNKTFUNK_PYROWAVE_BPP` or `PUNKTFUNK_DELIVERY`.
+     Env,
++    /// The console's saved row `pyrowave_bpp`.
++    Setting,
+     /// The deckwire cable's default.
+     Cable,
+     Client,
+@@ -159,6 +161,7 @@ impl Chosen {
+     fn name(self) -> &'static str {
+         match self {
+             Chosen::Env => "env",
++            Chosen::Setting => "setting",
+             Chosen::Cable => "cable default",
+             Chosen::Client => "client",
+             Chosen::Stock => "stock",
+@@ -217,7 +220,8 @@ pub(super) fn session_pyrowave_ceiling(
+     };
+     let link_mbps = punktfunk_core::transport::ifinfo::link_facts(ip).mbps;
+     let class = cable_class(link_mbps);
+-    let by_hand = pf_host_config::config().pyrowave_bpp_override.is_some();
++    let c = pf_host_config::config();
++    let by_hand = c.pyrowave_bpp_override.or(c.pyrowave_bpp_setting).is_some();
+     let cap = pick_cable_ceiling(operator, class, by_hand);
+     tracing::info!(
+         link_mbps,
+@@ -230,7 +234,8 @@ pub(super) fn session_pyrowave_ceiling(
+ }
+ 
+ /// The session's PyroWave bits per pixel: `PUNKTFUNK_PYROWAVE_BPP` from the environment when
+-/// set, else [`CABLE_PYROWAVE_BPP`] on the deckwire cable, else the client's quality
++/// set, else the value the console saved, else [`CABLE_PYROWAVE_BPP`] on the deckwire cable,
++/// else the client's quality
+ /// ([`EXT_TAG_PYROWAVE_QUALITY`](punktfunk_core::quic::EXT_TAG_PYROWAVE_QUALITY)) held inside
+ /// `[BPP_FLOOR, BPP_MAX]`, else the host's row `pyrowave_bpp`. Fixed for the session, so a
+ /// mode switch re-pins at the same quality.
+@@ -240,20 +245,24 @@ pub(super) fn session_pyrowave_bpp(client_x100: u16, on_cable: bool) -> (f64, Ch
+         client_x100,
+         c.pyrowave_bpp,
+         c.pyrowave_bpp_override,
++        c.pyrowave_bpp_setting,
+         on_cable,
+     )
+ }
+ 
+-/// [`session_pyrowave_bpp`] on given rows. `forced` and the cable may pass `BPP_MAX`: the
+-/// stock client's decode slot holds 6 bits a pixel, so the row stops at 4.0.
++/// [`session_pyrowave_bpp`] on given rows. `forced`, `saved` and the cable may pass
++/// `BPP_MAX`: the stock client's decode slot holds 6 bits a pixel, so the row stops at 4.0.
+ fn pick_pyrowave_bpp(
+     client_x100: u16,
+     host: f64,
+     forced: Option<f64>,
++    saved: Option<f64>,
+     on_cable: bool,
+ ) -> (f64, Chosen) {
+     if let Some(bpp) = forced {
+         (bpp, Chosen::Env)
++    } else if let Some(bpp) = saved {
++        (bpp, Chosen::Setting)
+     } else if on_cable {
+         (CABLE_PYROWAVE_BPP, Chosen::Cable)
+     } else if let Some(bpp) = punktfunk_core::pyrowave::bpp_of_x100(client_x100) {
+@@ -900,22 +909,35 @@ mod tests {
+         assert!(!on_cable(Some(ip("fe80::1")), ip("fe80::2")));
+ 
+         assert_eq!(
+-            pick_pyrowave_bpp(200, 1.6, None, true),
++            pick_pyrowave_bpp(200, 1.6, None, None, true),
++            (4.0, Chosen::Cable)
++        );
++        assert_eq!(
++            pick_pyrowave_bpp(0, 1.6, None, None, true),
+             (4.0, Chosen::Cable)
+         );
+-        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, true), (4.0, Chosen::Cable));
+         assert_eq!(
+-            pick_pyrowave_bpp(200, 3.0, Some(3.0), true),
++            pick_pyrowave_bpp(200, 3.0, Some(3.0), None, true),
+             (3.0, Chosen::Env)
+         );
+         assert_eq!(
+-            pick_pyrowave_bpp(200, 1.6, None, false),
++            pick_pyrowave_bpp(200, 1.6, None, None, false),
+             (2.0, Chosen::Client)
+         );
+-        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, false), (1.6, Chosen::Stock));
++        assert_eq!(
++            pick_pyrowave_bpp(0, 1.6, None, None, false),
++            (1.6, Chosen::Stock)
++        );
+ 
+         let burst = Some(Forced::Shape(Shape::Burst));
+         let auto = Some(Forced::Shape(Shape::Auto));
++        // The console's saved value: under the env, over the cable and the client.
++        let pick = |env, saved, cable| pick_pyrowave_bpp(200, 1.6, env, saved, cable);
++        assert_eq!(pick(None, Some(3.0), true), (3.0, Chosen::Setting));
++        assert_eq!(pick(None, Some(1.6), true), (1.6, Chosen::Setting));
++        assert_eq!(pick(None, Some(0.5), false), (0.5, Chosen::Setting));
++        assert_eq!(pick(Some(2.5), Some(3.0), true), (2.5, Chosen::Env));
++
+         assert_eq!(pick_delivery(None, true), (burst, Chosen::Cable));
+         assert_eq!(pick_delivery(None, false), (None, Chosen::Client));
+         assert_eq!(pick_delivery(auto, true), (auto, Chosen::Env));
+@@ -975,13 +997,13 @@ mod tests {
+     #[test]
+     fn the_env_pyrowave_bpp_outranks_the_client() {
+         use crate::encode::{ChromaFormat, Codec};
+-        assert_eq!(pick_pyrowave_bpp(200, 1.6, None, false).0, 2.0);
+-        assert_eq!(pick_pyrowave_bpp(900, 1.6, None, false).0, 2.0);
+-        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, false).0, 1.6);
+-        assert_eq!(pick_pyrowave_bpp(200, 3.0, Some(3.0), false).0, 3.0);
+-        assert_eq!(pick_pyrowave_bpp(0, 4.0, Some(4.0), false).0, 4.0);
++        assert_eq!(pick_pyrowave_bpp(200, 1.6, None, None, false).0, 2.0);
++        assert_eq!(pick_pyrowave_bpp(900, 1.6, None, None, false).0, 2.0);
++        assert_eq!(pick_pyrowave_bpp(0, 1.6, None, None, false).0, 1.6);
++        assert_eq!(pick_pyrowave_bpp(200, 3.0, Some(3.0), None, false).0, 3.0);
++        assert_eq!(pick_pyrowave_bpp(0, 4.0, Some(4.0), None, false).0, 4.0);
+         assert_eq!(
+-            pick_pyrowave_bpp(200, 1.0, Some(1.0), false).0,
++            pick_pyrowave_bpp(200, 1.0, Some(1.0), None, false).0,
+             1.0,
+             "it may lower too"
+         );
+@@ -999,7 +1021,7 @@ mod tests {
+                 &deck,
+                 ChromaFormat::Yuv420,
+                 8,
+-                pick_pyrowave_bpp(200, 1.6, forced, false).0,
++                pick_pyrowave_bpp(200, 1.6, forced, None, false).0,
+                 ceiling,
+             )
+         };
+@@ -1038,7 +1060,7 @@ mod tests {
+                 &deck,
+                 ChromaFormat::Yuv420,
+                 depth,
+-                pick_pyrowave_bpp(200, 1.6, forced, false).0,
++                pick_pyrowave_bpp(200, 1.6, forced, None, false).0,
+                 None,
+             )
+         };
+@@ -1073,7 +1095,7 @@ mod tests {
+                 &deck,
+                 ChromaFormat::Yuv444,
+                 8,
+-                pick_pyrowave_bpp(200, 1.6, forced, false).0,
++                pick_pyrowave_bpp(200, 1.6, forced, None, false).0,
+                 None,
+             )
+         };
+diff --git a/l10n/messages/web/de.json b/l10n/messages/web/de.json
+index 3cf172f..9cb5a91 100644
+--- a/l10n/messages/web/de.json
++++ b/l10n/messages/web/de.json
+@@ -1402,8 +1402,10 @@
+ 	"setting_lazy_capture_hint": "Der Stream fordert jedes Bild einzeln an, sofern der Compositor das unterstützt.",
+ 	"setting_kwin_paced": "KWin-Taktung",
+ 	"setting_kwin_paced_hint": "Einschalten, wenn KWin bei Mausbewegung Bilder verliert.",
+-	"setting_pyrowave_bpp": "PyroWave-Qualität",
+-	"setting_pyrowave_bpp_hint": "1,6 sieht sauber aus. Niedrigere Werte sparen Bandbreite und machen das Bild weicher.",
++	"setting_pyrowave_bpp": "PyroWave-Qualität (Vorgabe)",
++	"setting_pyrowave_bpp_hint": "Bits pro Pixel für jeden PyroWave-Stream. 4,0 sind etwa 600 Mbit/s bei 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automatisch: 4,0 am Deck-Kabel, ein USB-2-Kabel ist auf etwa 300 Mbit/s begrenzt. Die angezeigte Zahl gilt erst, wenn du sie änderst.",
++	"setting_pyrowave_bpp_saved": "Gespeicherter Wert gilt ab der nächsten Sitzung, auch am USB-2-Kabel. Zurücksetzen stellt wieder auf automatisch.",
+ 	"setting_pyrowave_max_mbps": "PyroWave-Bitratenlimit",
+ 	"setting_pyrowave_max_mbps_hint": "Begrenzt jeden PyroWave-Stream. 0 heißt kein Limit.",
+ 	"setting_instant_replay_pause": "Instant Replay pausieren",
+diff --git a/l10n/messages/web/en.json b/l10n/messages/web/en.json
+index dced5ae..7830d9d 100644
+--- a/l10n/messages/web/en.json
++++ b/l10n/messages/web/en.json
+@@ -1587,8 +1587,10 @@
+ 	"setting_lazy_capture_hint": "Lets the stream ask for each frame on compositors that support it.",
+ 	"setting_kwin_paced": "KWin capture pacing",
+ 	"setting_kwin_paced_hint": "Turn it on if KWin drops frames while the pointer moves.",
+-	"setting_pyrowave_bpp": "PyroWave quality",
+-	"setting_pyrowave_bpp_hint": "1.6 looks clean. Lower saves bandwidth and softens the picture.",
++	"setting_pyrowave_bpp": "PyroWave quality override",
++	"setting_pyrowave_bpp_hint": "Bits per pixel for every PyroWave stream. 4.0 is about 600 Mbit/s at 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automatic: 4.0 on the Deck cable, and a USB 2 cable is limited to about 300 Mbit/s. The number shown is not used until you change it.",
++	"setting_pyrowave_bpp_saved": "Saved value in use from the next session, also on a USB 2 cable. Reset returns to automatic.",
+ 	"setting_pyrowave_max_mbps": "PyroWave bitrate cap",
+ 	"setting_pyrowave_max_mbps_hint": "Caps every PyroWave stream. 0 means no cap.",
+ 	"setting_instant_replay_pause": "Pause Instant Replay",
+diff --git a/l10n/messages/web/es.json b/l10n/messages/web/es.json
+index 13cec39..daeab37 100644
+--- a/l10n/messages/web/es.json
++++ b/l10n/messages/web/es.json
+@@ -1453,8 +1453,10 @@
+ 	"setting_lazy_capture_hint": "Permite que la transmisión solicite cada fotograma en compositores compatibles.",
+ 	"setting_kwin_paced": "Sincronización de captura KWin",
+ 	"setting_kwin_paced_hint": "Actívalo si KWin pierde fotogramas mientras el puntero se mueve.",
+-	"setting_pyrowave_bpp": "Calidad de PyroWave",
+-	"setting_pyrowave_bpp_hint": "1.6 se ve nítido. Valores más bajos ahorran ancho de banda y suavizan la imagen.",
++	"setting_pyrowave_bpp": "Calidad de PyroWave (forzada)",
++	"setting_pyrowave_bpp_hint": "Bits por píxel de cada transmisión PyroWave. 4.0 son unos 600 Mbit/s a 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automático: 4.0 con el cable del Deck, y un cable USB 2 se limita a unos 300 Mbit/s. El número mostrado no se usa hasta que lo cambies.",
++	"setting_pyrowave_bpp_saved": "Valor guardado en uso desde la próxima sesión, también con un cable USB 2. Restablecer vuelve a automático.",
+ 	"setting_pyrowave_max_mbps": "Límite de tasa de bits de PyroWave",
+ 	"setting_pyrowave_max_mbps_hint": "Limita cada transmisión PyroWave. 0 significa sin límite.",
+ 	"setting_instant_replay_pause": "Pausar repetición instantánea",
+diff --git a/l10n/messages/web/fr.json b/l10n/messages/web/fr.json
+index 526baf4..554f4f0 100644
+--- a/l10n/messages/web/fr.json
++++ b/l10n/messages/web/fr.json
+@@ -1447,8 +1447,10 @@
+ 	"setting_lazy_capture_hint": "Le flux demande chaque image sur les compositeurs qui le permettent.",
+ 	"setting_kwin_paced": "Cadencement de la capture KWin",
+ 	"setting_kwin_paced_hint": "À activer si KWin perd des images quand le pointeur bouge.",
+-	"setting_pyrowave_bpp": "Qualité PyroWave",
+-	"setting_pyrowave_bpp_hint": "1,6 donne une image nette. Plus bas, la bande passante baisse et l’image s’adoucit.",
++	"setting_pyrowave_bpp": "Qualité PyroWave (forcée)",
++	"setting_pyrowave_bpp_hint": "Bits par pixel de chaque flux PyroWave. 4,0 représente environ 600 Mbit/s en 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automatique : 4,0 sur le câble du Deck, et un câble USB 2 est limité à environ 300 Mbit/s. Le nombre affiché n’est pas utilisé tant que vous ne le changez pas.",
++	"setting_pyrowave_bpp_saved": "Valeur enregistrée utilisée dès la prochaine session, aussi avec un câble USB 2. Réinitialiser revient à l’automatique.",
+ 	"setting_pyrowave_max_mbps": "Plafond de débit PyroWave",
+ 	"setting_pyrowave_max_mbps_hint": "Plafonne chaque flux PyroWave. 0 signifie aucun plafond.",
+ 	"setting_instant_replay_pause": "Mettre Instant Replay en pause",
+diff --git a/l10n/messages/web/it.json b/l10n/messages/web/it.json
+index a7edc24..8d267cb 100644
+--- a/l10n/messages/web/it.json
++++ b/l10n/messages/web/it.json
+@@ -1447,8 +1447,10 @@
+ 	"setting_lazy_capture_hint": "Lascia che lo streaming richieda ogni fotogramma sui compositor che lo supportano.",
+ 	"setting_kwin_paced": "Cadenza di cattura KWin",
+ 	"setting_kwin_paced_hint": "Attivalo se KWin perde fotogrammi mentre il puntatore si muove.",
+-	"setting_pyrowave_bpp": "Qualità PyroWave",
+-	"setting_pyrowave_bpp_hint": "1,6 ha un aspetto pulito. Valori più bassi risparmiano banda e ammorbidiscono l’immagine.",
++	"setting_pyrowave_bpp": "Qualità PyroWave (forzata)",
++	"setting_pyrowave_bpp_hint": "Bit per pixel di ogni flusso PyroWave. 4,0 sono circa 600 Mbit/s a 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automatico: 4,0 con il cavo del Deck, e un cavo USB 2 è limitato a circa 300 Mbit/s. Il numero mostrato non viene usato finché non lo cambi.",
++	"setting_pyrowave_bpp_saved": "Valore salvato in uso dalla prossima sessione, anche con un cavo USB 2. Ripristina torna ad automatico.",
+ 	"setting_pyrowave_max_mbps": "Limite di bitrate PyroWave",
+ 	"setting_pyrowave_max_mbps_hint": "Limita ogni streaming PyroWave. 0 significa nessun limite.",
+ 	"setting_instant_replay_pause": "Metti in pausa Instant Replay",
+diff --git a/l10n/messages/web/notes.json b/l10n/messages/web/notes.json
+index bad70bb..4431f11 100644
+--- a/l10n/messages/web/notes.json
++++ b/l10n/messages/web/notes.json
+@@ -1260,8 +1260,10 @@
+ 	"setting_lazy_capture_hint": "Under 'On-demand capture'. A compositor is the Linux display server.",
+ 	"setting_kwin_paced": "Setting label, Video tab (Linux, advanced); Off/On buttons. KWin is KDE's window manager; keep the name.",
+ 	"setting_kwin_paced_hint": "Under 'KWin capture pacing'. 'It' is that setting; the pointer is the mouse pointer.",
+-	"setting_pyrowave_bpp": "Setting label, Video tab; number field followed by 'bits/pixel'. Picture quality of PyroWave streams.",
+-	"setting_pyrowave_bpp_hint": "Under 'PyroWave quality'. 1.6 is a value in bits per pixel; 'lower' is a smaller number.",
++	"setting_pyrowave_bpp": "Setting label, Video tab; number field followed by 'bits/pixel'. Picture quality of PyroWave streams; a saved value overrides the automatic choice.",
++	"setting_pyrowave_bpp_hint": "Under 'PyroWave quality override'. 4.0 is a value in bits per pixel; 1280×800, 90 Hz, 4:4:4 is one example stream.",
++	"setting_pyrowave_bpp_auto": "Status line under 'PyroWave quality override' while no value is saved. 'Deck' is the Steam Deck, 'USB 2' a cable type; 'the number' is the one in the field beside it.",
++	"setting_pyrowave_bpp_saved": "Status line under 'PyroWave quality override' while a value is saved. 'USB 2' is a cable type; 'Reset' is the button named by host_settings_reset.",
+ 	"setting_pyrowave_max_mbps": "Setting label, Video tab (advanced); number field followed by the unit 'Mbps'. Ceiling for PyroWave stream bitrate.",
+ 	"setting_pyrowave_max_mbps_hint": "Under 'PyroWave bitrate cap'. 0 is the value typed in the field.",
+ 	"setting_instant_replay_pause": "Setting label, Video tab (Windows hosts); buttons 'Auto', 'On', 'Off'. Instant Replay is NVIDIA's background recording feature.",
+diff --git a/l10n/messages/web/pt-BR.json b/l10n/messages/web/pt-BR.json
+index 7355e63..4ee406b 100644
+--- a/l10n/messages/web/pt-BR.json
++++ b/l10n/messages/web/pt-BR.json
+@@ -1447,8 +1447,10 @@
+ 	"setting_lazy_capture_hint": "Permite que a transmissão peça cada quadro em compositores compatíveis.",
+ 	"setting_kwin_paced": "Ritmo de captura do KWin",
+ 	"setting_kwin_paced_hint": "Ative se o KWin descartar quadros enquanto o ponteiro se move.",
+-	"setting_pyrowave_bpp": "Qualidade do PyroWave",
+-	"setting_pyrowave_bpp_hint": "1,6 fica nítido. Menos economiza banda e suaviza a imagem.",
++	"setting_pyrowave_bpp": "Qualidade do PyroWave (forçada)",
++	"setting_pyrowave_bpp_hint": "Bits por pixel de toda transmissão PyroWave. 4,0 são cerca de 600 Mbit/s em 1280×800, 90 Hz, 4:4:4.",
++	"setting_pyrowave_bpp_auto": "Automático: 4,0 no cabo do Deck, e um cabo USB 2 fica limitado a cerca de 300 Mbit/s. O número mostrado não é usado até você alterá-lo.",
++	"setting_pyrowave_bpp_saved": "Valor salvo em uso a partir da próxima sessão, também com um cabo USB 2. Redefinir volta ao automático.",
+ 	"setting_pyrowave_max_mbps": "Limite de taxa de bits do PyroWave",
+ 	"setting_pyrowave_max_mbps_hint": "Limita toda transmissão PyroWave. 0 significa sem limite.",
+ 	"setting_instant_replay_pause": "Pausar o Instant Replay",
+diff --git a/web/src/sections/HostSettings/view.tsx b/web/src/sections/HostSettings/view.tsx
+index efdbb9e..576655d 100644
+--- a/web/src/sections/HostSettings/view.tsx
++++ b/web/src/sections/HostSettings/view.tsx
+@@ -81,6 +81,15 @@ const Status: FC<{ row: SettingState }> = ({ row }) => {
+ 			</p>
+ 		);
+ 	}
++	if (row.id === "pyrowave_bpp") {
++		return (
++			<p className="text-xs text-muted-foreground">
++				{row.stored == null
++					? m.setting_pyrowave_bpp_auto()
++					: m.setting_pyrowave_bpp_saved()}
++			</p>
++		);
++	}
+ 	if (row.restart_pending) {
+ 		return (
+ 			<p className="text-xs text-amber-600 dark:text-amber-500">
+@@ -106,8 +115,11 @@ const SettingRow: FC<{
+ }> = ({ row, busy, onSet, playingApps }) => {
+ 	const locked = row.source === "env" || row.source === "flag";
+ 	const hint = SETTING_COPY[row.id]?.hint?.();
++	// A saved `pyrowave_bpp` is an override even at the default, so it can always be reset.
+ 	const resettable =
+-		!locked && row.stored != null && !same(row.stored, row.default);
++		!locked &&
++		row.stored != null &&
++		(row.id === "pyrowave_bpp" || !same(row.stored, row.default));
+ 	return (
+ 		<li className="flex flex-col gap-3 py-4 first:pt-1 last:pb-1 md:flex-row md:items-start md:justify-between md:gap-8">
+ 			<div className="min-w-0 space-y-1 md:max-w-md">

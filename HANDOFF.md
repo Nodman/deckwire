@@ -133,12 +133,17 @@ owner asked that every console workaround found in testing is added there at onc
     counters. See `STATUS.md`, "4:4:4 frame dips".
   - Later host patch: built-in bpp 4 and burst (item 21), web console hint for `no-helper`,
     Mac cable MTU (item 17).
-- **Built after 22:00, not on the device:** host patch 26 (branch `patch-26`): bpp 4 and burst
-  are the default on a cable session; a USB 2 cable (label `100baseTX`) caps that default
-  at 300 Mbit/s; `host.env` still wins. Unsigned binary:
-  `~/deckwire-phase0/host-builds/punktfunk-host-26`. Device test: remove the bpp and delivery
-  lines from `host.env`, stream, read the log lines `session quality and delivery chosen` and
-  `deckwire cable class from the interface label`, once per cable type.
+- **Built after 22:00, not on the device:** host patches 26 and 27 (branch `patch-26`).
+  - 26: bpp 4 and burst are the default on a cable session; a USB 2 cable (label `100baseTX`)
+    caps that default at 300 Mbit/s; `host.env` still wins.
+  - 27: the web console's "PyroWave quality override" (Host settings → Video) outranks the
+    cable default and the client; Reset = automatic. Needs the new web payload.
+  - Unsigned outputs in `~/deckwire-phase0/host-builds/`: `punktfunk-host-26`,
+    `punktfunk-host-27`, `web-27/.output` (goes to `Contents/Resources/web/.output`). HostUI
+    dylib and its bundle are unchanged from 25.
+  - Device test: remove the bpp and delivery lines from `host.env`, stream on each cable type,
+    read the log lines `session quality and delivery chosen` and `deckwire cable class from
+    the interface label`; then save a value in the console and start a new session.
 - **Still open on the device:** Cancel and wrong password in the helper dialog, battery floor,
   desk check, "Sleep host" really sleeps, toasts over a stream.
 
