@@ -308,10 +308,15 @@ func testRealReads() {
     p.waitUntilExit()
     let ioregYes = text.contains("\"SleepDisabled\" = Yes")
     expect(r == ioregYes, "matches ioreg (\(ioregYes))")
-    let lid = readLidIORegistry()
-    expect(lid != nil, "lid state readable without root")
-    expect(lid?.closed == text.contains("\"AppleClamshellState\" = Yes"), "lid matches ioreg")
-    expect(lid?.causesSleep == text.contains("\"AppleClamshellCausesSleep\" = Yes"), "causesSleep matches ioreg")
+    // A desktop Mac or a VM has no lid: nothing to compare.
+    if text.contains("\"AppleClamshellState\"") {
+        let lid = readLidIORegistry()
+        expect(lid != nil, "lid state readable without root")
+        expect(lid?.closed == text.contains("\"AppleClamshellState\" = Yes"), "lid matches ioreg")
+        expect(lid?.causesSleep == text.contains("\"AppleClamshellCausesSleep\" = Yes"), "causesSleep matches ioreg")
+    } else {
+        print("info: no lid in IORegistry (desktop Mac or VM); lid reads not compared")
+    }
     let s = readSystemSensors()
     expect((0...3).contains(s.thermal), "thermal in range")
     expect(s.onBattery == false || s.batteryPct != nil, "battery percent known on battery")
