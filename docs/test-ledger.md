@@ -1,9 +1,10 @@
-> Raw history: the dated verification ledger as it was kept until 4 December 2026, unchanged.
+> Raw history: the dated verification ledger as it was kept until 4 December 2026.
+> Lightly edited on 4 December 2026: product names of a game and of a third-party tool removed.
 > The short current summary is [`STATUS.md`](../STATUS.md). Paths, file names and "README section" references here are those of the day each entry was written.
 
 # Verification ledger
 
-Entries before 2 December 2026 were made in the old repository (`Nodman/macos-on-ios-public`): their
+Entries before 2 December 2026 were made in the project's earlier repository: their
 paths are relative to its `deckwire/` folder (now this repository's root) and their CI run numbers are
 that repository's.
 
@@ -33,7 +34,7 @@ Timings from the hosted runners say nothing about the real Mac.
 | Deck plugin: panel and Decky backend | unit-tested, type-checked | Since 0.2.0 (branch `plugin-panel`) the panel drives `deckwire-cable.service` (`sdcd/service.py`). Unit tests with a fake systemd, `/run`, configfs, sysfs and `/proc`: off means off in 16 combinations (mode, mask, boot, crash), take-over of the script's install, update and uninstall through Decky's hooks (`main.py` with a fake `decky`). Real-kernel test with real systemd and firewalld written (`tests/integration/test_it_service.py`), not run yet. Type check and build pass locally. Not loaded in Decky. |
 | Deck plugin: packaging | CI-built | `deckwire.zip` is a workflow artifact. Not installed on a Deck; Decky's menu names are from its documentation. |
 | Mac host: PyroWave Metal encoder backend | device-verified (runs, 2026-12-01) | 9-patch series in `mac-host/`. Compiles, links, passes tests, lint and Punktfunk's own gates natively. Encodes on the hosted Mac only with a CI-only relaxation of the GPU-family check (the shipped build refuses that GPU cleanly); upstream's Metal decoder reads the output back at 35.7 dB or better. On the owner's M4 Pro it encodes a live session at about 1 ms GPU time per frame (see "Patched host, first live stream"). |
-| Mac host: whole streaming path | device-verified over the cable (2026-12-01) | The bundled host, on the hosted Mac, created a 1280×800 virtual display, captured it, encoded PyroWave and streamed to Punktfunk's reference client on the same machine: 818 frames, 0 mismatched, 600 decoded. At 60 Hz, with permissions the runner image pre-grants. On the real Mac it streams 1280×800@90 PyroWave to the Deck's stock client over Wi-Fi. Over the cable with WoW: 85 fps received and presented, 184 Mbit/s, no loss (see "The stream over the cable"). |
+| Mac host: whole streaming path | device-verified over the cable (2026-12-01) | The bundled host, on the hosted Mac, created a 1280×800 virtual display, captured it, encoded PyroWave and streamed to Punktfunk's reference client on the same machine: 818 frames, 0 mismatched, 600 decoded. At 60 Hz, with permissions the runner image pre-grants. On the real Mac it streams 1280×800@90 PyroWave to the Deck's stock client over Wi-Fi. Over the cable with the game: 85 fps received and presented, 184 Mbit/s, no loss (see "The stream over the cable"). |
 | Mac host: app bundle | device-verified (opens, 2026-12-01) | Ad-hoc signed, not notarised, downloadable as a workflow artifact. Opens on macOS 27.2 after the quarantine flag is cleared; grants work. Coexistence with the stock host is fragile: product item 12. |
 | Mac host: cable address in the mDNS advert (patch 9) | unit-tested | With the Deck's Wi-Fi on, the stock client may still dial the Wi-Fi address. |
 | Bitstream compatibility, Mac encoder to Deck decoder | device-verified (file decode, 2026-12-01) | Streams encoded by the Metal encoder decode with upstream's Vulkan decoder on Mesa 26.3's software driver, at the same quality as upstream's own Vulkan encode to within 0.01 dB, at five bitrates. Patched and unpatched encoders code identical blocks, so the byte-budget guard never fires. On the Deck's GPU (RADV) the owner's Mac streams decode at the reference quality at all five bitrates: Phase 0 test 4. Not yet as a live stream through the Punktfunk client. |
@@ -44,10 +45,10 @@ Timings from the hosted runners say nothing about the real Mac.
 
 | Test | Result | Date | Notes |
 |---|---|---|---|
-| 1. Virtual display at 90 Hz | PARTIAL at 90 Hz (display passes; capture and received just under the limit); 120 Hz not requestable (owner: the Deck panel is not overclocked to 120) | 2026-11-30 | Stock Punktfunk over Wi-Fi, HEVC 10-bit HDR, WoW on the virtual display, macOS 27.2. **Virtual display, 1280×800:** nominal 90 Hz, NSScreen max 90, CADisplayLink 90.00 Hz with link rate 90.00 and 0 late, CVDisplayLink 90.00 Hz. So a virtual display really runs at 90 Hz on macOS 27. **Probe capture:** 75.4 complete frames/s (limit 88); 804 complete and 94 idle frames, median interval 11.1 ms, 156 double intervals. Not known whether the probe's own window or the capture path lost them; what WoW was drawing during the run is not recorded. **Deck overlay (one photo, game world):** `1280×800@90`, received 87 fps, decoded 87, presented 82, lost 0.0%, skipped 5.7%, host 6.8 ms, decode 2.2 ms, 2.3 Mb/s. **Deck overlay (53 s video, 13 readings 4 s apart, read from 480×360 frames):** received 82 to 91, median 86, with one reading of 6 at 0.0 Mb/s (cause unknown); lost 0.0% throughout. So received sits just under the 88 limit, not near 60. Presented was far lower than in the photo: 37, 37, 5, 5 in the first 16 s, then 53 to 72; skipped 20% to 64%, qdrop 16 to 58. The Deck client is discarding received frames before display; cause not investigated. The probe's NOTE (callbacks slower than the link rate) appeared for the built-in panel only: 90 callbacks/s on a 120 Hz link while the virtual display was main. **Baseline, 2026-11-29:** built-in panel alone, 3024×1964: 120.00 Hz display link, 0 late; ScreenCaptureKit 111.4 complete frames/s (92 of 1188 late). |
-| 2. Lid closed | PASS, with two short freezes not attributed | 2026-11-30 | `disablesleep` variant, no external display or dummy plug, stock Punktfunk over Wi-Fi at 1280×800@90, WoW in the game world. Lid closed 22:49:10 to 23:05:53 (16.7 min), on AC. 0 Sleep or DarkWake lines in the window. Punktfunk virtual display online in all 100 lid-closed samples. Thermal pressure 0 (nominal) in every sample and in all 117 `powermetrics` readings. Battery 48% to 55%. Deck overlay, lid still closed (owner's note): received 86, decoded 86, presented 85, lost 0, picture kept updating. Lid-open received earlier the same evening: 82 to 91, median 86, so within 3 fps. Owner saw 2 freezes and believes one also happened with the lid open; they suspect the Wi-Fi link. Not measured. `SleepDisabled` restored to 0, running and on disk. The beep was not heard. Evidence: `~/deckwire-phase0/test2/20261130-224813-disablesleep/`. |
+| 1. Virtual display at 90 Hz | PARTIAL at 90 Hz (display passes; capture and received just under the limit); 120 Hz not requestable (owner: the Deck panel is not overclocked to 120) | 2026-11-30 | Stock Punktfunk over Wi-Fi, HEVC 10-bit HDR, the game on the virtual display, macOS 27.2. **Virtual display, 1280×800:** nominal 90 Hz, NSScreen max 90, CADisplayLink 90.00 Hz with link rate 90.00 and 0 late, CVDisplayLink 90.00 Hz. So a virtual display really runs at 90 Hz on macOS 27. **Probe capture:** 75.4 complete frames/s (limit 88); 804 complete and 94 idle frames, median interval 11.1 ms, 156 double intervals. Not known whether the probe's own window or the capture path lost them; what the game was drawing during the run is not recorded. **Deck overlay (one photo, game world):** `1280×800@90`, received 87 fps, decoded 87, presented 82, lost 0.0%, skipped 5.7%, host 6.8 ms, decode 2.2 ms, 2.3 Mb/s. **Deck overlay (53 s video, 13 readings 4 s apart, read from 480×360 frames):** received 82 to 91, median 86, with one reading of 6 at 0.0 Mb/s (cause unknown); lost 0.0% throughout. So received sits just under the 88 limit, not near 60. Presented was far lower than in the photo: 37, 37, 5, 5 in the first 16 s, then 53 to 72; skipped 20% to 64%, qdrop 16 to 58. The Deck client is discarding received frames before display; cause not investigated. The probe's NOTE (callbacks slower than the link rate) appeared for the built-in panel only: 90 callbacks/s on a 120 Hz link while the virtual display was main. **Baseline, 2026-11-29:** built-in panel alone, 3024×1964: 120.00 Hz display link, 0 late; ScreenCaptureKit 111.4 complete frames/s (92 of 1188 late). |
+| 2. Lid closed | PASS, with two short freezes not attributed | 2026-11-30 | `disablesleep` variant, no external display or dummy plug, stock Punktfunk over Wi-Fi at 1280×800@90, the game in its world. Lid closed 22:49:10 to 23:05:53 (16.7 min), on AC. 0 Sleep or DarkWake lines in the window. Punktfunk virtual display online in all 100 lid-closed samples. Thermal pressure 0 (nominal) in every sample and in all 117 `powermetrics` readings. Battery 48% to 55%. Deck overlay, lid still closed (owner's note): received 86, decoded 86, presented 85, lost 0, picture kept updating. Lid-open received earlier the same evening: 82 to 91, median 86, so within 3 fps. Owner saw 2 freezes and believes one also happened with the lid open; they suspect the Wi-Fi link. Not measured. `SleepDisabled` restored to 0, running and on disk. The beep was not heard. Evidence: `~/deckwire-phase0/test2/20261130-224813-disablesleep/`. |
 | 3. Network + controller on one gadget, link speed | link, network and throughput pass; **controller and USB mouse do not work under one identity**; power not run | 2026-12-01 | Sony identity (`054c:0df2`), USB 3 cable verified at 10 Gbit/s with an SSD. Link speed read from the Mac's `UsbLinkSpeed`. **Row 1 `ctrl-high`:** 480 Mbit/s, DualSense in the GameController framework. **Row 2 `ctrl-ss`:** 5 Gbit/s, DualSense seen; first attempt hung until a replug (product item 3). **Row 3 `ctrl-ssp`:** 10 Gbit/s, DualSense seen. So the Deck's port trains at SuperSpeed+ in device mode. **Row 5 `ncm-best`** (network + DualSense at 10 Gbit/s): DualSense still seen; Mac got 10.77.90.2 from 10.77.90.1 only after `usb0` was put in the firewall's trusted zone (product item 2); ping 10/10, 1.05 ms. `nettest.py`: TCP Mac→Deck 2021 Mbit/s, Deck→Mac 5704; UDP clean (0.000% loss) at 150, 300, 500 and 1000 Mbit/s in both directions, smooth and frames patterns, jitter under 0.03 ms; no end near 100% CPU in the Mac→Deck UDP rows. Limit for a pass was 300. **Row 6 `all-best`** (network + DualSense + mouse/keyboard at 10 Gbit/s, Sony identity): macOS created both HID interfaces (gamepad; mouse, pointer and keyboard), the DualSense is still recognised, the Mac got 10.77.90.2, ping 10/10. So macOS does not lose the mouse/keyboard interface under the Sony identity as Linux does; the neutral identity (row 7) is not needed. `gc_list` does not list the gadget under mice; whether the pointer moves is the grab check. **Grab, Sony identity** (`--grab --pad-mode mouse`): sticks and buttons work on the Mac; the trackpad does not move the pointer although macOS lists the mouse interface and the Deck was in mouse mode with a lease. ⋯ + R1 and hold-⋯ behaved as designed. **Grab, neutral identity** (`1d6b:0104`): the trackpad moves the pointer and `gc_list` lists the gadget under mice, but macOS shows no game controller. So macOS takes the whole `054c:0df2` device as a controller and ignores its mouse, and does not treat the same descriptors as a controller under another id. Row 7 is answered: neutral fixes the mouse and loses the controller. Row 4 (USB 2 throughput) skipped for now. The Mac's `en12` shows address `02:00:00:00:00:00` in `ifconfig` while the port's hardware address is the gadget's `host_mac`; cause unknown, no effect seen. Evidence: `~/deckwire-phase0/test3/` on the Mac and on the Deck. |
-| 4. PyroWave Metal round trip and timing | **PASS** (Mac half 2026-11-29, Deck half 2026-12-01) | 2026-12-01 | Owner's Mac (reported by the local run as an M4 Pro). No frame over budget in any run; structure check OK at 150 Mbit/s. **With WoW running** (the deciding run), paced at 90 fps, 150 Mbit/s: total median 1.20 ms, p99 2.07 ms (limit 5 ms), max 3.1 ms, GPU median 0.55 ms; worst frame at any bitrate 5.6 ms. **GPU otherwise idle** (three runs): paced total median about 2.0 ms, p99 5.96 to 6.15 ms, GPU median about 1.05 ms; back to back 0.45 ms total, 0.25 ms GPU. The encoder is slower on an idle GPU than on a busy one, so the idle figure is recorded for information and no longer decides the test. Self-decode PSNR equals the hosted Mac's to two decimals at every bitrate. At 300 and 400 Mbit/s one block per frame is larger than a 1400-byte packet; Punktfunk's framing carries such a block as a fragment chain, so this is expected, not a fault. **Deck half, 2026-12-01:** the Mac's streams (checksums equal on both machines; the idle and WoW sets are byte-identical) decoded with upstream `pyrowave-decode` at the pinned commit on the Deck's GPU: `AMD Custom GPU 0932 (RADV VANGOGH)`, SteamOS 3.9.5, kernel 7.2.7-valve2. All five bitrates: decode ok, 90 of 90 frames, structure check OK, weighted PSNR equal to the Vulkan reference encoded on the Deck (difference under 0.01 dB; worst frame also): 29.00, 32.31, 34.23, 38.34, 42.40 dB at 100, 150, 200, 300, 400 Mbit/s. Decoder GPU time per frame: iDWT 0.22 ms and dequant 0.25 ms at every bitrate. Frame 45 at 150 Mbit/s looked at beside the source: text, colours, line patterns and chroma right, no misplaced blocks. The decoder was shown to use RADV, not the software driver also present: with only RADV loaded the output is byte-identical to the default run (0.2 s); with only llvmpipe it differs and takes 5.4 s. **Limits:** the Mesa is the build container's (Ubuntu 24.04, Mesa 25.2.8), not SteamOS's own or the Punktfunk Flatpak's; a file decode, not a live stream. Evidence: `~/deckwire-test4/` on the Deck, `~/deckwire-phase0/test4/deck/` on the Mac. |
+| 4. PyroWave Metal round trip and timing | **PASS** (Mac half 2026-11-29, Deck half 2026-12-01) | 2026-12-01 | Owner's Mac (reported by the local run as an M4 Pro). No frame over budget in any run; structure check OK at 150 Mbit/s. **With the game running** (the deciding run), paced at 90 fps, 150 Mbit/s: total median 1.20 ms, p99 2.07 ms (limit 5 ms), max 3.1 ms, GPU median 0.55 ms; worst frame at any bitrate 5.6 ms. **GPU otherwise idle** (three runs): paced total median about 2.0 ms, p99 5.96 to 6.15 ms, GPU median about 1.05 ms; back to back 0.45 ms total, 0.25 ms GPU. The encoder is slower on an idle GPU than on a busy one, so the idle figure is recorded for information and no longer decides the test. Self-decode PSNR equals the hosted Mac's to two decimals at every bitrate. At 300 and 400 Mbit/s one block per frame is larger than a 1400-byte packet; Punktfunk's framing carries such a block as a fragment chain, so this is expected, not a fault. **Deck half, 2026-12-01:** the Mac's streams (checksums equal on both machines; the idle and the game sets are byte-identical) decoded with upstream `pyrowave-decode` at the pinned commit on the Deck's GPU: `AMD Custom GPU 0932 (RADV VANGOGH)`, SteamOS 3.9.5, kernel 7.2.7-valve2. All five bitrates: decode ok, 90 of 90 frames, structure check OK, weighted PSNR equal to the Vulkan reference encoded on the Deck (difference under 0.01 dB; worst frame also): 29.00, 32.31, 34.23, 38.34, 42.40 dB at 100, 150, 200, 300, 400 Mbit/s. Decoder GPU time per frame: iDWT 0.22 ms and dequant 0.25 ms at every bitrate. Frame 45 at 150 Mbit/s looked at beside the source: text, colours, line patterns and chroma right, no misplaced blocks. The decoder was shown to use RADV, not the software driver also present: with only RADV loaded the output is byte-identical to the default run (0.2 s); with only llvmpipe it differs and takes 5.4 s. **Limits:** the Mesa is the build container's (Ubuntu 24.04, Mesa 25.2.8), not SteamOS's own or the Punktfunk Flatpak's; a file decode, not a live stream. Evidence: `~/deckwire-test4/` on the Deck, `~/deckwire-phase0/test4/deck/` on the Mac. |
 
 Built overnight on 2026-12-01, after the hardware run, by sub-agents with an independent review (9
 findings, all fixed): items 1, 2, 3 and 5 above, and a fix for a lease race. Level: unit-tested and
@@ -72,7 +73,7 @@ stock client on the Deck). Level: device-verified that it streams; rate and pict
   Mac send drops 0.
 - Deck overlay (owner): received 23 to 75 fps, floating; host 8.1 ms, decode 2.6 ms, display 0.6 ms,
   lost 0, skipped 4.2%, rtt 12 ms. The screen was mostly still (host: median 1 new frame/s, 27 repeats/s,
-  WoW not running), so these fps say nothing about a game.
+  the game not running), so these fps say nothing about a game.
 - Virtual DualSense refused (no entitlement), as expected. Input injector ready (`CgEvent`); the web
   console says keyboard and mouse work. Not tried: pointer from the Deck, colours not yet reported.
 - The login agent restarted the **stock** host once after a permission prompt, because Start at Login
@@ -80,7 +81,7 @@ stock client on the Deck). Level: device-verified that it streams; rate and pict
 
 **The stream over the cable, 2026-12-01** (README section D; first proof of the whole idea). Gadget
 `up --functions ncm` at 10 Gbit/s, Mac 10.77.90.2, patched host d958863, stock client added by address,
-WoW in the game world on the virtual display. Level: device-verified for a 6-minute session.
+The game in its world on the virtual display. Level: device-verified for a 6-minute session.
 - Path: host log `handshake complete — streaming peer=10.77.90.1`.
 - Deck overlay (photo): `1280×800@90 · PyroWave 8-bit · 4:4:4→4:2:0`, received 85 fps, decoded 86,
   presented 85, 156.1 Mb/s, target 184 (auto); host 9.9 ms (min 5.4, max 18.3), decode 1.9 ms,
@@ -88,7 +89,7 @@ WoW in the game world on the virtual display. Level: device-verified for a 6-min
 - Host log: in the game world 77 to 86 new frames/s, typical 82 to 85. Bitrate held at 184 Mbit/s the whole
   session, no backoff; egress 172 Mbit/s; loss 0.00% in every one-minute report; Mac send drops 0.
   The same evening over Wi-Fi: loss up to 11%, bitrate 46 to 86 Mbit/s.
-- Encoder with WoW running: GPU compute median 0.98 ms (max 1.88). Wait for the bitstream: p50 median
+- Encoder with the game running: GPU compute median 0.98 ms (max 1.88). Wait for the bitstream: p50 median
   2.0 ms, p99 median 5.4 ms, worst 19.6 ms. The spikes are not explained.
 - Owner: picture and frame rate clearly more stable than Wi-Fi HEVC; picture quality not clearly better.
 - No sound on the Deck: the host captured and sent audio (peak about -14 dB, 6000 packets per 30 s); the
@@ -123,7 +124,7 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   USB the gadget ran with `ncm` only. Sticks and buttons over USB with trackpads left to Steam: not built.
 - **Shared controller mode works: device-verified** (6fc3fdb, later the same evening). `up --functions
   ncm,dualsense --shared` as a systemd unit in Game Mode: "controller shared with Steam", 250 reports/s,
-  macOS lists "DualSense Edge Wireless Controller" (DualSense profile), owner played WoW with sticks
+  macOS lists "DualSense Edge Wireless Controller" (DualSense profile), owner played the game with sticks
   and buttons, client's "Forward controllers" off. Not checked one by one: trackpad pointer, STEAM and
   QAM, rumble, motion. Found there: items 15 and 16.
 - **Patch 13 (capture interval) works: device-verified.** Host `~/Applications/deckwire-13` (13 patches,
@@ -136,7 +137,7 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   - `new_fps` 87 to 90 for long runs, with stretches at 75 to 84 and two short dips; cause of the
     stretches not known (game load or the host).
   - **Cost on the Mac:** the BGRA to Y'CbCr pass with its CPU wait takes 0.6 ms on an idle GPU and
-    3.5 to 4.6 ms with WoW running (`submit_us` p50 3.6 to 4.8 ms, p99 6.8 ms). It fits the 11.1 ms
+    3.5 to 4.6 ms with the game running (`submit_us` p50 3.6 to 4.8 ms, p99 6.8 ms). It fits the 11.1 ms
     frame but adds delay. Open: run it without the wait.
   - Deck-side decode time and presented fps at this rate: not read yet.
 - **Patch 14 (no CPU wait in the 4:4:4 conversion) runs: device-verified, gain smaller than hoped.**
@@ -147,13 +148,13 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   - **Busy scenes at 4:4:4 lose frames:** `new_fps` 71 to 79 while `wait_us` p50 is 7 to 8 ms and p99
     16 ms (over the 11.1 ms frame); our own GPU work is 0.9 to 1.4 ms, the rest is queueing behind the
     game. Calm scenes hold 89 to 90. Owner while playing: "it honestly felt pretty good".
-  - `new_fps` 86 to 90 with WoW showing 90 fps. Lower values (46 to 81) early in the session went
+  - `new_fps` 86 to 90 with the game showing 90 fps. Lower values (46 to 81) early in the session went
     away by themselves; taken as the game, not proven.
 - **Why 4:4:4 waits in busy scenes (bench on the Mac, synthetic GPU load; not a Deck run):** GPU
   time-sharing with the game, not our pipeline. Conversion end to encode start is 0.1 ms. Under a
   saturating compute load the encode buffer spans 6.5 ms at 4:2:0 and 12 to 15 ms at 4:4:4 (twice the
   samples); bitrate hardly matters. No public Metal API sets GPU priority (SDK 27.2 headers checked).
-  macOS Game Mode gives a full-screen game GPU priority: WoW windowed or Game Mode off is untested.
+  macOS Game Mode gives a full-screen game GPU priority: The game windowed or Game Mode off is untested.
   Code options gain 1 to 2 ms at most. The lever is GPU headroom in the game.
 - **Development-signed host with the virtual-gamepad entitlement: built, starts; pad not yet tried.**
   Apple gives `HID Virtual Device (development)` to the account without a request; it must be ticked
@@ -170,9 +171,9 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   Linux and Windows, `native/gamepad.rs`). The owner's verdict on play: not yet given.
 - **Patch 15 (Steam Deck pad gets a virtual DualSense Edge) works: device-verified.** Log:
   `gamepad="dualsenseedge"`, "virtual DualSense created (IOHIDUserDevice) index=0 edge=true", uplink
-  `lost=0`. **The four back buttons work in WoW** (owner bound them in the game: "working perfectly").
+  `lost=0`. **The four back buttons work in the game** (owner bound them in the game: "working perfectly").
   Apple's GameController lists the virtual Edge with the plain DualSense's 34 buttons and no paddles
-  (`gc_list`), so WoW must read them another way; games that use only GameController will not see them.
+  (`gc_list`), so the game must read them another way; games that use only GameController will not see them.
 - **Grants survive a rebuild with the real signature: device-verified once.** `deckwire-dev` was
   rebuilt with patch 15 and signed with the same Apple Development certificate and bundle id; macOS
   did not ask for Screen Recording or Accessibility again (owner). Item 12 is solved by this build.
@@ -267,7 +268,7 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
       USB-C icon, one entry in Decky (owner), `usb0` up at MTU 7986, status page reachable.
       The uninstall-then-install path for the rename was not observed.
   - **Device-verified on 3 December, afternoon (helper 344a7e7, patch 22, plugin 0.6.0):**
-    - Helper lid-sleep fix, AlDente quit. On AC: stream end 14:14:09, `lid closed: requesting
+    - Helper lid-sleep fix, a battery charge-limit tool quit. On AC: stream end 14:14:09, `lid closed: requesting
       sleep` 14:14:14, `Clamshell Sleep` 14:14:14. On battery: stream end 14:19:57, request
       14:20:02, `Software Sleep` 14:20:07 (pid of a short-lived process, taken to be our
       `pmset sleepnow`; not proven by name). No second request, no fault. Streams were short
@@ -321,7 +322,7 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   "not attached". Switch on: link, lease and firewall back; a stream played over the cable. "Deck as
   Controller" untouched. Not run: boot, sleep, dock, shared mode from the panel, update, uninstall.
 - **Patch 16 (pad choice on macOS): device-verified 2 December.** Client set to "DualSense": back
-  buttons work in WoW (owner). Before that: unit-tested, built, CI-run.
+  buttons work in the game (owner). Before that: unit-tested, built, CI-run.
 - **A virtual Xbox Elite can carry four paddles in GameController: measured on the Mac** with a signed
   probe (`phase0/test5-elite`, output in `~/deckwire-phase0/elite-probe.txt`). Six variants; only
   045E:0B05 v0408 with the 39-byte report gave `paddleButton1…4` present and 4 of 4 reacting. The
@@ -333,7 +334,7 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   10 of 10 buttons, Options ok. Mapping R4, R5, L4, L5 to `paddleButton1…4`. Still to show: the Deck's
   real back buttons through a stream with the client set to "Xbox Elite".
 - **Patch 17 runs on the Deck (2 December, device-verified):** host log `honoring client gamepad
-  request gamepad="xboxelite"`, `virtual Xbox pad created identity=045E:0B05`; in WoW the four back
+  request gamepad="xboxelite"`, `virtual Xbox pad created identity=045E:0B05`; in the game the four back
   buttons bind and rumble works (owner). The client's picker has no Xbox Elite entry; the type is set
   by a client preset "Cable Elite" with `"gamepad":"xboxelite"` in `client-presets.json`, written
   with the client closed. The client accepted it.
@@ -356,7 +357,7 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
   metadata", virtual display `hdr=true`, `resolved_kbps=423935`, loss 0.00%. Encoder GPU 0.45 to 0.84 ms.
   - Owner: **colours look a bit washed out**; no colour fringes on text. Cause open: SDR game shown
     inside an HDR desktop, or a fault in the patch's colour path. Not yet told apart.
-  - Later, same day: the owner turned on HDR output in WoW with an addon; the picture "looks better
+  - Later, same day: the owner turned on HDR output in the game with an addon; the picture "looks better
     now". So the flat look came from an SDR game inside an HDR desktop. The colour path has still not
     been checked against a known HDR reference.
   - New frames from the Mac: median 56 fps, best 84 over the first 100 s (includes menus). Deck's
@@ -402,9 +403,9 @@ old repository.
 
 | Workflow | What it checks | First fully green run |
 |---|---|---|
-| `deckwire mac tools` | Phase 0 Mac tools, Metal bench, cross-decode on Linux | [46172020532](https://github.com/Nodman/macos-on-ios-public/actions/runs/46172020532) |
-| `deckwire mac-host` | Patch series, native build, smoke test, app bundle, loopback session | [46173271862](https://github.com/Nodman/macos-on-ios-public/actions/runs/46173271862) |
-| `deckwire gadget` | Plugin unit tests on Python 3.11 to 3.14, panel build and zip, 59 real-kernel tests | [46176594321](https://github.com/Nodman/macos-on-ios-public/actions/runs/46176594321) |
+| `deckwire mac tools` | Phase 0 Mac tools, Metal bench, cross-decode on Linux | 46172020532 (earlier repository, not public here) |
+| `deckwire mac-host` | Patch series, native build, smoke test, app bundle, loopback session | 46173271862 (earlier repository, not public here) |
+| `deckwire gadget` | Plugin unit tests on Python 3.11 to 3.14, panel build and zip, 59 real-kernel tests | 46176594321 (earlier repository, not public here) |
 
 `test_replug_gets_the_same_lease` failed once, in run 46177164175. Cause found on 2026-12-01: a product
 race. The lease was reset when the 0.5 s poll noticed the link come up, which could be after a fast client

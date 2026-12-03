@@ -41,9 +41,9 @@ Mac side (display detection / HDCP):
 ### Inferences
 - Bandwidth arithmetic (researcher calculation): 1280x800 YUY2 (2 bytes/px) is 2.05 MB/frame -> 123 MB/s at 60 fps, 184 MB/s at 90 fps; NV12 (1.5 bytes/px) at 800p90 is 138 MB/s; 1080p60 YUY2 is 249 MB/s; 1080p120 NV12 is 373 MB/s. All exceed USB 2.0 (the GUD wiki measured 21-29 MB/s real bulk throughput on USB2 hosts), so any uncompressed mode at or above 720p60 needs a USB3 capture device; USB2 dongles (MS2109, ShadowCast 1) are forced into MJPEG.
 - Realistic glass-to-glass estimate: measured capture->software 44-66 ms (HD60 X / MS2130) plus viewer present + gamescope composition + panel scan-out (about 1-2 frames) suggests roughly 60-100 ms at 60 fps capture and roughly 55-75 ms with a 1080p120 capture mode. This is an estimate, not a measurement.
-- Because the capture device is a real HDMI sink, macOS should treat it as an ordinary external monitor and WoW can render to it at whatever modes the dongle's EDID advertises (typically 1080p/720p/4K; 1280x800 or 1920x1200 may not be in the EDID). A 16:10 Deck panel showing a 16:9 capture mode will letterbox unless a custom/scaled mode is forced on the Mac (e.g. with a display utility) — untested.
+- Because the capture device is a real HDMI sink, macOS should treat it as an ordinary external monitor and the game can render to it at whatever modes the dongle's EDID advertises (typically 1080p/720p/4K; 1280x800 or 1920x1200 may not be in the EDID). A 16:10 Deck panel showing a 16:9 capture mode will letterbox unless a custom/scaled mode is forced on the Mac (e.g. with a display utility) — untested.
 - For the OLED Deck's 90 Hz panel there is no matching capture mode; the practical options are 60 fps capture (shown at 60 or 90 Hz with judder) or 120 fps capture decimated to 90 Hz. HDR capture into the Deck is impractical (MS2130: no HDR EDID, no 10-bit).
-- Background (unverified here): cheap MS21xx dongles do not implement HDCP, so a Mac normally sends them unencrypted video and only DRM-protected video apps go black; games like WoW are not HDCP-protected. The HDCP reports above are mostly Intel-era Macs; behaviour of an M5 MacBook Pro with a given dongle needs a device test.
+- Background (unverified here): cheap MS21xx dongles do not implement HDCP, so a Mac normally sends them unencrypted video and only DRM-protected video apps go black; such games are not HDCP-protected. The HDCP reports above are mostly Intel-era Macs; behaviour of an M5 MacBook Pro with a given dongle needs a device test.
 - Background (unverified here): the Deck's single USB-C port is USB 3.x host-capable, so a USB3 UVC dongle can run in uncompressed mode, but the capture dongle then occupies the only port unless a hub/dock is used.
 
 ### Gaps
@@ -76,7 +76,6 @@ A current Decky plugin ("Deck as Controller", beta, Oct 2026) makes the Deck app
   3. Capture dongle + **Wi-Fi** input-only channel: same as 2 without the second cable, but no longer purely wired.
   4. Deck as USB **gadget** (controller or network) to the Mac: gives a low-latency wired input path (14 ms worst-case gap) but the same port cannot simultaneously host a capture dongle, so video must then travel over that same USB link as a stream (other researchers' topics) rather than via capture.
 - The single-port role conflict is the core structural blocker of the capture approach: capture needs the Deck as USB host; the best wired input paths need the Deck as USB device.
-- Background (unverified here): WoW's macOS client has native gamepad support, so an emulated DualSense should be usable without keyboard/mouse emulation; this was not checked against a Blizzard source.
 
 ### Gaps
 - No source read on Barrier/Input Leap/Deskflow/Synergy/Lan Mouse; their macOS-server + Linux/gamescope-client behaviour and latency were not verified.

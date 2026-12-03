@@ -40,7 +40,7 @@ Workflow [`deckwire-mac-host.yml`](../.github/workflows/deckwire-mac-host.yml), 
 `macos-26`: macOS 26.7.2, "Apple M1 (Virtual)", 3 cores, Xcode 26.6 (Apple clang 21), Rust
 1.96.0 from the pin's `rust-toolchain.toml`. Its GPU is an "Apple Paravirtual device": Metal
 family Mac2 but not Apple7, compute `threadExecutionWidth` 32. Every row below passed in
-[run 4](https://github.com/Nodman/macos-on-ios-public/actions/runs/46173271862) (all three
+run 46173271862 in the project\'s earlier repository (all three
 jobs green); runs 1–3 found the defects listed in the series table and the CI fixes.
 
 | Check | Result |

@@ -61,7 +61,7 @@ the "Checked so far" column; what still needs the real Mac is listed at the end.
   tools and the Metal bench were built and run on a macOS 26 VM with the Command Line Tools alone
   (the Metal shaders are compiled at run time, so no `metal` toolchain is involved). Full Xcode also
   works.
-- Punktfunk host (as you use it today), World of Warcraft.
+- Punktfunk host (as you use it today), the game.
 - This repository, then the pinned upstreams (test 4 compiles `.upstream/pyrowave/metal` from there):
   ```sh
   git clone https://github.com/Nodman/deckwire
@@ -134,7 +134,7 @@ then quit and reopen the terminal. `list` and `vsync` need no permission.
 ### Steps
 
 Run the probe on a display with nothing else animating on it first (step 1, and step 4 before
-WoW draws anything busy, e.g. at the character screen or with WoW paused in a menu): ScreenCaptureKit
+The game draws anything busy, e.g. at the character screen or with the game paused in a menu): ScreenCaptureKit
 counts every changed frame on the display, so a game drawing faster than the probe's window would
 inflate or confuse the capture count.
 
@@ -143,7 +143,7 @@ inflate or confuse the capture count.
    This records the built-in
    panel alone. Write down its vsync Hz (expect 120 on the ProMotion panel when animating).
 2. Start Punktfunk on the Mac and the client on the Deck, codec **HEVC**, 1280x800 at **90 Hz**
-   (the Deck OLED's panel rate). Start WoW on the virtual display; in WoW's graphics settings set
+   (the Deck OLED's panel rate). Start the game on the virtual display; in the game's graphics settings set
    the frame rate limit to 90 or higher, vsync off.
 3. On the Deck, set the overlay to **Detailed**. After a minute in the game world, write down:
    - line 1: the mode, e.g. `1280×800@90`
@@ -162,7 +162,7 @@ inflate or confuse the capture count.
 
 ### Pass / fail
 
-| Result | Condition (all at 1280x800@90 with WoW running) |
+| Result | Condition (all at 1280x800@90 with the game running) |
 |---|---|
 | **PASS** | Virtual display: CADisplayLink mean at least 89 Hz, capture at least 88 complete frames/s, and Deck **received** at least 88 fps for a minute. (CVDisplayLink is not used for the verdict) |
 | **PARTIAL** | vsync about 90 but capture or received fps clearly lower (75 to 87): the display is fine, the capture or encode path is not; note which |
@@ -244,7 +244,7 @@ value).
 
 ### Steps
 
-1. Stream running as in test 1 (HEVC, 1280x800@90), WoW in the game world, overlay on Detailed.
+1. Stream running as in test 1 (HEVC, 1280x800@90), the game in its world, overlay on Detailed.
    No external display or dummy plug attached.
 2. On the Mac: `sudo phase0/test2-lid/lid_closed_test.sh`
    Read the plan it prints, type `yes`. Write down on paper the overlay lines 1 and 2 (lid open).
@@ -392,8 +392,8 @@ At 90 fps: 100 Mbit/s = 138,888 B; 150 = 208,332 B; 200 = 277,776 B; 300 = 416,6
    `93f2a025464cd08d656a42bf4ce6419a438312fff4ffbb8e44131a55756a5e5c`.
    It contains 1-pixel text, coloured text, fine line patterns, a scrolling gradient, panning
    foliage-like texture, moving sprites, a box of per-frame noise and a HUD.
-   Optional real content: record WoW with macOS screen recording, then
-   `ffmpeg -i capture.mov -an -frames:v 180 -vf "scale=1280:800:flags=lanczos:out_range=full,format=yuv420p" -color_range pc -f yuv4mpegpipe wow.y4m`
+   Optional real content: record the game with macOS screen recording, then
+   `ffmpeg -i capture.mov -an -frames:v 180 -vf "scale=1280:800:flags=lanczos:out_range=full,format=yuv420p" -color_range pc -f yuv4mpegpipe game.y4m`
    (ffmpeg from Homebrew or elsewhere; any 8-bit 4:2:0 y4m works).
 2. Build: `phase0/test4-pyrowave/mac/build.sh` (clang++ only). It copies upstream `metal/` from
    `.upstream/pyrowave` into `phase0/test4-pyrowave/mac/build/`, applies the RDO-saving clamp the
@@ -404,7 +404,7 @@ At 90 fps: 100 Mbit/s = 138,888 B; 150 = 208,332 B; 200 = 277,776 B; 300 = 416,6
    `manifest.json` / `summary.json`).
    If the bench stops with "pyrowave_device_is_supported() says no", the GPU is not Apple7 or
    newer. Every Apple Silicon Mac is; this was seen only on the hosted VM's paravirtual GPU.
-3. **GPU idle run.** Quit WoW and other GPU-heavy apps, then:
+3. **GPU idle run.** Quit the game and other GPU-heavy apps, then:
    `phase0/test4-pyrowave/mac/pw_metal_bench ~/deckwire-phase0/test4/clip.y4m --out ~/deckwire-phase0/test4/metal-idle --label idle`
    About 2 minutes. For each bitrate it (a) encodes every clip frame from an NV12 full-range
    IOSurface (the format ScreenCaptureKit delivers), writes `metal_<N>mbps.pwv1`, decodes each frame
@@ -416,8 +416,8 @@ At 90 fps: 100 Mbit/s = 138,888 B; 150 = 208,332 B; 200 = 277,776 B; 300 = 416,6
    catch a wrong analysis. If it fires, that is a FAIL result, not a broken kit. At the end it runs one separate short pass with per-pass
    GPU timestamps (`--no-pass-report` skips it). It prints the GPU utilisation it saw before
    starting (if macOS reports it).
-4. **Contended run.** WoW in the game world (frame limit 90), then the same command with
-   `--out ~/deckwire-phase0/test4/metal-wow --label wow-running`.
+4. **Contended run.** the game in its world (frame limit 90), then the same command with
+   `--out ~/deckwire-phase0/test4/metal-game --label game-running`.
 5. Structure check, on the Mac:
    `python3 phase0/test4-pyrowave/pwv1_tool.py inspect ~/deckwire-phase0/test4/metal-idle/metal_150mbps.pwv1 --budget 208332 --deep`
    must end `RESULT OK`.
@@ -444,7 +444,7 @@ At 90 fps: 100 Mbit/s = 138,888 B; 150 = 208,332 B; 200 = 277,776 B; 300 = 416,6
    `ls ~/deckwire-phase0/pyrowave-build/build/pyrowave-*`.
 2. Make the same clip on the Deck and check the hash matches the Mac's:
    `python3 phase0/test4-pyrowave/gen_frames.py -o ~/deckwire-phase0/test4/clip.y4m --sha256`
-   (for a WoW capture, copy `wow.y4m` instead).
+   (for a game capture, copy `game.y4m` instead).
 3. Copy the Mac's `metal-idle` folder to `~/deckwire-phase0/test4/` on the Deck. Easiest: on the
    Mac, `cd ~/deckwire-phase0/test4 && python3 -m http.server 8000` (Ctrl-C it afterwards); on the Deck,
    `mkdir -p ~/deckwire-phase0/test4/metal-idle && cd ~/deckwire-phase0/test4/metal-idle && for f in manifest.json metal_100mbps.pwv1 metal_150mbps.pwv1 metal_200mbps.pwv1 metal_300mbps.pwv1 metal_400mbps.pwv1; do curl -fO http://<mac-ip>:8000/metal-idle/$f; done`
@@ -477,7 +477,7 @@ At 90 fps: 100 Mbit/s = 138,888 B; 150 = 208,332 B; 200 = 277,776 B; 300 = 416,6
 
 | Result | Condition |
 |---|---|
-| **PASS** | On the Deck, at every bitrate: decodes without error, right frame count, looks right, weighted PSNR no more than **0.5 dB** below the Vulkan reference (and worst frame no more than 1.0 dB below); on the Mac (patched build): no frame over budget and no overshoot stop, and in the final table's **`total ms` p99 column, `paced` row, 150 Mbit/s**: at most 5 ms **with WoW running** (a 90 Hz frame is 11.1 ms). The idle run is recorded for information only: on the owner's Mac the encoder was slower with the GPU idle (paced p99 about 6 ms, GPU time twice as long per frame) than with WoW running (p99 2.1 ms), which points at the idle GPU powering down between frames, not at encoder cost |
+| **PASS** | On the Deck, at every bitrate: decodes without error, right frame count, looks right, weighted PSNR no more than **0.5 dB** below the Vulkan reference (and worst frame no more than 1.0 dB below); on the Mac (patched build): no frame over budget and no overshoot stop, and in the final table's **`total ms` p99 column, `paced` row, 150 Mbit/s**: at most 5 ms **with the game running** (a 90 Hz frame is 11.1 ms). The idle run is recorded for information only: on the owner's Mac the encoder was slower with the GPU idle (paced p99 about 6 ms, GPU time twice as long per frame) than with the game running (p99 2.1 ms), which points at the idle GPU powering down between frames, not at encoder cost |
 | **FAIL (interop)** | Decode errors, wrong frames, visible corruption, or PSNR clearly below the reference |
 | **FAIL (speed)** | Correct output, but the timing limits above are exceeded |
 
@@ -515,7 +515,7 @@ Copy into `STATUS.md` ("Phase 0 results"). Result is one of pass, partial, fail,
 | 1. Virtual display at 90 Hz | | | CADisplayLink __ Hz, link rate __ Hz (CVDisplayLink __, info), capture __ fps, Deck received/presented __/__; 120: __; 1b: __; 1c: __ |
 | 2. Lid closed | | | disablesleep: slept? __, virtual display stayed online __, fps open/closed __/__, max thermal pressure __; SleepDisabled restored __; dummy variant: __ |
 | 3. Network + controller on one gadget, link speed | | | identity __, controller seen __, Mac got 10.77.90.2 __, link __ (USBSpeed __); Mac->Deck UDP frames clean to __, TCP __/__ Mbit/s (Mac->Deck/Deck->Mac); power: __ |
-| 4. PyroWave Metal round trip and timing | | | encoder patched (clamp guard, mac-host series patch 2); decodes __, PSNR W Metal/Vulkan at 150: __/__ dB; total ms p99 paced at 150: idle __, WoW __; GPU ms __; over budget __; self-check Y __ dB |
+| 4. PyroWave Metal round trip and timing | | | encoder patched (clamp guard, mac-host series patch 2); decodes __, PSNR W Metal/Vulkan at 150: __/__ dB; total ms p99 paced at 150: idle __, the game __; GPU ms __; over budget __; self-check Y __ dB |
 ```
 
 Keep the evidence folders: `~/deckwire-phase0/test1..4` from both machines.
@@ -604,10 +604,10 @@ Found by running on macOS 26 and fixed, so they will not bite on the real Mac:
 
 ## Still needs the real Mac (and Deck)
 
-- Everything Phase 0 actually asks: a virtual display at 90 Hz on the M5 with Punktfunk and WoW,
+- Everything Phase 0 actually asks: a virtual display at 90 Hz on the M5 with Punktfunk and the game,
   ScreenCaptureKit rates on real hardware (and whether it counts only changed frames there), the
   Screen Recording prompt, the lid, the gadget (USB speed, HID, network, DHCP), power, and every
-  timing of the Metal encoder on the M5's GPU with and without WoW.
+  timing of the Metal encoder on the M5's GPU with and without the game.
 - Whether CADisplayLink callbacks lag the display on real hardware.
 - The Metal encoder on an Apple7+ GPU without the CI relaxation (the run-book binary has only been
   seen to refuse the VM's GPU), and the per-pass GPU timestamps and `ioreg` GPU-busy reading.

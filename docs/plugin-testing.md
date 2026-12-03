@@ -21,7 +21,7 @@ Deck's dwc3) and a host controller whose bus is enumerated by the same kernel's 
 (cdc_ncm). It runs in a throwaway Arch Linux VM (stock kernel 7.2.11, systemd 262, NetworkManager
 1.58, dhcpcd 10.5, Python 3.14; all pinned to the Arch Linux Archive of 1 Nov 2026), under KVM in
 CI. Until 0.6.0 the suite also covered the controller functions (59 tests; first green run:
-[actions run 46176594321](https://github.com/Nodman/macos-on-ios-public/actions/runs/46176594321),
+run 46176594321 in the project\'s earlier repository,
 evidence in its `deckwire-gadget-evidence` artifact: lsusb output, status JSON, DHCP leases,
 dmesg per test). Since 0.6.0 it covers the network gadget, the old-flag tolerance and the system
 unit. What it showed:

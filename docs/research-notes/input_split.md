@@ -1,6 +1,6 @@
 # Input split: controller over USB, trackpads as a Mac mouse
 
-> Written on 1 December 2026, when the plugin still had a USB controller. Its recommendation was not built: the pad and the mouse now go over the stream, and the plugin has had no controller code since 0.6.0. `HANDOFF.md`, which it cites, is no longer in the repository.
+> Written on 1 December 2026, when the plugin still had a USB controller. Its recommendation was not built: the pad and the mouse now go over the stream, and the plugin has had no controller code since 0.6.0.
 
 Research notes, 1 December 2026. Read-only study of Punktfunk 0.48.0 and the plugin. Nothing here
 was run on hardware.
@@ -46,7 +46,7 @@ was run on hardware.
     of all nine patches
   - CI builds with default features. **[source]** `mac-host/README.md:85`
 - Not yet checked on the real Mac: that the patched host moves the pointer from client input.
-  That is `HANDOFF.md` next step 2. **[source]** `HANDOFF.md` "Next steps"
+  (Checked later: the pointer moves, 1 December 2026.)
 
 ## 2. Gamepads on a macOS host
 
@@ -208,7 +208,7 @@ Each step is a pass/fail. Stop at the first fail.
 
 1. **Host takes mouse input.** Patched host on the Mac, Accessibility granted to this build. Deck
    in Game Mode, stock client over Wi-Fi. A USB or Bluetooth mouse on the Deck (the port is free
-   over Wi-Fi). Pass: the Mac pointer moves and clicks. This is also `HANDOFF.md` next step 2.
+   over Wi-Fi). Pass: the Mac pointer moves and clicks.
 2. **A uinput mouse reaches the host.** Same setup, no mouse. A ~30-line Python script on the Deck
    (ctypes, raw uinput ioctls; SteamOS may lack `python-evdev`) creates a mouse and moves it in a
    circle for 10 s. Start it while the stream is focused. Pass: the Mac pointer circles; Steam's
