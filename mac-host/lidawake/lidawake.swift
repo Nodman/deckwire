@@ -982,7 +982,9 @@ struct Installer {
     // true: running; false: not loaded, or loaded and launchd says not running; nil: cannot tell.
     func helperRunning() -> Bool? {
         let out = Captured()
-        guard runCommand(launchctl, ["print", "system/\(LABEL)"], timeout: 10, quiet: true, capture: out) == 0 else { return false }
+        let rc = runCommand(launchctl, ["print", "system/\(LABEL)"], timeout: 10, quiet: true, capture: out)
+        if rc == 113 { return false }  // launchctl: service not found
+        guard rc == 0 else { return nil }  // timeout, spawn failure, other errors
         return jobRunning(String(decoding: out.data, as: UTF8.self))
     }
 

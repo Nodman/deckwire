@@ -205,6 +205,33 @@ def refused_when_launchctl_output_unreadable(b):
 
 
 @test
+def refused_when_launchctl_print_errors(b):
+    eq(b.run("--install", "--uid", str(UID))[0], 0, "install")
+    b.write("state", "1")
+    b.write("print-fail")
+    eq(b.run("--install", "--uid", str(UID))[0], 75, "install: exit 5 is not 'not loaded'")
+    eq(b.run("--uninstall")[0], 75, "uninstall: exit 5 is not 'not loaded'")
+    eq(b.pm(), [], "nothing changed")
+
+
+@test
+def refused_when_launchctl_print_times_out(b):
+    b.write("state", "1")
+    b.write("print-hang")
+    rc, _, err = b.run("--uninstall")
+    eq(rc, 75, f"a 10 s timeout is not 'not loaded' ({err})")
+    eq(b.pm(), [], "nothing changed")
+
+
+@test
+def refused_when_launchctl_cannot_start(b):
+    b.write("state", "1")
+    missing = {"LIDAWAKE_TEST_LAUNCHCTL": os.path.join(b.dir, "no-such-launchctl")}
+    eq(b.run("--install", "--uid", str(UID), env_extra=missing)[0], 75, "install: spawn failure")
+    eq(b.run("--uninstall", env_extra=missing)[0], 75, "uninstall: spawn failure")
+
+
+@test
 def install_refuses_writable_self(b):
     loose = os.path.join(b.dir, "loose")
     os.mkdir(loose)

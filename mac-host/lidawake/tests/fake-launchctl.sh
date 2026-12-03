@@ -4,6 +4,8 @@ d=${LIDAWAKE_FAKE_DIR:?}
 echo "$*" >> "$d/launchctl.calls"
 case "$1" in
   print)
+    [ -e "$d/print-fail" ] && exit 5
+    [ -e "$d/print-hang" ] && exec sleep 15
     [ -e "$d/loaded" ] || exit 113
     if [ -e "$d/running" ]; then printf '\tstate = running\n\tpid = 4242\n'
     elif [ -e "$d/running-nopid" ]; then printf '\tstate = running\n'
