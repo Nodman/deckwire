@@ -431,7 +431,8 @@ def two_lines_in_one_write():
 
 @test
 def pmset_hangs_on_set_1():
-    d = Daemon()
+    # Ping timeout above the 5 s hang: the client is silent during it, so 1.5 s would drop it before the next ping.
+    d = Daemon(extra={"LIDAWAKE_TEST_PING_TIMEOUT_MS": "20000"})
     try:
         d.write("hang1", "")
         c = d.client()
