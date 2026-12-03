@@ -5,7 +5,10 @@ echo "$*" >> "$d/launchctl.calls"
 case "$1" in
   print)
     [ -e "$d/loaded" ] || exit 113
-    if [ -e "$d/running" ]; then printf '\tstate = running\n\tpid = 4242\n'; else printf '\tstate = not running\n'; fi
+    if [ -e "$d/running" ]; then printf '\tstate = running\n\tpid = 4242\n'
+    elif [ -e "$d/running-nopid" ]; then printf '\tstate = running\n'
+    elif [ -e "$d/garbled" ]; then printf 'some new format\n'
+    else printf '\tstate = not running\n'; fi
     exit 0 ;;
   enable) exit 0 ;;
   bootout)

@@ -133,7 +133,8 @@ On demand:
   `/Library/PrivilegedHelperTools/deckwire-lidawake` (root:wheel 755) and the plist to
   `/Library/LaunchDaemons/io.github.deckwire.lidawake.plist` (root:wheel 644), each through a
   `.new` file and a rename; delete a stale socket file; create `/var/run/deckwire` (root, mode 755
-  whatever the caller's umask; it sets umask 022 and chmods the folder); `launchctl enable`,
+  whatever the caller's umask; it sets umask 022 and chmods that folder, and any folder it made;
+  an existing shared folder such as `/Library/PrivilegedHelperTools` keeps its mode); `launchctl enable`,
   `launchctl bootstrap` (5 tries); wait up to 5 s for the socket with the right owner and mode 0600.
 - If any step fails after a loaded helper was booted out, it sets `disablesleep 0` before it exits.
 - Plist: `Label`, `ProgramArguments` (binary, `--uid`, uid, optional floor), `RunAtLoad` true,
@@ -142,9 +143,10 @@ On demand:
 - `--uninstall` steps: refuse during a stream (75); `pmset -a disablesleep 0`; `bootout` and wait;
   delete the binary, the plist, `.new` leftovers, the socket file and `/var/run/deckwire`;
   `pmset -a disablesleep 0` again. Not installed: exit 0.
-- "During a stream" means `SleepDisabled` reads 1 and the helper is running (`launchctl print`
-  shows a pid). A 1 with the job loaded but not running is stale: uninstall sets 0, and the new
-  daemon of an install resets it at load.
+- "During a stream" means `SleepDisabled` reads 1 and the helper is running: `launchctl print`
+  shows a `pid =` line or `state = running`. If the job is loaded and neither line can be read
+  (a new output format), a 1 also counts as a stream (fail closed). A 1 with a readable "not
+  running" state is stale: uninstall sets 0, and the new daemon of an install resets it at load.
 - Output: progress lines on stdout starting with `deckwire-lidawake: `; the last one is
   `deckwire-lidawake: installed deckwire-lidawake 2 for uid <uid>` or `deckwire-lidawake: removed`.
   On failure one line on stderr, `deckwire-lidawake: <reason>`.
@@ -161,7 +163,7 @@ Exit codes:
 | 70 | launchctl failed: bootout did not stop the helper in 10 s, bootstrap failed 5 times, or the socket did not appear (or has the wrong owner or mode) | `--install`, `--uninstall` (bootout only) |
 | 71 | Removed, but the final `pmset -a disablesleep 0` failed; run it by hand | `--uninstall` |
 | 73 | A file could not be read, written or removed; a folder is not root-owned; something that is not a socket sits at the socket path; or (install) its own binary or folder is not root-owned or is writable by group or others | `--install`, `--uninstall` |
-| 75 | A stream holds the Mac awake (running helper and `SleepDisabled` 1); try again after it ends. Nothing was changed | `--install`, `--uninstall` |
+| 75 | A stream holds the Mac awake (`SleepDisabled` 1 and the helper running, or its state unreadable); try again after it ends. Nothing was changed | `--install`, `--uninstall` |
 | 77 | Not root | `--install`, `--uninstall` |
 
 ## Install
@@ -305,7 +307,9 @@ Example:
   prefix, `tests/fake-launchctl.sh` and the fake `pmset`: fresh install (binary, modes, plist keys,
   launchctl order, socket), bundle id and floor in the plist, update over a loaded helper (bootout
   first), refused during a stream (75, nothing changed), state 1 with no daemon loaded goes on,
-  state 1 with the job loaded but not running goes on (install and uninstall), install under umask
+  state 1 with the job loaded but not running goes on (install and uninstall), state 1 with
+  `state = running` and no pid, or with unreadable `launchctl print` output, is refused (75; with
+  0 it goes on), an existing shared folder keeps its sticky bit, install under umask
   077 and over a 0700 socket folder (folders 755), its own binary or folder writable by others (73),
   bootout stuck (70, sets 0), bootstrap fails 5 times (70), a failed update sets 0, a failed fresh
   install runs no `pmset`, socket missing or wrong mode (70), a non-socket

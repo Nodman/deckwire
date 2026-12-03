@@ -173,6 +173,38 @@ def install_fixes_existing_0700_socket_folder(b):
 
 
 @test
+def shared_folder_mode_kept(b):
+    pht = os.path.dirname(b.bin)
+    os.makedirs(pht)
+    os.chmod(pht, 0o1755)
+    rc, _, err = b.run("--install", "--uid", str(UID), umask=0o077)
+    eq(rc, 0, f"exit ({err})")
+    eq(oct(stat.S_IMODE(os.stat(pht).st_mode)), "0o1755", "sticky bit kept on an existing shared folder")
+    eq(oct(stat.S_IMODE(os.stat(os.path.dirname(b.sock)).st_mode)), "0o755", "socket folder 755")
+
+
+@test
+def refused_when_state_running_without_pid(b):
+    eq(b.run("--install", "--uid", str(UID))[0], 0, "install")
+    b.write("state", "1")
+    b.write("running-nopid")
+    eq(b.run("--install", "--uid", str(UID))[0], 75, "install: state = running counts")
+    eq(b.run("--uninstall")[0], 75, "uninstall: state = running counts")
+
+
+@test
+def refused_when_launchctl_output_unreadable(b):
+    eq(b.run("--install", "--uid", str(UID))[0], 0, "install")
+    b.write("state", "1")
+    b.write("garbled")
+    eq(b.run("--install", "--uid", str(UID))[0], 75, "install: unknown format with 1 fails closed")
+    eq(b.run("--uninstall")[0], 75, "uninstall: unknown format with 1 fails closed")
+    eq(b.pm(), [], "nothing changed")
+    b.write("state", "0")
+    eq(b.run("--install", "--uid", str(UID))[0], 0, "unknown format with 0: goes on")
+
+
+@test
 def install_refuses_writable_self(b):
     loose = os.path.join(b.dir, "loose")
     os.mkdir(loose)

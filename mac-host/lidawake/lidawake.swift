@@ -78,6 +78,18 @@ func shouldSleep(held: Bool, readback: Bool?, lid: Lid?, desk: Bool?) -> Bool {
     return lid.causesSleep
 }
 
+// Reads `launchctl print` of a loaded job. nil when neither a pid nor a state line parses.
+func jobRunning(_ text: String) -> Bool? {
+    var state: String?
+    for line in text.split(separator: "\n") {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("pid = "), let pid = Int(t.dropFirst(6)), pid > 0 { return true }
+        if state == nil, t.hasPrefix("state = ") { state = String(t.dropFirst(8)) }
+    }
+    guard let state else { return nil }
+    return state == "running"
+}
+
 // Idle exit only when nothing is held, pending or unverified.
 func idleReady(conns: Int, applied: Bool?, sleepPending: Bool, followUpPending: Bool,
                startPending: Bool, phase: Phase) -> Bool {
@@ -967,20 +979,17 @@ struct Installer {
         runCommand(launchctl, ["print", "system/\(LABEL)"], timeout: 10, quiet: true) == 0
     }
 
-    // The pid of the running helper; nil when not loaded or loaded but not running.
-    func runningPid() -> Int? {
+    // true: running; false: not loaded, or loaded and launchd says not running; nil: cannot tell.
+    func helperRunning() -> Bool? {
         let out = Captured()
-        guard runCommand(launchctl, ["print", "system/\(LABEL)"], timeout: 10, quiet: true, capture: out) == 0 else { return nil }
-        for line in String(decoding: out.data, as: UTF8.self).split(separator: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("pid = "), let pid = Int(t.dropFirst(6)), pid > 0 { return pid }
-        }
-        return nil
+        guard runCommand(launchctl, ["print", "system/\(LABEL)"], timeout: 10, quiet: true, capture: out) == 0 else { return false }
+        return jobRunning(String(decoding: out.data, as: UTF8.self))
     }
 
     // A 1 with no running helper is stale: uninstall sets 0, and a new daemon resets at load.
+    // If the launchctl output cannot be read, a 1 counts as a stream (fail closed).
     func refuseIfStreaming() throws {
-        if power.read() == true && runningPid() != nil {
+        if power.read() == true && helperRunning() != false {
             throw InstallError(code: Exit.streamActive, text: "a stream holds the Mac awake (SleepDisabled 1); try again after it ends")
         }
     }
@@ -1018,8 +1027,11 @@ struct Installer {
         return String(cString: r)
     }
 
-    func ensureDir(_ path: String) throws {
-        if mkdir(path, 0o755) != 0 && errno != EEXIST {
+    // Sets mode 755 only on a folder it made, or when ours is true (the socket folder).
+    // Shared folders such as /Library/PrivilegedHelperTools keep their mode (it may have the sticky bit).
+    func ensureDir(_ path: String, ours: Bool = false) throws {
+        let made = mkdir(path, 0o755) == 0
+        if !made && errno != EEXIST {
             throw InstallError(code: Exit.files, text: "mkdir \(path) errno \(errno)")
         }
         var st = stat()
@@ -1027,7 +1039,9 @@ struct Installer {
             throw InstallError(code: Exit.files, text: "\(path) is not a directory owned by root")
         }
         // The user must reach the socket folder whatever the caller's umask.
-        guard lchmod(path, 0o755) == 0 else { throw InstallError(code: Exit.files, text: "chmod \(path) errno \(errno)") }
+        if made || ours {
+            guard lchmod(path, 0o755) == 0 else { throw InstallError(code: Exit.files, text: "chmod \(path) errno \(errno)") }
+        }
     }
 
     // Write to <path>.new, then rename: the old file stays whole until the new one is complete.
@@ -1093,7 +1107,7 @@ struct Installer {
         try writeAtomic(bin, data, mode: 0o755)
         try writeAtomic(plist, try plistData(uid: uid, bundleID: bundleID, floor: floor), mode: 0o644)
         try remove(sock, socketOnly: true)
-        try ensureDir(sockDir)
+        try ensureDir(sockDir, ours: true)
         _ = runCommand(launchctl, ["enable", "system/\(LABEL)"], timeout: 10, quiet: true)
         var ok = false
         for attempt in 1...5 {
