@@ -102,8 +102,8 @@ carries the entitlement. What worked on the test Mac:
 - The app has its own bundle id (not the stock `io.unom.punktfunk.host`), the profile embedded,
   and the entitlements of upstream's `packaging/macos/host.entitlements`.
 - `bundle.sh` takes the identity, profile and team as `-i <identity> -p <profile> -t <team id>`.
-  The test Mac's app was signed by hand with `codesign --options runtime`; the `bundle.sh` form
-  with a profile was not run by this project.
+  The test Mac's app was signed by hand with `codesign --options runtime`; a run of `bundle.sh`
+  with a profile is not recorded.
 - The helper inside the app is signed with `--identifier io.github.deckwire.lidawake` and no
   entitlements. The host checks that signature before it installs the helper.
 - With such a signature macOS keeps its permission grants across rebuilds.
