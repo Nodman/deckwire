@@ -254,6 +254,14 @@ So patches 10 and 11 have no CI run yet. Client is the stock Flatpak, started fr
       0x0100 with only `ncm.usb0`, unit shows `down --keep-plugin --only-pid $MAINPID`,
       `cable.env` unchanged. No stream run on 0.6.0 yet when this was written.
     - `patch-22`, `lid-awake`, `plugin-060` merged to `main`.
+  - **4:4:4 frame dips, measured on 3 December (patch 23 counters, device):** in a busy place at
+    4:4:4 the Mac's GPU is at 93%; `new_fps` median 83 to 87 with 10 to 37% of 2 s windows under
+    80. `replaced` 0: our loop loses nothing. About 70% of the missed refreshes are `idle` (nothing
+    new on the virtual display), the rest had no callback. Our encode is about 1.0 ms of GPU per
+    frame at 4:4:4 (0.25 ms at 4:2:0), the conversion 0.1 to 0.2 ms. BPP 3 (450 Mbit/s) against
+    BPP 4 in the same place: no gain (median 87 both). A 4:2:0 run held 89 to 90, but in another
+    place at 69% GPU, so that comparison is not clean. The owner rejects 4:2:0 (picture clearly
+    worse). Open: GPU headroom from the game side (target under about 80%), not yet tried.
   - **Seen:** after a cable pull the Deck client probes the host over Wi-Fi every 10 s (no
     session, no hold); one short dark wake of the Mac followed. For 8 s the host sent jumbo
     packets on the Wi-Fi path ("Message too long"), then the session ended.
@@ -355,6 +363,7 @@ Add to this list as soon as a workaround is typed into a console.
 | 18 | 2026-12-02 | Playing with the MacBook's lid closed on battery needs `sudo pmset -a disablesleep 1` by hand, and `0` afterwards; forgetting the second leaves the Mac awake in a bag. | A host option "stay awake with the lid closed while a client streams": on at session start, off at session end, host quit and crash. Needs a privileged helper. |
 | 19 | 2026-12-02 | The lid-awake helper is installed with `sudo ./install.sh` in a terminal. The owner accepts that for testing only. | The host installs the helper itself: first toggle-on shows the warning and the macOS password dialog. No terminal step anywhere in the product. |
 | 20 | 2026-12-02 | After lid-closed play ends with the lid still closed, the Mac stays awake: macOS does not re-check the lid when `disablesleep` goes back to 0. | The helper requests sleep itself on every release when the lid is closed and no external screen is attached. |
+| 21 | 2026-12-03 | The owner's stream settings live in a hand-edited `~/.config/punktfunk/host.env`: `PUNKTFUNK_PYROWAVE_BPP=4` (about 600 Mbit/s at 4:4:4) and `PUNKTFUNK_DELIVERY=burst`. A new user has neither. | The host defaults to these on a cable session without a file. A visible quality choice, if ever needed, belongs in the client's bitrate setting or the web console. |
 
 ## Where the CI evidence lives
 
