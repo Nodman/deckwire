@@ -140,7 +140,7 @@ owner asked that every console workaround found in testing is added there at onc
     the Mac's interface); `host.env` still wins. Burst applies to H.265 and AV1 too.
   - 27: the web console's "PyroWave quality override" (Host settings → Video) outranks the
     cable default and the client, on Wi-Fi too; empty = Automatic; Reset empties it. The host
-    warns at start when a value is saved. Needs the new web payload.
+    says so at start when a value is saved. Needs the new web payload.
   - USB 2 cable: no cap in the host (built, then dropped; `STATUS.md` item 22). Save 2.0 in
     the console for a calm stream.
   - Unsigned outputs in `~/deckwire-phase0/host-builds/`: `punktfunk-host-26`,

@@ -15,7 +15,7 @@ override.
   automatic, so the console shows Reset for every saved value.
 - A value saved before this build did nothing for a client that sends
   a quality. It now applies on every network, so the host says so in
-  one warning at start.
+  one line at start.
 - With nothing saved the console's field is empty and says Automatic,
   so any number typed in is saved, 1.6 too. Reset empties it again.
 - The row is named "PyroWave quality override". Its hint prices 4.0 at
@@ -25,11 +25,11 @@ override.
 
 The deckwire status's patch count is 27.
 ---
- crates/host/pf-host-config/src/lib.rs         |  8 +++
- crates/host/pf-host-config/src/store.rs       | 42 +++++++++---
+ crates/host/pf-host-config/src/lib.rs         |  8 ++
+ crates/host/pf-host-config/src/store.rs       | 42 +++++++--
  .../src/hostsys/deckwire_status.rs            |  2 +-
  crates/host/punktfunk-host/src/native.rs      |  1 +
- .../host/punktfunk-host/src/native/bitrate.rs | 61 ++++++++++++-----
+ .../host/punktfunk-host/src/native/bitrate.rs | 61 +++++++++---
  l10n/messages/web/de.json                     |  7 +-
  l10n/messages/web/en.json                     |  7 +-
  l10n/messages/web/es.json                     |  7 +-
@@ -37,10 +37,10 @@ The deckwire status's patch count is 27.
  l10n/messages/web/it.json                     |  7 +-
  l10n/messages/web/notes.json                  |  7 +-
  l10n/messages/web/pt-BR.json                  |  7 +-
- web/src/sections/HostSettings/controls.tsx    | 65 ++++++++++++++++++-
- .../sections/HostSettings/override.test.tsx   | 59 +++++++++++++++++
- web/src/sections/HostSettings/view.tsx        | 14 +++-
- 15 files changed, 261 insertions(+), 40 deletions(-)
+ web/src/sections/HostSettings/controls.tsx    | 79 +++++++++++++++-
+ .../sections/HostSettings/override.test.tsx   | 94 +++++++++++++++++++
+ web/src/sections/HostSettings/view.tsx        | 14 ++-
+ 15 files changed, 310 insertions(+), 40 deletions(-)
  create mode 100644 web/src/sections/HostSettings/override.test.tsx
 
 diff --git a/crates/host/pf-host-config/src/lib.rs b/crates/host/pf-host-config/src/lib.rs
@@ -157,7 +157,7 @@ index e52fdc1..3d69cce 100644
          port: cfg.port,
          source: knobs.source,
 diff --git a/crates/host/punktfunk-host/src/native/bitrate.rs b/crates/host/punktfunk-host/src/native/bitrate.rs
-index e3b4951..58e9e7e 100644
+index d93c2b0..eea602b 100644
 --- a/crates/host/punktfunk-host/src/native/bitrate.rs
 +++ b/crates/host/punktfunk-host/src/native/bitrate.rs
 @@ -151,6 +151,8 @@ const CABLE_PREFIX: u8 = 30;
@@ -185,7 +185,7 @@ index e3b4951..58e9e7e 100644
 +/// reached only a client that sent no quality.
 +pub(super) fn log_saved_quality() {
 +    if let Some(bpp) = pf_host_config::config().pyrowave_bpp_setting {
-+        tracing::warn!(
++        tracing::info!(
 +            pyrowave_bpp = bpp,
 +            "saved PyroWave quality applies to every PyroWave session — reset it in Host \
 +             settings, Video, for automatic"
@@ -238,7 +238,7 @@ index e3b4951..58e9e7e 100644
          delivery: pick_delivery(env_delivery, on_cable),
      }
  }
-@@ -257,6 +277,7 @@ pub(super) fn session_stream(client_x100: u16, on_cable: bool) -> StreamChoice {
+@@ -258,6 +278,7 @@ pub(super) fn session_stream(client_x100: u16, on_cable: bool, pyrowave: bool) -
          client_x100,
          c.pyrowave_bpp,
          c.pyrowave_bpp_override,
@@ -246,7 +246,7 @@ index e3b4951..58e9e7e 100644
          crate::send_pacing::forced(),
          on_cable,
      );
-@@ -892,7 +913,7 @@ mod tests {
+@@ -893,7 +914,7 @@ mod tests {
      #[test]
      fn the_cable_sets_quality_and_delivery_under_the_env() {
          let pick = |client, env_bpp, env_delivery, on_cable| {
@@ -255,7 +255,7 @@ index e3b4951..58e9e7e 100644
              (c.bpp, c.delivery)
          };
          let burst = Some(Forced::Shape(Shape::Burst));
-@@ -915,6 +936,16 @@ mod tests {
+@@ -916,6 +937,16 @@ mod tests {
              pick(0, None, Some(Forced::Capped), false).1,
              (Some(Forced::Capped), Chosen::Env)
          );
@@ -272,7 +272,7 @@ index e3b4951..58e9e7e 100644
      }
  
      /// `PUNKTFUNK_PYROWAVE_BPP` from the environment outranks the client's quality and may pass
-@@ -922,13 +953,13 @@ mod tests {
+@@ -923,13 +954,13 @@ mod tests {
      #[test]
      fn the_env_pyrowave_bpp_outranks_the_client() {
          use crate::encode::{ChromaFormat, Codec};
@@ -292,7 +292,7 @@ index e3b4951..58e9e7e 100644
              1.0,
              "it may lower too"
          );
-@@ -946,7 +977,7 @@ mod tests {
+@@ -947,7 +978,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv420,
                  8,
@@ -301,7 +301,7 @@ index e3b4951..58e9e7e 100644
                  ceiling,
              )
          };
-@@ -985,7 +1016,7 @@ mod tests {
+@@ -986,7 +1017,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv420,
                  depth,
@@ -310,7 +310,7 @@ index e3b4951..58e9e7e 100644
                  None,
              )
          };
-@@ -1020,7 +1051,7 @@ mod tests {
+@@ -1021,7 +1052,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv444,
                  8,
@@ -446,16 +446,40 @@ index 7355e63..5673519 100644
  	"setting_pyrowave_max_mbps_hint": "Limita toda transmissão PyroWave. 0 significa sem limite.",
  	"setting_instant_replay_pause": "Pausar o Instant Replay",
 diff --git a/web/src/sections/HostSettings/controls.tsx b/web/src/sections/HostSettings/controls.tsx
-index 15247b9..df9aa6d 100644
+index 15247b9..cae18c0 100644
 --- a/web/src/sections/HostSettings/controls.tsx
 +++ b/web/src/sections/HostSettings/controls.tsx
-@@ -254,6 +254,68 @@ const ListControl: FC<ControlProps> = ({
+@@ -254,6 +254,82 @@ const ListControl: FC<ControlProps> = ({
  	);
  };
  
 +/** The override a `pyrowave_bpp` row holds: `null` while nothing is saved or pinned. */
 +export const overrideOf = (row: SettingState): number | null =>
 +	row.source === "default" ? null : Number(row.value);
++
++/** The number a typed override stands for: `null` while it is empty, partial or out of range. */
++export const parseOverride = (
++	raw: string,
++	min?: number | null,
++	max?: number | null,
++): number | null => {
++	const n = Number(raw);
++	return raw.trim() !== "" &&
++		Number.isFinite(n) &&
++		n >= (min ?? -Infinity) &&
++		n <= (max ?? Infinity)
++		? n
++		: null;
++};
++
++/** One edit of the override field: a valid number waits to be saved, anything else drops the wait. */
++export const editOverride = (
++	raw: string,
++	row: SettingState,
++	saver: ReturnType<typeof saveOnPause<number | null>>,
++	onSet: (value: unknown) => void,
++) =>
++	saver.change(parseOverride(raw, row.min, row.max) ?? overrideOf(row), onSet);
 +
 +// `pyrowave_bpp` unsaved is automatic, not its default: the field stays empty until a number is
 +// typed. Reset empties it again.
@@ -473,15 +497,6 @@ index 15247b9..df9aa6d 100644
 +		if (!disabled && saver.follow(committed)) setDraft(text);
 +	}, [saver, committed, text, disabled]);
 +	useEffect(() => saver.flush, [saver]);
-+	const valid = (raw: string) => {
-+		const n = Number(raw);
-+		return raw.trim() !== "" &&
-+			Number.isFinite(n) &&
-+			n >= (row.min ?? -Infinity) &&
-+			n <= (row.max ?? Infinity)
-+			? n
-+			: null;
-+	};
 +	return (
 +		<div className="flex items-center gap-2">
 +			<Input
@@ -497,11 +512,10 @@ index 15247b9..df9aa6d 100644
 +				disabled={disabled}
 +				onChange={(e) => {
 +					setDraft(e.target.value);
-+					const n = valid(e.target.value);
-+					if (n !== null) saver.change(n, onSet);
++					editOverride(e.target.value, row, saver, onSet);
 +				}}
 +				onBlur={() => {
-+					if (valid(draft) === null) setDraft(text);
++					if (parseOverride(draft, row.min, row.max) === null) setDraft(text);
 +					saver.flush();
 +				}}
 +				onKeyDown={(e) =>
@@ -518,7 +532,7 @@ index 15247b9..df9aa6d 100644
  const BY_KIND: Record<SettingState["kind"], FC<ControlProps>> = {
  	bool: BoolControl,
  	int: NumberControl,
-@@ -264,6 +326,7 @@ const BY_KIND: Record<SettingState["kind"], FC<ControlProps>> = {
+@@ -264,6 +340,7 @@ const BY_KIND: Record<SettingState["kind"], FC<ControlProps>> = {
  };
  
  export const Control: FC<ControlProps> = (props) => {
@@ -529,17 +543,18 @@ index 15247b9..df9aa6d 100644
  };
 diff --git a/web/src/sections/HostSettings/override.test.tsx b/web/src/sections/HostSettings/override.test.tsx
 new file mode 100644
-index 0000000..92e2dc8
+index 0000000..8d1ae17
 --- /dev/null
 +++ b/web/src/sections/HostSettings/override.test.tsx
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,94 @@
 +// The PyroWave quality override is empty and says Automatic until a value is saved, shows a
 +// saved value, and is empty again after a reset.
-+import { expect, test } from "bun:test";
++import { expect, jest, test } from "bun:test";
 +import { renderToStaticMarkup } from "react-dom/server";
 +import type { SettingState } from "@/api/gen/model";
 +import { baseLocale, overwriteGetLocale } from "@/paraglide/runtime";
-+import { Control, overrideOf } from "./controls";
++import { Control, editOverride, overrideOf, parseOverride } from "./controls";
++import { saveOnPause } from "./saveOnPause";
 +
 +overwriteGetLocale(() => baseLocale);
 +
@@ -591,6 +606,40 @@ index 0000000..92e2dc8
 +	});
 +	expect(overrideOf(env)).toBe(4);
 +	expect(html(env)).toContain('value="4"');
++});
++
++test("typed text is a number only when whole and in range", () => {
++	expect(parseOverride("1.6", 0.25, 4)).toBe(1.6);
++	expect(parseOverride("4", 0.25, 4)).toBe(4);
++	for (const raw of ["", " ", "-", "abc", "9", "0.1"])
++		expect(parseOverride(raw, 0.25, 4)).toBeNull();
++});
++
++test("a valid edit is saved after the pause, the shown default too", () => {
++	jest.useFakeTimers();
++	const sent: unknown[] = [];
++	const unset = row();
++	const saver = saveOnPause<number | null>(600, overrideOf(unset));
++	editOverride("1.6", unset, saver, (v) => sent.push(v));
++	jest.advanceTimersByTime(600);
++	expect(sent).toEqual([1.6]);
++	jest.useRealTimers();
++});
++
++test("an invalid edit drops the save that waited", () => {
++	jest.useFakeTimers();
++	const sent: unknown[] = [];
++	const two = row({ value: 2, stored: 2, source: "store" });
++	const saver = saveOnPause<number | null>(600, overrideOf(two));
++	editOverride("3", two, saver, (v) => sent.push(v));
++	editOverride("", two, saver, (v) => sent.push(v));
++	saver.flush();
++	jest.advanceTimersByTime(6000);
++	expect(sent).toEqual([]);
++	editOverride("9", two, saver, (v) => sent.push(v));
++	saver.flush();
++	expect(sent).toEqual([]);
++	jest.useRealTimers();
 +});
 diff --git a/web/src/sections/HostSettings/view.tsx b/web/src/sections/HostSettings/view.tsx
 index efdbb9e..ad5b34d 100644

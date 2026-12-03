@@ -24,14 +24,14 @@ The deckwire status's patch count is 26.
  .../punktfunk-host/src/gamestream/stream.rs   |   1 +
  .../src/hostsys/deckwire_status.rs            |   2 +-
  crates/host/punktfunk-host/src/native.rs      |   1 +
- .../host/punktfunk-host/src/native/bitrate.rs | 228 +++++++++++++++---
- .../punktfunk-host/src/native/handshake.rs    |  20 +-
+ .../host/punktfunk-host/src/native/bitrate.rs | 229 +++++++++++++++---
+ .../punktfunk-host/src/native/handshake.rs    |  21 +-
  .../punktfunk-host/src/native/stream/send.rs  |   7 +-
  .../punktfunk-host/src/native/stream/state.rs |   2 +
  .../src/native/stream/synth_abr.rs            |   2 +
  .../host/punktfunk-host/src/native/wiring.rs  |   4 +
  .../src/telemetry/net_health.rs               |   3 +-
- 10 files changed, 225 insertions(+), 45 deletions(-)
+ 10 files changed, 227 insertions(+), 45 deletions(-)
 
 diff --git a/crates/host/punktfunk-host/src/gamestream/stream.rs b/crates/host/punktfunk-host/src/gamestream/stream.rs
 index 3c35deb..518454e 100644
@@ -71,7 +71,7 @@ index 9d4c151..e52fdc1 100644
      // Shard renegotiation only if `Hello::max_shard_payload` and not PyroWave (PyroWave pins
      // the Welcome value for the session; a mid-stream re-key would desync). Not for a browser
 diff --git a/crates/host/punktfunk-host/src/native/bitrate.rs b/crates/host/punktfunk-host/src/native/bitrate.rs
-index a9b4490..e3b4951 100644
+index a9b4490..d93c2b0 100644
 --- a/crates/host/punktfunk-host/src/native/bitrate.rs
 +++ b/crates/host/punktfunk-host/src/native/bitrate.rs
 @@ -11,6 +11,7 @@ use punktfunk_core::Session;
@@ -82,7 +82,7 @@ index a9b4490..e3b4951 100644
  
  /// Fallback when `Hello::bitrate_kbps == 0` (20 Mbps). A client that knows its link asks.
  const DEFAULT_BITRATE_KBPS: u32 = 20_000;
-@@ -139,37 +140,144 @@ pub(super) fn resolve_bitrate_kbps(requested: u32) -> u32 {
+@@ -139,37 +140,145 @@ pub(super) fn resolve_bitrate_kbps(requested: u32) -> u32 {
      }
  }
  
@@ -219,8 +219,9 @@ index a9b4490..e3b4951 100644
  
 -/// PyroWave pins the session's bits per pixel (`pyrowave_bpp`, [`session_pyrowave_bpp`]) for
 +/// [`pick_stream`] on the host's rows for a session on or off the cable
-+/// ([`session_on_cable`]), said once in the log.
-+pub(super) fn session_stream(client_x100: u16, on_cable: bool) -> StreamChoice {
++/// ([`session_on_cable`]), said once in the log. The line names the bits per pixel only for
++/// a `pyrowave` session.
++pub(super) fn session_stream(client_x100: u16, on_cable: bool, pyrowave: bool) -> StreamChoice {
 +    let c = pf_host_config::config();
 +    let choice = pick_stream(
 +        client_x100,
@@ -231,8 +232,8 @@ index a9b4490..e3b4951 100644
 +    );
 +    tracing::info!(
 +        on_cable,
-+        pyrowave_bpp = choice.bpp.0,
-+        bpp_from = choice.bpp.1.name(),
++        pyrowave_bpp = ?pyrowave.then_some(choice.bpp.0),
++        bpp_from = if pyrowave { choice.bpp.1.name() } else { "-" },
 +        delivery = ?choice.delivery.0,
 +        delivery_from = choice.delivery.1.name(),
 +        "session quality and delivery chosen"
@@ -243,14 +244,14 @@ index a9b4490..e3b4951 100644
 +/// [`session_stream`]'s bits per pixel for a session off the cable.
 +#[cfg(test)]
 +pub(super) fn session_pyrowave_bpp(client_x100: u16) -> f64 {
-+    session_stream(client_x100, false).bpp.0
++    session_stream(client_x100, false, true).bpp.0
 +}
 +
 +/// PyroWave pins the session's bits per pixel (`pyrowave_bpp`, [`session_stream`]) for
  /// the `picture` it encodes, not the 20 Mbps H.26x default: a Fixed session runs at the pin, an
  /// Automatic one adapts under it. A non-zero client rate asks for Fixed and its number is
  /// ignored: bits per pixel is the quality knob, and it holds across modes. Every pin goes
-@@ -426,7 +534,7 @@ pub(super) fn audio_reserved_kbps(welcome: &punktfunk_core::quic::Welcome) -> u3
+@@ -426,7 +535,7 @@ pub(super) fn audio_reserved_kbps(welcome: &punktfunk_core::quic::Welcome) -> u3
  }
  
  /// A PyroWave session's `(floor, pin)` at `picture`, kbps: [`BPP_FLOOR`] and the session's `bpp`
@@ -259,7 +260,7 @@ index a9b4490..e3b4951 100644
  /// session adapts between them.
  ///
  /// [`BPP_FLOOR`]: punktfunk_core::pyrowave::BPP_FLOOR
-@@ -755,18 +863,72 @@ mod tests {
+@@ -755,18 +864,72 @@ mod tests {
          );
      }
  
@@ -338,7 +339,7 @@ index a9b4490..e3b4951 100644
              1.0,
              "it may lower too"
          );
-@@ -784,7 +946,7 @@ mod tests {
+@@ -784,7 +947,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv420,
                  8,
@@ -347,7 +348,7 @@ index a9b4490..e3b4951 100644
                  ceiling,
              )
          };
-@@ -823,7 +985,7 @@ mod tests {
+@@ -823,7 +986,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv420,
                  depth,
@@ -356,7 +357,7 @@ index a9b4490..e3b4951 100644
                  None,
              )
          };
-@@ -858,7 +1020,7 @@ mod tests {
+@@ -858,7 +1021,7 @@ mod tests {
                  &deck,
                  ChromaFormat::Yuv444,
                  8,
@@ -366,7 +367,7 @@ index a9b4490..e3b4951 100644
              )
          };
 diff --git a/crates/host/punktfunk-host/src/native/handshake.rs b/crates/host/punktfunk-host/src/native/handshake.rs
-index e4d806b..670fb33 100644
+index e4d806b..fe48ed2 100644
 --- a/crates/host/punktfunk-host/src/native/handshake.rs
 +++ b/crates/host/punktfunk-host/src/native/handshake.rs
 @@ -10,8 +10,7 @@
@@ -388,7 +389,7 @@ index e4d806b..670fb33 100644
      pub(super) prep: Option<super::stream::PrepHandle>,
      /// This connect's row in the admission table, until the planes register it. Dropped with
      /// the handshake when the session never gets that far.
-@@ -740,10 +741,11 @@ pub(super) async fn negotiate(
+@@ -740,10 +741,12 @@ pub(super) async fn negotiate(
  
      // After depth + chroma: PyroWave Automatic is a ~bpp pin that scales with both, at the
      // client's quality when it sent one.
@@ -399,12 +400,13 @@ index e4d806b..670fb33 100644
 +    let stream = session_stream(
 +        n.first.pyrowave_bpp_x100,
 +        session_on_cable(n.conn.local_ip(), n.conn.remote_address().ip()),
++        codec == crate::encode::Codec::PyroWave,
 +    );
 +    let (pyrowave_bpp, delivery) = (stream.bpp.0, stream.delivery.0);
      let slices = crate::session_plan::client_slices(hello.video_caps, n.first.slices);
      // Priced at the picture the encoder means to take, as every build of the session prices it.
      let bitrate_kbps = resolve_bitrate_kbps_for(
-@@ -806,6 +808,7 @@ pub(super) async fn negotiate(
+@@ -806,6 +809,7 @@ pub(super) async fn negotiate(
      let host_link = crate::telemetry::net_health::host_link(
          n.conn.local_ip(),
          n.conn.v2().map(|v2| &*v2.media_socket),
@@ -412,7 +414,7 @@ index e4d806b..670fb33 100644
      );
      punktfunk_core::quic::v2::io::send(send, &server_hello).await?;
      n.bringup.mark("welcome");
-@@ -826,6 +829,7 @@ pub(super) async fn negotiate(
+@@ -826,6 +830,7 @@ pub(super) async fn negotiate(
          client_link: n.first.link,
          probe_only: n.first.probe_only,
          host_link,
@@ -420,7 +422,7 @@ index e4d806b..670fb33 100644
          prep,
          reservation: std::sync::Mutex::new(Some(reservation)),
          features: server_hello.features,
-@@ -2320,7 +2324,7 @@ pub(crate) mod tests {
+@@ -2320,7 +2325,7 @@ pub(crate) mod tests {
                  &picture,
                  crate::encode::ChromaFormat::Yuv420,
                  8,
@@ -429,7 +431,7 @@ index e4d806b..670fb33 100644
                  None,
              ),
              20_000
-@@ -2511,7 +2515,7 @@ pub(crate) mod tests {
+@@ -2511,7 +2516,7 @@ pub(crate) mod tests {
              &intent.picture(),
              crate::encode::ChromaFormat::Yuv420,
              8,
