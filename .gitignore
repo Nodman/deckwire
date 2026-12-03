@@ -17,3 +17,5 @@ DerivedData/
 dd/
 build/
 *.xcodeproj/
+# local session notes, never published
+HANDOFF.md
