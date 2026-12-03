@@ -2,7 +2,7 @@
 # lid_closed_test.sh - deckwire Phase 0, test 2: does the Mac keep streaming with the lid
 # closed when the only other display is virtual?
 #
-# Built and run on a hosted macOS 26 VM by CI (deckwire-mac-tools workflow); not yet run on real hardware.
+# Built and run on a hosted macOS 26 VM by CI (deckwire-mac-tools workflow); results from the real Mac and Deck: docs/test-ledger.md.
 # Written for the bash 3.2 that macOS ships.
 #
 # Usage:
@@ -243,7 +243,7 @@ fi
 cat <<EOF
 
 Now:
-  1. Make sure the Punktfunk stream to the Deck is running, WoW is in the game world,
+  1. Make sure the Punktfunk stream to the Deck is running, the game is in its world,
      and the Deck's stats overlay is set to Detailed.
   2. Write down (on paper) the Deck overlay's first two lines now, lid open.
   3. Press Enter, then close the lid within 60 seconds.

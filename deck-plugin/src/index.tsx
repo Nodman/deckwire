@@ -154,7 +154,7 @@ function mtuWarning(l: Link | null): string | null {
     return `Large packets are on, but the cable runs at MTU ${n.mtu} (asked ${n.mtu_asked}). The Deck's kernel didn't take it.`;
 }
 
-/** The cable is up but the traffic comes over Wi-Fi (STATUS item 15). */
+/** The cable is up but the traffic comes over Wi-Fi (docs/test-ledger.md, item 15). */
 function pathHint(s: State): string | null {
     const t = s.traffic;
     if (!t || s.link?.udc_state !== "configured") return null;

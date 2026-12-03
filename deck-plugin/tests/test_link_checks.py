@@ -1,4 +1,4 @@
-"""What the first run on a real Deck found (STATUS.md, "Found on the real hardware"):
+"""What the first run on a real Deck found (docs/test-ledger.md, "Found on the real hardware"):
 the firewall (item 2), USB mode's backup and message (item 1), a host that hangs before
 enumerating (item 3) and USB 2 only cables (item 5)."""
 import json

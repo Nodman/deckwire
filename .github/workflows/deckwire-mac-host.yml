@@ -378,8 +378,9 @@ jobs:
           again after every new build: an ad-hoc signature changes with each build.
           No virtual gamepads (they need a provisioning profile this build cannot have).
 
-          NOT RUN ON REAL HARDWARE. Built and tested on a hosted macOS VM with a paravirtual GPU.
-          See mac-host/README.md for what CI verified and what still needs your Mac.
+          THIS BUILD WAS NOT RUN ON REAL HARDWARE. Built and tested on a hosted macOS VM with a
+          paravirtual GPU. See STATUS.md for what runs on a real Mac and Deck, and
+          docs/mac-host-verification.md for what CI checks.
           EOF
           cat "$RUNNER_TEMP/out/READ-ME-FIRST.txt"
           shasum -a 256 "$RUNNER_TEMP/out/Punktfunk-Host-deckwire.zip"

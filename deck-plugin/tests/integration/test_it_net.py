@@ -306,7 +306,7 @@ def test_control_without_deckwire_networkmanager_takes_the_interface(nm_rule_ove
         kit.save("nm-control.txt", kit.sh("nmcli", "device", "show", "usb0", check=False).stdout)
 
 
-# ---- firewalld, as on SteamOS (product item 2) ---------------------------------------------
+# ---- firewalld, as on SteamOS (docs/test-ledger.md, item 2) ---------------------------------------------
 # Found on the Deck: firewalld's default zone rejects what it doesn't allow (the input chain
 # ends in `reject with icmpx admin-prohibited`), DHCP server traffic included, so the Mac got
 # no address. `up` must put usb0 in the trusted zone and take it out again.

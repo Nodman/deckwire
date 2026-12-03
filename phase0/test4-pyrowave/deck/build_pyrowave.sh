@@ -3,7 +3,7 @@
 # pyrowave-bench) at the pinned commit, for the Steam Deck or any x86-64 Linux.
 #
 # Tested by its author in an Ubuntu 24.04 container (x86-64): this exact sequence built all
-# three tools. Not yet run on a Steam Deck.
+# three tools. Run on a Steam Deck on 1 December 2026 (docs/test-ledger.md, test 4).
 #
 # SteamOS has no compiler and a read-only root, so on the Deck run this inside a distrobox
 # (SteamOS 3.5+ ships distrobox and podman). See phase0/README.md, test 4, for the steps.
