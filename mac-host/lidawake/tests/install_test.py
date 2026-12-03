@@ -39,12 +39,13 @@ class Box:
     @property
     def sock(self): return self.under("/var/run/deckwire/lidawake.sock")
 
-    def run(self, *args, binary=None, env_extra=None):
+    def run(self, *args, binary=None, env_extra=None, umask=None):
         env = {**os.environ, "LIDAWAKE_TEST_PREFIX": self.prefix,
                "LIDAWAKE_TEST_LAUNCHCTL": os.path.join(HERE, "fake-launchctl.sh"),
                "LIDAWAKE_TEST_PMSET": os.path.join(HERE, "fake-pmset.sh"), "LIDAWAKE_FAKE_DIR": self.dir,
                "LIDAWAKE_TEST_STATE_FILE": self.path("state"), **(env_extra or {})}
-        r = subprocess.run([binary or BIN, *args], env=env, capture_output=True, timeout=60)
+        pre = (lambda: os.umask(umask)) if umask is not None else None
+        r = subprocess.run([binary or BIN, *args], env=env, capture_output=True, timeout=60, preexec_fn=pre)
         return r.returncode, r.stdout.decode(), r.stderr.decode()
 
     def lc(self): return self.read("launchctl.calls").splitlines()
@@ -86,7 +87,8 @@ def fresh_install(b):
     eq(p["KeepAlive"], {"SuccessfulExit": False}, "KeepAlive")
     eq(p["Sockets"], {"Listeners": {"SockPathName": b.sock, "SockPathMode": 0o600, "SockPathOwner": UID}}, "Sockets")
     eq(p["AssociatedBundleIdentifiers"], "org.example.host", "bundle id from the argument")
-    eq(b.lc(), ["print system/" + LABEL, "enable system/" + LABEL, "bootstrap system " + b.plist], "launchctl calls")
+    eq(b.lc(), ["print system/" + LABEL, "print system/" + LABEL, "enable system/" + LABEL, "bootstrap system " + b.plist],
+       "launchctl calls")
     eq(stat.S_ISSOCK(os.lstat(b.sock).st_mode), True, "socket from launchd")
     eq(b.pm(), [], "install does not touch pmset")
     eq([f for f in os.listdir(os.path.dirname(b.bin))], ["deckwire-lidawake"], "no .new left")
@@ -107,7 +109,7 @@ def update_over_loaded_helper(b):
     open(b.bin, "wb").write(b"old")
     rc, out, err = b.run("--install", "--uid", str(UID))
     eq(rc, 0, f"update ({err})")
-    eq(b.lc()[3:], ["print system/" + LABEL, "bootout system/" + LABEL, "print system/" + LABEL,
+    eq(b.lc()[4:], ["print system/" + LABEL, "print system/" + LABEL, "bootout system/" + LABEL, "print system/" + LABEL,
                     "enable system/" + LABEL, "bootstrap system " + b.plist], "bootout before bootstrap")
     eq("stopping the installed helper" in out, True, "said so")
     eq(open(b.bin, "rb").read() != b"old", True, "binary replaced")
@@ -119,6 +121,7 @@ def install_refused_during_stream(b):
     eq(b.run("--install", "--uid", str(UID))[0], 0, "first install")
     open(b.bin, "wb").write(b"old")
     b.write("state", "1")
+    b.write("running")
     rc, _, err = b.run("--install", "--uid", str(UID))
     eq(rc, 75, "exit 75")
     eq("a stream holds the Mac awake" in err, True, "message")
@@ -133,11 +136,82 @@ def install_state_1_but_not_loaded(b):
 
 
 @test
+def install_stale_1_loaded_not_running(b):
+    eq(b.run("--install", "--uid", str(UID))[0], 0, "first install")
+    b.write("state", "1")
+    rc, _, err = b.run("--install", "--uid", str(UID))
+    eq(rc, 0, f"stale 1, no pid: update goes on ({err})")
+
+
+@test
+def uninstall_stale_1_loaded_not_running(b):
+    eq(b.run("--install", "--uid", str(UID))[0], 0, "install")
+    b.write("state", "1")
+    rc, _, err = b.run("--uninstall")
+    eq(rc, 0, f"stale 1, no pid: uninstall goes on ({err})")
+    eq(b.pm(), ["-a disablesleep 0", "-a disablesleep 0"], "and sets 0")
+    eq(b.read("state").strip(), "0", "state 0")
+
+
+@test
+def install_under_umask_077(b):
+    rc, _, err = b.run("--install", "--uid", str(UID), umask=0o077)
+    eq(rc, 0, f"exit ({err})")
+    for p in (os.path.dirname(b.sock), os.path.dirname(b.bin)):
+        eq(oct(stat.S_IMODE(os.stat(p).st_mode)), "0o755", f"{p} reachable by the user")
+    eq(oct(stat.S_IMODE(os.stat(b.bin).st_mode)), "0o755", "binary mode")
+    eq(oct(stat.S_IMODE(os.stat(b.plist).st_mode)), "0o644", "plist mode")
+
+
+@test
+def install_fixes_existing_0700_socket_folder(b):
+    os.makedirs(os.path.dirname(b.sock))
+    os.chmod(os.path.dirname(b.sock), 0o700)
+    rc, _, err = b.run("--install", "--uid", str(UID))
+    eq(rc, 0, f"exit ({err})")
+    eq(oct(stat.S_IMODE(os.stat(os.path.dirname(b.sock)).st_mode)), "0o755", "folder made reachable")
+
+
+@test
+def install_refuses_writable_self(b):
+    loose = os.path.join(b.dir, "loose")
+    os.mkdir(loose)
+    os.chmod(loose, 0o777)
+    shutil.copy(BIN, os.path.join(loose, "h"))
+    rc, _, err = b.run("--install", "--uid", str(UID), binary=os.path.join(loose, "h"))
+    eq(rc, 73, "folder writable by others")
+    eq("not writable by group or others" in err, True, "message")
+    tight = os.path.join(b.dir, "tight")
+    os.mkdir(tight, 0o755)
+    shutil.copy(BIN, os.path.join(tight, "h"))
+    os.chmod(os.path.join(tight, "h"), 0o775)
+    eq(b.run("--install", "--uid", str(UID), binary=os.path.join(tight, "h"))[0], 73, "binary writable by group")
+    eq(b.lc(), [], "refused before anything ran")
+
+
+@test
+def failed_update_sets_0(b):
+    eq(b.run("--install", "--uid", str(UID))[0], 0, "first install")
+    b.write("fail-bootstrap")
+    rc, _, err = b.run("--install", "--uid", str(UID))
+    eq(rc, 70, "bootstrap fails after the old helper was stopped")
+    eq(b.pm(), ["-a disablesleep 0"], "set 0 before the exit")
+
+
+@test
+def failed_fresh_install_no_pmset(b):
+    b.write("no-socket")
+    eq(b.run("--install", "--uid", str(UID))[0], 70, "socket missing")
+    eq(b.pm(), [], "nothing was stopped: no pmset")
+
+
+@test
 def install_bootout_stuck(b):
     eq(b.run("--install", "--uid", str(UID))[0], 0, "first install")
     b.write("stuck")
     rc, _, err = b.run("--install", "--uid", str(UID))
     eq(rc, 70, f"exit 70 ({err})")
+    eq(b.pm(), ["-a disablesleep 0"], "set 0 before the exit")
 
 
 @test
@@ -200,6 +274,7 @@ def uninstall(b):
 def uninstall_refused_during_stream(b):
     eq(b.run("--install", "--uid", str(UID))[0], 0, "install")
     b.write("state", "1")
+    b.write("running")
     eq(b.run("--uninstall")[0], 75, "exit 75")
     eq(os.path.exists(b.bin), True, "kept")
     eq(b.pm(), [], "no pmset")
