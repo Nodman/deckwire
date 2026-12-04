@@ -143,6 +143,7 @@ deckwire stands on other people's work, and none of them are involved in it:
 - [Deck as Controller](https://github.com/jmedina21/deck-as-controller) by jmedina21, MIT
 
 Their licences and copyright notices stay with their code. Details are in [`NOTICE.md`](NOTICE.md).
+deckwire's own code is under the MIT licence ([`LICENSE`](LICENSE)).
 If something here is broken, it is ours to fix, not theirs.
 
 ## Contributing

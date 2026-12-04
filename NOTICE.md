@@ -14,3 +14,6 @@ gadget of the plugin's early versions (removed in 0.6.0). It has no licence, so 
 used here.
 
 Exact commits are in `upstream.lock`.
+
+deckwire's own code (the patches, the plugin changes, scripts and docs) is under the MIT licence in
+[`LICENSE`](LICENSE). The upstream licences above still apply to the upstream code.
